@@ -81,6 +81,7 @@ push 后 `.github/workflows/release.yml` 会自动：跑检查 →（只有 `ver
 
 ## 工程
 
+- 任务列表操作按钮配色：立即执行改为绿色、停用改为红色，降低误点概率。
 - 任务接口与日志接口统一脱敏：`/tasks` 新建 / 修改 / 复制 / 重复 409、`/trigger/parse` 试算、`/resolve`、登录成功响应、`/logs`、`/tasks/:id/logs`、`/tasks/:id/run`、`/tasks/:id/live`、`/api/state` 的 `runtime.lastTriggerEvent.detail` 都不再回传 `accessHash` 或原始账号 ID（历史日志、任务 `lastDetail` / `lastMessage`、`lastError` 里的 hash 读取时擦除）；私有目标创建和修改时只从 `/resolve` 已落地的实体缓存补回 hash，不等待 Telegram 连接或任务串行队列，导出继续保留以支持迁移。
 - `/notify/test`、`/resolve`、`/trigger/parse` 的 Telegram 操作纳入 DO 串行队列；`withClient` 复用连接失败时默认不再整段重放（只有只读操作允许重试一次），避免副作用重复。
 - 登录限速改为「先记一次尝试再校验」的原子占位：并发请求无法穿透，第 10 次尝试仍可验证、第 11 次返回 429；封禁后的请求不再继续扩表，锁定通知只在刚好达到阈值时触发一次。

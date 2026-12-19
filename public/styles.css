@@ -647,6 +647,25 @@ input[type="radio"] {
   color: var(--fail);
 }
 
+/* 任务卡片操作：立即执行（绿）/ 停用（红） */
+.btn-icon.is-run {
+  color: var(--ok);
+}
+
+.btn-icon.is-run:hover {
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+
+.btn-icon.is-stop {
+  color: var(--fail);
+}
+
+.btn-icon.is-stop:hover {
+  background: var(--fail-soft);
+  color: var(--fail);
+}
+
 .btn-sm {
   height: 28px;
   padding: 0 10px;

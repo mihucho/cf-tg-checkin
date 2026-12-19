@@ -1496,9 +1496,9 @@ function taskCard(task, { selecting = false } = {}) {
           },
           "详情",
         ),
-        iconButton("play", "立即执行", () => runTask(task)),
+        iconButton("play", "立即执行", () => runTask(task), { className: "is-run" }),
         iconButton("power", task.enabled ? "停用" : "启用", (event) => toggleTask(task, event.currentTarget), {
-          className: task.enabled ? "is-on" : "",
+          className: task.enabled ? "is-stop" : "",
         }),
         iconButton("copy", "复制", (event) => cloneTask(task, event.currentTarget)),
         iconButton("pencil", "编辑", () => openEditor(task)),
