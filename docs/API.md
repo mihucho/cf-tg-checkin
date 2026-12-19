@@ -129,6 +129,7 @@
   "stepDelaySeconds": 3,            // 每个动作之间默认等 3 秒（0 = 不等）
   "deleteAfterSeconds": 0,          // >0 表示发送后 N 秒删除自己发的消息（0–3600）
   "cleanupPrevious": false,         // 每次执行前删掉上一次自己发的消息
+  "autoRetry": false,               // 定时执行失败后立刻重试一次（默认 false；重试会重发步骤命令）
   "nextRunAt": 1761234567000,   // epoch 毫秒
   "lastRunAt": 1761234000000,   // epoch 毫秒
   "lastResult": "ok",               // ok | fail | null

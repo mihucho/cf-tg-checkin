@@ -76,6 +76,8 @@ export interface Task {
   stepDelaySeconds: number;
   deleteAfterSeconds: number;
   cleanupPrevious: boolean;
+  /** 定时执行失败后立刻再跑一次（默认关闭；重试会重新执行一遍步骤，命令会再发一次） */
+  autoRetry?: boolean;
   /** 任务分组（自由文本，空 = 未分组）；列表按它折叠 */
   group?: string;
   nextRunAt: number | null;

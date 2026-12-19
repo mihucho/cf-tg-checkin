@@ -223,6 +223,19 @@ async function main() {
     );
     await request("DELETE", `/api/tasks/${clearable.task.id}`);
 
+    // ---------- 自动重试字段 ----------
+    const retryOn = await post("/api/tasks", { ...taskA, name: "自动重试", autoRetry: true });
+    check(
+      "创建任务带 autoRetry 能保存",
+      retryOn.status === 200 && retryOn.task?.autoRetry === true,
+      JSON.stringify({ status: retryOn.status, autoRetry: retryOn.task?.autoRetry }),
+    );
+    const retryPatched = await request("PATCH", `/api/tasks/${retryOn.task.id}`, { enabled: false });
+    check("只改 enabled 不会丢 autoRetry", retryPatched.task?.autoRetry === true);
+    const retryOff = await request("PATCH", `/api/tasks/${retryOn.task.id}`, { autoRetry: false });
+    check("autoRetry 可以关掉", retryOff.task?.autoRetry === false);
+    await request("DELETE", `/api/tasks/${retryOn.task.id}`);
+
     // ---------- 实时执行日志 ----------
     await post(`/api/tasks/${task.id}/run`, {});
     const live = await get(`/api/tasks/${task.id}/live`);

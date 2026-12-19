@@ -133,6 +133,7 @@ export function normalizeTaskInput(input: TaskInput | Task): TaskInput {
     stepDelaySeconds: clampNumber(input.stepDelaySeconds, 0, 60, 3),
     deleteAfterSeconds: clampNumber(input.deleteAfterSeconds, 0, MAX_DELETE_AFTER_SECONDS, 0),
     cleanupPrevious: input.cleanupPrevious !== false,
+    autoRetry: input.autoRetry === true,
     group: clampText(input.group, MAX_GROUP).trim() || undefined,
     source: input.source ?? "ui",
     nextRunAt: input.nextRunAt ?? null,
@@ -218,6 +219,7 @@ export function taskToExport(task: Task): TaskInput {
     stepDelaySeconds: task.stepDelaySeconds,
     deleteAfterSeconds: task.deleteAfterSeconds,
     cleanupPrevious: task.cleanupPrevious,
+    autoRetry: task.autoRetry === true,
     group: task.group,
     source: task.source,
   };
@@ -231,7 +233,11 @@ export function shouldCleanupPrevious(
   return globalEnabled !== false && taskEnabled !== false;
 }
 
-/** 判定"是不是同一个任务"用的指纹（不含 name，name 单独比较） */
+/**
+ * 判定"是不是同一个任务"用的指纹（不含 name，name 单独比较）。
+ * 故意不含 autoRetry：触发配置重发、导入等场景必须稳定命中已有任务防连发，
+ * 开关被去重吞掉时 createTask 会记 warn 日志并返回 existing，用户可见可纠正。
+ */
 export function taskFingerprint(input: {
   target?: Target | null;
   targets?: Target[] | null;

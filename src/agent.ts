@@ -35,7 +35,15 @@ import {
 } from "./notify/digest";
 import { describeLowRate, pickLowRateTasks, taskRates } from "./notify/rate";
 import { buildTestMessage } from "./notify/test";
-import { NOTIFY_EVENTS, isFailureEvent, isNotifyEventId, isThrottledEvent, normalizeNotifyEvents, throttleWindowMs } from "./notify/events";
+import {
+  failureNoticeText,
+  NOTIFY_EVENTS,
+  isFailureEvent,
+  isNotifyEventId,
+  isThrottledEvent,
+  normalizeNotifyEvents,
+  throttleWindowMs,
+} from "./notify/events";
 import type { NotifyEventId } from "./notify/events";
 import {
   WEBHOOK_TEMPLATES,
@@ -50,7 +58,7 @@ import {
 import { createTgClient, createTgClientOnDc, errorMessage, isConnectionError, migrateDcFromError } from "./telegram/client";
 import { classifyPeer, executeTask, resolveEntity, type ExecHooks } from "./telegram/executor";
 import { computeNextRun, formatInTimezone, localDayElapsedMs } from "./schedule/time";
-import { decideRun, shouldAutoPause } from "./schedule/guard";
+import { decideRun, pickRetryTasks, shouldAutoPause } from "./schedule/guard";
 import { taskToCommand } from "./schedule/command";
 import {
   defaultName,
@@ -120,6 +128,8 @@ const TRIGGER_FETCH_BATCHES = 5;
 const RUN_ALL_BATCH = 8;
 /** run-all 单批最多占用的时间：超过就交给前端下一轮 */
 const RUN_ALL_BATCH_BUDGET_MS = 80_000;
+/** 定时批次耗到这个时间就不再补跑链式重试，避免一次 alarm 拖太久 */
+const CHAIN_RETRY_MAX_ELAPSED_MS = 5 * 60_000;
 /**
  * 实体缓存（[markedId, accessHash, username, phone, name]）。
  * teleproto 把这份缓存放在 session 对象里，StringSession.save() 不会带上它，
@@ -1169,7 +1179,34 @@ export class TgAgent implements DurableObject {
             }
             runnable.push(task);
           }
-          if (runnable.length) ran.push(...(await this.runTasks(runnable, client)));
+          if (runnable.length) {
+            const firstLogs = await this.runTasks(runnable, client);
+            ran.push(...firstLogs);
+            // 链式重试：开了自动重试的任务失败了就立刻再跑一次
+            const retryCandidates = pickRetryTasks(runnable, firstLogs);
+            if (retryCandidates.length) {
+              const elapsed = Date.now() - now;
+              if (elapsed > CHAIN_RETRY_MAX_ELAPSED_MS) {
+                this.store.addLog({
+                  taskId: null,
+                  taskName: null,
+                  at: Date.now(),
+                  ok: true,
+                  level: "warn",
+                  message: `跳过链式重试：本轮调度已耗时 ${Math.round(elapsed / 1000)} 秒`,
+                  detail: "失败任务不再补跑，等待下一次定时执行",
+                  source: "system",
+                });
+              } else {
+                // 用最新任务状态复查：第一轮失败可能已触发自动暂停，once 任务跑过也会被停用
+                const retryTasks = retryCandidates
+                  .map((task) => this.store.getTask(task.id))
+                  .filter((task): task is Task => Boolean(task && task.enabled && task.autoRetry));
+                if (retryTasks.length)
+                  ran.push(...(await this.runTasks(retryTasks, client, { retry: true })));
+              }
+            }
+          }
         }
       });
     } catch (error) {
@@ -2272,7 +2309,7 @@ export class TgAgent implements DurableObject {
   private async runTasks(
     tasks: Task[],
     client?: TelegramClient,
-    options: { manual?: boolean } = {},
+    options: { manual?: boolean; retry?: boolean } = {},
   ): Promise<LogEntry[]> {
     const runner = async (tg: TelegramClient): Promise<LogEntry[]> => {
       const results: LogEntry[] = [];
@@ -2415,7 +2452,7 @@ export class TgAgent implements DurableObject {
   private async runSingleTask(
     client: TelegramClient,
     task: Task,
-    options: { manual?: boolean } = {},
+    options: { manual?: boolean; retry?: boolean } = {},
   ): Promise<LogEntry> {
     const settings = this.store.getSettings();
     const sentKey = `task:${task.id}:sent`;
@@ -2426,6 +2463,8 @@ export class TgAgent implements DurableObject {
     const startedAt = Date.now();
     /** 跑之前的连续失败次数：判断这次是不是「恢复」 */
     const streakBefore = this.store.failStreakOf(task.id);
+    /** 失败时第一个失败目标的机器人回复原文（失败通知里附上） */
+    let failedReply: string | null = null;
     let log: LogEntry;
     try {
       const settings = this.store.getSettings();
@@ -2488,6 +2527,9 @@ export class TgAgent implements DurableObject {
       const firstOk = outcomes.find((item) => item.outcome.ok);
       // 多目标全部成功才算任务成功。
       const ok = passed === targets.length;
+      if (!ok) {
+        failedReply = outcomes.find((item) => !item.outcome.ok)?.outcome.replyFullText ?? null;
+      }
       const outcome = {
         ok,
         message: ok
@@ -2580,11 +2622,20 @@ export class TgAgent implements DurableObject {
       if (type === "connection_error" || type === "session_expired") {
         await this.notifyConnectionProblem(client, reason);
       } else {
-        await this.notifyEvent(client, "run_failed", {
-          title: `⚠️ 任务「${task.name}」执行失败`,
-          text: reason.slice(0, 300),
-          task,
-        });
+        // 链式重试的失败绕过 1 小时节流：第一轮失败已占用节流窗口，
+        // 不强发的话用户收不到「重试也没救回来」的信号
+        await this.notifyEvent(
+          client,
+          "run_failed",
+          {
+            title: options.retry
+              ? `⚠️ 任务「${task.name}」自动重试后仍失败`
+              : `⚠️ 任务「${task.name}」执行失败`,
+            text: failureNoticeText(reason, failedReply),
+            task,
+          },
+          options.retry ? { force: true } : {},
+        );
       }
     } else if (log && log.ok) {
       if (streakBefore >= 1) {
@@ -2633,13 +2684,15 @@ export class TgAgent implements DurableObject {
     client: TelegramClient | null,
     type: NotifyEventId,
     payload: { title: string; text: string; task?: Task | null },
+    options: { force?: boolean } = {},
   ): Promise<void> {
     const settings = this.store.getSettings();
     const selected = settings.notifyEvents ?? [];
     if (!selected.includes(type)) return;
 
     const throttleKey = `notify:${type}:${payload.task?.id ?? "global"}:at`;
-    if (isThrottledEvent(type)) {
+    // force 跳过窗口检查但仍刷新节流戳：同任务的下次失败从这条通知重新起算
+    if (isThrottledEvent(type) && !options.force) {
       const last = Number(this.store.getKv(throttleKey) ?? 0);
       if (Date.now() - last < throttleWindowMs(type)) return;
     }

@@ -148,3 +148,15 @@ export function throttleWindowMs(id: NotifyEventId): number {
 export function isFailureEvent(id: NotifyEventId): boolean {
   return Boolean(notifyEventMeta(id).failure);
 }
+
+/**
+ * 「执行失败」通知的正文：失败原因（最多 300 字）；
+ * 有机器人回复时附上回复原文（最多 500 字），不翻日志也能看到对方回了什么。
+ */
+export function failureNoticeText(reason: string, replyFullText?: string | null): string {
+  const base = String(reason ?? "").slice(0, 300);
+  const reply = String(replyFullText ?? "").trim();
+  if (!reply) return base;
+  const clipped = reply.length > 500 ? `${reply.slice(0, 500)}…` : reply;
+  return `${base}\n机器人回复：${clipped}`;
+}

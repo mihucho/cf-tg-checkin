@@ -119,6 +119,8 @@ test("taskFingerprint：同目标/调度/动作/话题 → 相同；任一项不
     taskFingerprint({ ...base, schedule: { kind: "daily", time: "10:30" } }),
   );
   assert.notEqual(taskFingerprint(base), taskFingerprint({ ...base, steps: [{ type: "text", text: "打卡" }] }));
+  // autoRetry 不参与指纹：触发配置重发 / 导入必须稳定命中已有任务防连发
+  assert.equal(taskFingerprint(base), taskFingerprint({ ...base, autoRetry: true }));
   // 目标用 username 兜底（大小写不敏感）
   assert.equal(
     taskFingerprint({ ...base, target: { kind: "user", id: "9", username: "BOT" } }),
@@ -495,4 +497,17 @@ test("preserveTargetMeta：只改话题时也能找回 accessHash", () => {
   assert.equal(next.accessHash, "999");
   assert.equal(next.peerKind, "group");
   assert.equal(next.threadId, 13);
+});
+
+/* ---------- 自动重试 ---------- */
+
+test("normalizeTaskInput：autoRetry 默认 false，传 true 才开", () => {
+  assert.equal(normalizeTaskInput(input()).autoRetry, false);
+  assert.equal(normalizeTaskInput(input({ autoRetry: true })).autoRetry, true);
+  assert.equal(normalizeTaskInput(input({ autoRetry: "yes" as never })).autoRetry, false);
+});
+
+test("import/export：autoRetry 跟着任务一起走", () => {
+  const task = { ...normalizeTaskInput(input({ autoRetry: true })), id: 8 } as never;
+  assert.equal(taskToExport(task).autoRetry, true);
 });

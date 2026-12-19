@@ -31,6 +31,11 @@ export interface ExecuteOutcome {
   /** 最后一步之后，对方回的第一条消息 */
   replyText: string | null;
   replyId: number | null;
+  /**
+   * replyText 对应的完整文本（不截断、不压成一行）。
+   * 与 replyText 取自同一条消息；没有回复文本时为 null。
+   */
+  replyFullText: string | null;
 }
 
 /**
@@ -519,7 +524,7 @@ async function clickWithTeleprotoHelper(
 
   try {
     const result = (await target.click()) as { message?: string } | undefined;
-    const text = result && typeof result === "object" && result.message ? String(result.message).slice(0, 200) : "";
+    const text = result && typeof result === "object" && result.message ? String(result.message) : "";
     return { note: text ? `机器人回应：${text}` : "", callbackText: text || null };
   } catch (error) {
     return { note: `teleproto 点击失败：${errorMessage(error)}`, callbackText: null };
@@ -542,7 +547,7 @@ async function clickButton(
           data: button.data,
         }),
       )) as { message?: string };
-      const text = answer?.message ? String(answer.message).slice(0, 200) : "";
+      const text = answer?.message ? String(answer.message) : "";
       return { note: text ? `机器人回应：${text}` : "", callbackText: text || null };
     } catch (error) {
       const fallback = await clickWithTeleprotoHelper(message, button);
@@ -688,6 +693,7 @@ export async function executeTask(
       peerKind,
       replyText: null,
       replyId: null,
+      replyFullText: null,
     };
   }
 
@@ -859,6 +865,7 @@ export async function executeTask(
       peerKind,
       replyText: null,
       replyId: null,
+      replyFullText: null,
     };
   }
 
@@ -873,6 +880,7 @@ export async function executeTask(
 
   let replyText: string | null = null;
   let replyId: number | null = null;
+  let replyFullText: string | null = null;
 
   // ① 交互消息里已经有对方的文本（点击后机器人发来的新菜单/结果）
   //    条件里用 cursorId 而不是 baseline：点击失败时 interactive 还停在被点的那条菜单上，
@@ -882,6 +890,7 @@ export async function executeTask(
     if (text) {
       replyId = interactive.message.id;
       replyText = oneLine(text);
+      replyFullText = text;
       noteReply("info", `收到${peerLabel}回复 #${replyId}：`, text);
     }
   }
@@ -896,6 +905,7 @@ export async function executeTask(
     if (found) {
       // 摘要用一行；详情里保留原始换行（formatReply 会统一换行并截断）
       replyText = oneLine(found.text) || "（无文本内容）";
+      replyFullText = found.text || null;
       replyId = found.id;
       noteReply("info", `收到${peerLabel}回复 #${found.id}：`, found.text || "（无文本内容）");
     } else if (wantsKeyword) {
@@ -905,7 +915,9 @@ export async function executeTask(
 
   // callback 弹窗也是机器人的回应：没有新消息时用它作为最终回复
   if (!replyText && callbackReplies.length) {
-    replyText = oneLine(callbackReplies[callbackReplies.length - 1]);
+    const callbackText = callbackReplies[callbackReplies.length - 1];
+    replyText = oneLine(callbackText);
+    replyFullText = callbackText;
   }
 
   // ---------- 判定成功 ----------
@@ -938,5 +950,5 @@ export async function executeTask(
     message = `执行完成 · 收到回复「${oneLine(replyText, 40)}」`;
   }
 
-  return { ok, message, detail: detail.join("\n"), sent, chatId, peerKind, replyText, replyId };
+  return { ok, message, detail: detail.join("\n"), sent, chatId, peerKind, replyText, replyId, replyFullText };
 }

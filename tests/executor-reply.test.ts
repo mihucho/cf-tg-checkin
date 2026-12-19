@@ -79,6 +79,7 @@ test("执行器：多行回复在摘要里折成一行，详情保留换行", as
   assert.equal(outcome.ok, true);
   assert.equal(outcome.replyId, 200);
   assert.equal(outcome.replyText, "签到成功！ / 当前积分 3 点", "回复摘要要折成一行");
+  assert.equal(outcome.replyFullText, MULTI_LINE, "完整回复保留原始换行");
   const replyLines = outcome.detail.split("\n").filter((line) => line.includes("收到机器人回复"));
   assert.equal(replyLines.length, 1, "回复只该记一条");
   assert.match(replyLines[0], /收到机器人回复 #200：$/);
@@ -96,6 +97,7 @@ test("执行器：回复来自别人（群组场景）也能拿到", async () =>
   });
   assert.equal(outcome.peerKind, "group");
   assert.equal(outcome.replyText, "今天签过了");
+  assert.equal(outcome.replyFullText, "今天签过了");
 });
 
 test("执行器：自己的消息不算回复", async () => {
@@ -107,6 +109,7 @@ test("执行器：自己的消息不算回复", async () => {
     stepWaitMs: 700,
   });
   assert.equal(outcome.replyText, null);
+  assert.equal(outcome.replyFullText, null);
   assert.equal(outcome.message, "执行完成");
 });
 
@@ -160,6 +163,7 @@ test("多步骤：最后一步是点击时也能拿到回复（点完机器人�
     stepWaitMs: 1500,
   });
   assert.equal(outcome.replyText, "签到成功，明天再来", "多步骤任务也要显示最后一步之后的回复");
+  assert.equal(outcome.replyFullText, "签到成功，明天再来");
   assert.ok(outcome.replyId && outcome.replyId >= 103);
   assert.match(outcome.detail, /收到机器人回复 #10\d：签到成功/);
 });
@@ -210,6 +214,7 @@ test("执行器：只有 callback 回应时也作为「收到回复」", async (
   });
   assert.equal(outcome.ok, true);
   assert.equal(outcome.replyText, answer);
+  assert.equal(outcome.replyFullText, answer);
   assert.match(outcome.message, /收到回复/);
   assert.doesNotMatch(outcome.detail, /没有等到新的按钮菜单/);
 });

@@ -4,7 +4,7 @@
  * 之前这段逻辑内联在 agent.tick 里，没法单测 —— 窗口连发那个 bug 就是这么漏出去的。
  * 现在集中在这里：所有"跳过"的规则都有返回值、有原因，agent 只负责记日志和顺延排期。
  */
-import type { Task } from "../types";
+import type { LogEntry, Task } from "../types";
 import { computeNextRun, isSameLocalDay } from "./time";
 
 export type SkipReason = "not-due" | "already-ran-today" | "too-soon";
@@ -75,4 +75,18 @@ export function decideRun(
   }
 
   return { run: true };
+}
+
+/**
+ * 链式重试：从本轮执行的日志里挑出「失败 + 开了自动重试」的任务（保持原顺序）。
+ *
+ * 只看本轮日志和任务快照，不看任务当前是否还启用 —— 第一轮失败可能已经触发
+ * 自动暂停（或 once 任务已停用），调用方要按最新任务状态复查后再重试。
+ */
+export function pickRetryTasks(tasks: Task[], logs: LogEntry[]): Task[] {
+  const failed = new Set(
+    logs.filter((log) => !log.ok && log.taskId !== null && log.taskId !== undefined).map((log) => log.taskId),
+  );
+  if (!failed.size) return [];
+  return tasks.filter((task) => failed.has(task.id) && task.autoRetry === true);
 }

@@ -129,6 +129,7 @@ export function openTaskEditor({ task = null, defaultTarget = "", defaultGroup =
     stepDelaySeconds: task?.stepDelaySeconds ?? 3,
     deleteAfterSeconds: task?.deleteAfterSeconds ?? 0,
     cleanupPrevious: task ? Boolean(task.cleanupPrevious) : true,
+    autoRetry: task ? Boolean(task.autoRetry) : false,
     /** 用户是否手动改过任务名（决定以后目标补全时能不能自动改名） */
     nameTouched: task ? task.nameAuto === false : false,
     // 多目标：第一个是主目标，其余放在这里（`|` 分隔）
@@ -665,6 +666,23 @@ export function openTaskEditor({ task = null, defaultTarget = "", defaultGroup =
         }),
         el("span", {}, "每次执行前删掉上一次自己发的消息（总开关在设置 → 执行）"),
       ),
+      el(
+        "label",
+        { class: "check-row" },
+        el("input", {
+          type: "checkbox",
+          id: id("auto-retry"),
+          checked: model.autoRetry,
+          onchange: (event) => {
+            model.autoRetry = event.target.checked;
+          },
+        }),
+        el(
+          "span",
+          {},
+          "定时执行失败后自动重试一次（会重新执行一遍步骤，命令会再发一次；对重复发送敏感的机器人不要开）",
+        ),
+      ),
     ),
   );
 
@@ -1119,6 +1137,7 @@ export function openTaskEditor({ task = null, defaultTarget = "", defaultGroup =
           stepDelaySeconds: clampInt(model.stepDelaySeconds, 0, 60, 3),
           deleteAfterSeconds: clampInt(model.deleteAfterSeconds, 0, 3600, 0),
           cleanupPrevious: Boolean(model.cleanupPrevious),
+          autoRetry: Boolean(model.autoRetry),
           group: String(model.group ?? currentGroup).trim(),
         };
         if (task && task.threadId) payload.threadId = task.threadId;

@@ -2,7 +2,8 @@
 import assert from "node:assert/strict";
 import { test } from "./harness.ts";
 import { local, makeTask, TZ } from "./fixtures.ts";
-import { decideRun, shouldAutoPause, FAIL_STREAK_THRESHOLD } from "../src/schedule/guard.ts";
+import { decideRun, shouldAutoPause, pickRetryTasks, FAIL_STREAK_THRESHOLD } from "../src/schedule/guard.ts";
+import type { LogEntry } from "../src/types.ts";
 
 const now = local(2026, 10, 24, 9, 15);
 
@@ -116,4 +117,44 @@ test("decideRun：lastRunSource 缺省时按定时执行处理", () => {
     lastRunSource: null,
   });
   assert.equal(decideRun(task, now, TZ).reason, "already-ran-today");
+});
+
+/* ---------- 链式重试 ---------- */
+
+function runLog(taskId: number | null, ok: boolean): LogEntry {
+  return {
+    id: 0,
+    taskId,
+    taskName: taskId === null ? null : "测试任务",
+    at: 0,
+    ok,
+    level: ok ? "info" : "warn",
+    message: "",
+    detail: null,
+  };
+}
+
+test("pickRetryTasks：只挑失败且开了自动重试的任务，保持原顺序", () => {
+  const tasks = [
+    makeTask({ id: 1, autoRetry: true }),
+    makeTask({ id: 2, autoRetry: true }),
+    makeTask({ id: 3, autoRetry: true }),
+  ];
+  const logs = [runLog(2, false), runLog(1, true), runLog(3, false)];
+  assert.deepEqual(
+    pickRetryTasks(tasks, logs).map((task) => task.id),
+    [2, 3],
+  );
+});
+
+test("pickRetryTasks：没开自动重试的失败任务不重试", () => {
+  const tasks = [makeTask({ id: 1, autoRetry: false }), makeTask({ id: 2 })];
+  const logs = [runLog(1, false), runLog(2, false)];
+  assert.deepEqual(pickRetryTasks(tasks, logs), []);
+});
+
+test("pickRetryTasks：没有失败或只有系统日志时不重试", () => {
+  const tasks = [makeTask({ id: 1, autoRetry: true })];
+  assert.deepEqual(pickRetryTasks(tasks, [runLog(1, true)]), []);
+  assert.deepEqual(pickRetryTasks(tasks, [runLog(null, false)]), []);
 });

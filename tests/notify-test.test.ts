@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "./harness.ts";
 import { buildTestMessage, describeNotifySetup } from "../src/notify/test.ts";
+import { failureNoticeText } from "../src/notify/events.ts";
 import { DEFAULT_SETTINGS } from "../src/types.ts";
 
 test("describeNotifySetup：把当前配置说清楚", () => {
@@ -38,4 +39,24 @@ test("buildTestMessage：标题、摘要行、卡片三件套齐全", () => {
   assert.equal(sample.card.rows[0].value, "飞书");
   assert.equal(sample.card.bullets.length, 1);
   assert.ok(sample.card.footnotes[0].includes("通知测试"));
+});
+
+test("failureNoticeText：有机器人回复时附在原因后面", () => {
+  const text = failureNoticeText("未匹配到关键词（签到成功）", "请先绑定账号\n发送 /bind 完成绑定");
+  assert.equal(text, "未匹配到关键词（签到成功）\n机器人回复：请先绑定账号\n发送 /bind 完成绑定");
+});
+
+test("failureNoticeText：没有回复 / 空白回复时只留原因", () => {
+  assert.equal(failureNoticeText("执行超时", null), "执行超时");
+  assert.equal(failureNoticeText("执行超时", ""), "执行超时");
+  assert.equal(failureNoticeText("执行超时", "   "), "执行超时");
+});
+
+test("failureNoticeText：原因 300 字、回复 500 字分别截断", () => {
+  const reason = "因".repeat(400);
+  const reply = "回".repeat(600);
+  const text = failureNoticeText(reason, reply);
+  const [line1, line2] = text.split("\n");
+  assert.equal(line1.length, 300);
+  assert.equal(line2, `机器人回复：${"回".repeat(500)}…`);
 });
