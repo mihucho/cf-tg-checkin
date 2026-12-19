@@ -62,7 +62,7 @@
     "weeklyHour": 22,            // 周报时间（本地时区小时）
     "storageWarnPercent": 70,    // 存储告警阈值（%，0=关闭）
     "successRateThreshold": 80,  // 成功率告警阈值（%，0=关闭；窗口 7 天、样本≥3）
-    "triggerPrefix": "tg",       // 触发前缀（默认 "tg"）：只有以它开头的消息才当配置解析；空字符串=全部解析
+    "triggerPrefix": "tg",       // 触发前缀（默认 "tg"）：只有以它开头的行才当配置解析；空字符串=全部解析
     "turnstileSiteKey": "",      // 公开的 Turnstile Site Key（配了才在登录页出现验证框）
     "turnstileSecretConfigured": false // 只读：服务端是否已配置 Turnstile Secret（值永不回传）
   },

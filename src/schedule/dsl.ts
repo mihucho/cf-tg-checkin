@@ -40,11 +40,25 @@ const SHORT_INTERVAL = /^(\d+)(m|h)$/i;
 const ONCE_WORDS = new Set(["once", "一次", "仅一次", "只一次"]);
 const DELETE_WORDS = new Set(["删除", "delete", "del", "移除"]);
 
+/** 只包含目标（链接 / @handle）的一行：可以放在带前缀的指令行之前当来源 */
+function isTargetOnlyLine(line: string): boolean {
+  const tokens = tokenize(line);
+  return (
+    tokens.length > 0 &&
+    tokens.every((token) => usernameFromLink(token) !== null || /^@[A-Za-z0-9_]{3,}$/.test(token))
+  );
+}
+
 /**
- * 触发前缀（可选）。设置后只有以它开头的消息才当配置解析，
+ * 触发前缀（可选）。设置后只有「以它开头的行」才当配置解析，
  * 收藏夹里顺手记的笔记就不会被误解析。
  *
+ * 前缀既可以写在消息开头，也可以写在后续行的开头（常见写法：第一行贴机器人链接，
+ * 第二行写 `tg 7.10 btn:每日签到`）。指令行之前只保留目标链接 / @handle，其余行丢弃，
+ * 避免把备注混进要发送的步骤里。
+ *
  * @example stripTriggerPrefix("tg 9.30 签到", "tg") → { matched: true, rest: "9.30 签到" }
+ * @example stripTriggerPrefix("https://t.me/bot\ntg 9.30 签到", "tg") → { matched: true, rest: "https://t.me/bot\n9.30 签到" }
  */
 export function stripTriggerPrefix(
   text: string,
@@ -52,11 +66,19 @@ export function stripTriggerPrefix(
 ): { matched: boolean; rest: string } {
   const cleanedPrefix = prefix.trim();
   if (!cleanedPrefix) return { matched: true, rest: text };
-  const trimmed = text.trimStart();
-  if (!trimmed.toLowerCase().startsWith(cleanedPrefix.toLowerCase())) {
-    return { matched: false, rest: text };
+  const lowerPrefix = cleanedPrefix.toLowerCase();
+  const lines = text.replace(/\r\n/g, "\n").split("\n");
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index].trimStart();
+    if (!line.toLowerCase().startsWith(lowerPrefix)) continue;
+    const restOfLine = line.slice(cleanedPrefix.length).trimStart();
+    const preamble = lines.slice(0, index).filter(isTargetOnlyLine);
+    return {
+      matched: true,
+      rest: [...preamble, restOfLine, ...lines.slice(index + 1)].join("\n").trimStart(),
+    };
   }
-  return { matched: true, rest: trimmed.slice(cleanedPrefix.length).trimStart() };
+  return { matched: false, rest: text };
 }
 
 export function tokenize(input: string): string[] {
@@ -236,12 +258,20 @@ const COMMANDS: Array<{ kind: CommandKind; words: string[] }> = [
   { kind: "delete", words: ["删除", "delete", "del"] },
 ];
 
+/** 裸目标 token（链接 / @handle）：用户把它写在命令前面时，不影响命令识别 */
+function isBareTargetToken(token: string): boolean {
+  return usernameFromLink(token) !== null || /^@[A-Za-z0-9_]{3,}$/.test(token);
+}
+
 function matchCommand(tokens: string[]): ParsedTrigger | null {
   if (!tokens.length) return null;
-  const head = tokens[0].toLowerCase();
+  let start = 0;
+  while (start < tokens.length && isBareTargetToken(tokens[start])) start += 1;
+  if (start >= tokens.length) return null;
+  const head = tokens[start].toLowerCase();
   const found = COMMANDS.find((command) => command.words.includes(head));
   if (!found) return null;
-  const argument = tokens.slice(1).join(" ").trim();
+  const argument = tokens.slice(start + 1).join(" ").trim();
   if (found.kind !== "list" && found.kind !== "help" && !argument) {
     return { kind: found.kind, argument: "" };
   }

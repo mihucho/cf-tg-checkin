@@ -233,3 +233,28 @@ test("stripTriggerPrefix：不带前缀不匹配（反例）", () => {
   assert.deepEqual(stripTriggerPrefix("9.30 签到", "tg"), { matched: false, rest: "9.30 签到" });
   assert.deepEqual(stripTriggerPrefix("", "tg"), { matched: false, rest: "" });
 });
+
+test("stripTriggerPrefix：前缀可以写在后续任一行的开头", () => {
+  assert.deepEqual(
+    stripTriggerPrefix("https://t.me/example_bot\ntg 7.10 btn:/start btn:每日签到", "tg"),
+    { matched: true, rest: "https://t.me/example_bot\n7.10 btn:/start btn:每日签到" },
+  );
+  // 指令行之前只保留目标链接 / @handle，其他备注不进入指令
+  assert.deepEqual(stripTriggerPrefix("备忘\ntg 9.30 签到", "tg"), { matched: true, rest: "9.30 签到" });
+});
+
+test("前缀写在独立一行开头时：前面的链接仍作为目标，任务和命令都能识别", () => {
+  const message = "https://t.me/example_bot\ntg 7.10 btn:/start btn:每日签到";
+  const stripped = stripTriggerPrefix(message, "tg");
+  const created = parse(stripped.rest, {});
+  assert.equal(created.kind, "create");
+  assert.equal(created.task?.target.username, "example_bot");
+  assert.deepEqual(created.task?.schedule, { kind: "daily", time: "07:10", jitterSeconds: 0 });
+  assert.deepEqual(created.task?.steps, [
+    { type: "click", text: "/start" },
+    { type: "click", text: "每日签到" },
+  ]);
+
+  const listed = stripTriggerPrefix("https://t.me/example_bot\ntg 列表", "tg");
+  assert.equal(parse(listed.rest, {}).kind, "list");
+});

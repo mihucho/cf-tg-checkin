@@ -38,6 +38,10 @@ push 后 `.github/workflows/release.yml` 会自动：跑检查 →（只有 `ver
 
 ## [Unreleased]
 
+## 触发器
+
+- 触发前缀不再要求必须在消息最开头：写在后续任意一行的开头也能识别（例如第一行贴机器人链接，第二行写 `tg 7.10 btn:每日签到`）。前缀行之前只保留目标链接 / `@handle`，其余备注行不会混进任务步骤。
+
 ## 发版流程
 
 - 平时改代码直接 bump `package.json` / `package-lock.json`，只写 `[Unreleased]`；不动 `releases/unreleased.md`，也不打 tag。
