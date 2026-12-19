@@ -492,7 +492,7 @@ function bindOverlayOnce() {
 }
 
 /**
- * 打开弹窗。全局只用弹窗，不再有抽屉（variant 参数已移除）。
+ * 打开弹窗。全局统一使用弹窗。
  * @param {{title: string, body: Node, footer?: Node|null, size?: "md"|"lg", onClose?: Function}} options
  *   size: "md" 默认 540px；"lg" 760px（表单类内容，如任务编辑器）
  */
@@ -625,8 +625,7 @@ export function iconButton(name, label, onClick, { className = "", size = 15 } =
     {
       class: `btn btn-icon${className ? ` ${className}` : ""}`,
       type: "button",
-      // data-tip 给 CSS 做即时悬浮提示；title 留作读屏与原生兜底
-      title: label,
+      // data-tip 供 CSS 即时悬浮提示；aria-label 供读屏（不设 title，避免出现原生悬浮提示）
       "data-tip": label,
       "aria-label": label,
       onclick: onClick,

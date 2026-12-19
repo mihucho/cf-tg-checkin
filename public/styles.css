@@ -2809,7 +2809,7 @@ input[type="radio"] {
   word-break: break-word;
 }
 
-/* 图标按钮的即时提示（原生 title 要等一秒，且样式不可控） */
+/* 图标按钮的即时提示（data-tip 由 CSS 即时渲染） */
 .btn-icon[data-tip] {
   position: relative;
 }
