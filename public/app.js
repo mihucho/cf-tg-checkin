@@ -241,7 +241,7 @@ function needsTurnstile() {
 /**
  * 按需加载 Cloudflare Turnstile。
  * 只有服务端配了 TURNSTILE_SITE_KEY 才会渲染（/api/session 会带下来），
- * 没配的话登录页和以前一样，不需要人机验证。
+ * 没配的话登录页不需要人机验证。
  */
 async function setupTurnstile() {
   const slot = dom.turnstileSlot;
@@ -1433,7 +1433,7 @@ async function deleteSelectedTasks() {
  * 点击是否落在「行内的可交互元素」上（按钮 / 链接 / 输入框 / 带 data-no-row-click 的容器）。
  *
  * 注意目标可能是 SVG 元素（图标按钮里点到的是 <path>），它**不是** HTMLElement，
- * 所以这里必须用 Element 判断 —— 之前用 HTMLElement 导致点图标按钮也会弹出任务详情。
+ * 所以这里必须用 Element 判断。
  */
 function isInteractiveClick(event) {
   const target = event.target;
@@ -1444,7 +1444,7 @@ function isInteractiveClick(event) {
 /**
  * 一个任务一张卡片。
  *
- * 表格塞 7 列在窄屏下什么都看不清，改成卡片后每行只放一张，字段按"重要 → 次要"排：
+ * 一张卡片一行，字段按"重要 → 次要"排：
  * 第一行：状态点 + 任务名 + 徽章 + 操作按钮
  * 第二行：#编号 · 目标（带类型徽章）· 多目标
  * 第三行：调度 · 下次执行 · 最近结果
@@ -1581,7 +1581,7 @@ function resultCell(task, { withDetail = true } = {}) {
   );
 }
 
-/** 任务详情弹窗：状态 + 最近运行 + 快捷操作，替代原来分散在三处的信息 */
+/** 任务详情弹窗：状态 + 最近运行 + 快捷操作 */
 async function openTaskDetail(task) {
   const runsBox = el("div", { class: "task-runs" }, el("div", { class: "hint" }, "正在读取最近运行…"));
 

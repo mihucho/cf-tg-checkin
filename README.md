@@ -338,7 +338,7 @@ npm run check                    # typecheck + test + build + 产物导出自检
 - 触发语法 `src/schedule/dsl.ts`（改语法请顺手补 `tests/dsl.test.ts`）
 - 调度算法 `src/schedule/time.ts`（纯函数，不依赖 Intl 时区库）
 - 动作执行器 `src/telegram/executor.ts`（发消息 / 轮询 / 点按钮 / 判定）
-- 「该不该跑」的判定 `src/schedule/guard.ts`（窗口连发那个 bug 的回归用例在 `tests/guard.test.ts`）
+- 「该不该跑」的判定 `src/schedule/guard.ts`（防连发 / 一天多次的用例在 `tests/guard.test.ts`）
 - 管理界面 `public/`（纯静态、无构建、无 CDN 依赖）
 - 测试分两层：`tests/` 是纯函数单测（快、无需运行时）；`scripts/integration.mjs` 起真实
   `wrangler dev`（独立端口 + 临时持久化目录）验证路由/登录/Origin 校验/DO 内 SQLite/去重/分页，

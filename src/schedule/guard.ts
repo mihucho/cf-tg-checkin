@@ -1,8 +1,8 @@
 /**
  * 「这次该不该跑」的判定（纯函数）。
  *
- * 之前这段逻辑内联在 agent.tick 里，没法单测 —— 窗口连发那个 bug 就是这么漏出去的。
- * 现在集中在这里：所有"跳过"的规则都有返回值、有原因，agent 只负责记日志和顺延排期。
+ * 所有"跳过"的规则都有返回值、有原因，agent 只负责记日志和顺延排期；
+ * 独立成纯函数便于单测（窗口连发 / 一天多次等边界都在 tests/guard.test.ts）。
  */
 import type { LogEntry, Task } from "../types";
 import { computeNextRun, isSameLocalDay } from "./time";

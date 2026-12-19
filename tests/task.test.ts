@@ -342,8 +342,8 @@ test("normalizeTaskInput：多目标各自保留类型", () => {
 
 /* ---------- 任务名是否允许跟着目标自动改 ---------- */
 
-test("shouldAutoRename：改名只发生在建任务时（执行阶段不再调用）", () => {
-  // 执行路径已不再改名：ensureTarget 只补 username / accessHash / peerKind，
+test("shouldAutoRename：改名只发生在建任务时（执行阶段不改名）", () => {
+  // 执行路径不改名：ensureTarget 只补 username / accessHash / peerKind，
   // 这里保留纯函数语义，供建任务（enrichTarget）判断
   const legacy = {
     name: "示例机器人 签到",
@@ -386,7 +386,7 @@ test("shouldAutoRename：老数据（无标记）只有名字仍是默认名时�
 test("normalizeTaskInput：保留 nameAuto 标记", () => {
   assert.equal(normalizeTaskInput(input({ nameAuto: true })).nameAuto, true);
   assert.equal(normalizeTaskInput(input({ nameAuto: false })).nameAuto, false);
-  // 没传就落成 false（新任务默认由用户/UI 决定，不再默认放行改名）
+  // 没传就落成 false（是否自动改名由建任务时显式决定）
   assert.equal(normalizeTaskInput(input()).nameAuto, false);
 });
 

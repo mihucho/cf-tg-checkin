@@ -147,7 +147,7 @@ export function nextWindow(
     }
 
     const span = Math.max(0, windowEnd - windowStart);
-    // 在整个窗口里均匀随机（之前错误地限制成了前 1 小时）
+    // 在整个窗口里均匀随机
     return windowStart + random(0, span);
   }
   return now + DAY;

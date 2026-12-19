@@ -1,8 +1,8 @@
 /**
  * 指令往返：`taskToCommand` 生成的指令必须能被 `parseTrigger` 解析回等价任务。
  *
- * 这组用例来自 v0.10.0 的审计：文本以 `#` / `btn:` / 时间 / 链接开头、
- * 随机项与关键词含空格、名称含引号等 9 类内容曾经「复制指令后重建任务」会变形。
+ * 覆盖：文本以 `#` / `btn:` / 时间 / 链接开头、随机项与关键词含空格、名称含引号等
+ * 容易被指令语法拆开的内容，往返后必须保持等价。
  */
 import { test } from "./harness.ts";
 import { taskToCommand } from "../src/schedule/command.ts";
@@ -19,7 +19,7 @@ const base = {
 const targetKeys = (list: Array<{ username?: string; id: string; threadId?: number }>) =>
   JSON.stringify(list.map((item) => `${(item.username || item.id).toLowerCase()}#${item.threadId ?? ""}`));
 
-test("审计：危险文本的指令往返（修复后应全部通过）", () => {
+test("危险文本的指令往返", () => {
   const cases: Array<[string, TaskInput]> = [...extraCases,
     ["文本像时间", mk({ steps: [{ type: "text", text: "9点半" }] })],
     ["文本像时间2", mk({ steps: [{ type: "text", text: "09:30" }] })],

@@ -1361,7 +1361,7 @@ export class TgAgent implements DurableObject {
           }
         }
         if (due.length) {
-          // 护栏：同一任务 45 秒内不重复执行（防止调度 bug / 窗口边界造成连发）
+          // 护栏：同一任务 45 秒内不重复执行（防止调度误差 / 窗口边界造成连发）
           const runnable: Task[] = [];
           for (const task of due) {
             const decision = decideRun(task, now, settings.timezone);
@@ -2836,7 +2836,7 @@ export class TgAgent implements DurableObject {
     processed: number;
     remaining: number;
     nextCursor: number;
-    /** 兼容旧字段：现在等于 nextCursor（任务 id 游标，不再是数组下标） */
+    /** 兼容字段：历史调用方读 nextOffset，值等于 nextCursor */
     nextOffset: number;
   }> {
     const inGroup = (task: Task) => {
@@ -2868,21 +2868,14 @@ export class TgAgent implements DurableObject {
   }
 
   /**
-   * 解析任务目标（每次运行只解析一次）。
+   * 执行时解析目标（每次运行只解析一次）。
    *
    * - 解析本身有兜底：@username → access_hash → getDialogs 预热后重试（见 executor.resolveEntity）
-   * - 解析成功后顺手把 username / accessHash 回填进任务，下次就不必再靠 getDialogs
-   */
-  /**
-   * 执行时解析目标。
-   *
-   * **只补"解析必需"的信息，不改任务名**：改名只发生在建任务那一刻（见 enrichTarget），
-   * 否则用户手动起的名字会被"执行时的补全"覆盖掉（v0.18.0 之前的坑）。
-   *
-   * 什么情况下才写回：
-   *   - 目标既没有 username 也没有 access_hash → 下次解析还得靠 getDialogs 预热，补一次省事
-   *   - 缺 peerKind（界面上要标类型）→ 补上
-   * 其余情况（已经有 username / access_hash）不再动数据库，执行只是读。
+   * - **只补"解析必需"的信息，不改任务名**：改名只发生在建任务那一刻（见 enrichTarget），
+   *   用户手动起的名字不会被"执行时的补全"覆盖
+   * - 写回条件：目标既没有 username 也没有 access_hash（补一次省掉下次 getDialogs 预热），
+   *   或缺 peerKind（界面上要标类型）
+   * - 其余情况（已经有 username / access_hash）不动数据库，执行只是读
    */
   private async ensureTarget(
     client: TelegramClient,
@@ -3304,7 +3297,7 @@ export class TgAgent implements DurableObject {
       return { ok: false, kind: kindHint, error: "还没有填 Webhook 地址" };
     }
     if (!/^https?:\/\//i.test(webhook)) {
-      // 最常见的两种：只填了 token（旧版本没有 token 框）、漏了 https://
+      // 最常见的两种：只填了 token、漏了 https://
       return {
         ok: false,
         kind: kindHint,
