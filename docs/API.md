@@ -25,9 +25,9 @@
 
 ```jsonc
 {
-  "account": {            // 敏感字段已脱敏：phone → +861****0000，me.id → 765****321，apiId → 1234****
+  "account": {            // 敏感字段已脱敏：phone → +861****0000，me.id → 765****321，apiId → 1234****6789
     "configured": true,          // 是否已填 apiId/apiHash
-    "apiId": 123456,             // 脱敏后的字符串（类型上仍按 number 占位）
+    "apiId": "1234****6789",     // 脱敏后的字符串（字段类型 number | string | null；短值只保留首字符）
     "phone": "+861****0000",     // 服务端已脱敏
     "signedIn": true,            // 是否已登录（有 session）
     "me": { "id": "765****321", "username": "example_user", "firstName": "示例用户" } | null,
@@ -42,7 +42,7 @@
     "timezone": 8,               // 时区偏移（小时，可带小数）
     "pollSeconds": 60,           // 触发器轮询间隔
     "triggerEnabled": true,      // 是否监听触发消息
-    "controlChat": "self",       // 触发消息来源会话：self=收藏夹，或 @username / 数字 id
+    "controlChat": "self",       // 触发消息来源会话：self=收藏夹，或 @username / 数字 id / t.me 链接
     "adminUserId": "765****321", // 脱敏值；用 adminUserIdConfigured 判断是否已配置
     "adminUserIdConfigured": true,
     "defaultTarget": "",         // 触发消息解析不到目标时的兜底目标
@@ -90,7 +90,7 @@
     "locationHint": null,
     "nextPollAt": 1761234567890,
     "lastPollAt": 1761234500000,
-    "lastTriggerEvent": { "at": 1761234500000, "ok": true, "message": "触发器命令：列表" },
+    "lastTriggerEvent": { "at": 1761234500000, "ok": true, "message": "触发器命令：列表", "detail": "…（历史 hash 已擦除）" },
     "pollSeconds": 60
   }
 }
@@ -109,7 +109,7 @@
     "id": "123456789",
     "title": "示例机器人",           // Telegram 里显示的群名/机器人名
     "username": "example_bot",
-    "accessHash": "…",              // 仅导出/内部使用；/api/state 会剥离
+    "accessHash": "…",              // 仅导出/内部使用；/api/state、/tasks 响应、/trigger/parse、/resolve 与日志接口都会剥离
     "threadId": 12,                 // 可选：该目标的话题 id（优先于任务级 threadId）
     "peerKind": "bot"               // bot | user | group | channel（执行时补全）
   },
@@ -187,8 +187,11 @@
 | POST | `/api/tasks/group-rename` | `{ from: string, to: string }`（`from` 为空 = 未分组） | `{ ok, updated, from, to }` |
 | GET | `/api/tasks/export` | `group`（可选：分组名；`__ungrouped` = 未分组；不传 = 全部） | `{ format, version, exportedAt, tasks: TaskInput[] }`（去掉运行态字段，可备份/迁移） |
 | POST | `/api/tasks/import` | `{ tasks: TaskInput[], group?: string }`（`group` = 没分组的任务落到哪个分组） | `{ ok, created, ids, skipped: [{name, reason}] }`（重复任务自动跳过） |
-| POST | `/api/tasks/run-all?limit=8&offset=0&group=名称` | –（`__ungrouped` = 只跑未分组） | `{ ok, logs, processed, remaining, nextOffset }`（分批执行，前端按 `nextOffset` 续跑） |
+| POST | `/api/tasks/run-all?limit=8&after=0&group=名称` | –（`__ungrouped` = 只跑未分组；`after` = 已执行到的任务 id，keyset 续跑游标） | `{ ok, logs, processed, remaining, nextCursor, nextOffset }`（分批执行，前端按 `nextCursor` 续跑；`nextOffset` 为兼容字段，值等于 `nextCursor`） |
 | GET | `/api/tasks/:id/logs?limit=20&before=<id>` | – | `{ logs: [LogEntry] }` |
+
+`run-all` 的旧游标参数 `offset=0` 仍等价于从头开始；`offset>0` 会返回 400
+「接口已更新，请刷新页面后重试」，防止已打开的旧页面重复执行同一批任务。
 
 ### 实时执行日志
 

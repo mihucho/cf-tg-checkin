@@ -4,7 +4,7 @@
  * 只统计「本地日」的数据，时区跟设置一致。
  */
 import type { LogEntry, Task } from "../types";
-import { localParts } from "../schedule/time";
+import { localDayStart, localParts } from "../schedule/time";
 
 export interface DigestStats {
   /** 当天执行次数（成功 / 失败） */
@@ -56,7 +56,7 @@ export function nextDigestAt(hour: number, minute: number, now: number, timezone
   const shift = timezone * 3_600_000;
   const dayStart = Math.floor((now + shift) / dayMs) * dayMs - shift;
   let at = dayStart + safeHour * 3_600_000 + safeMinute * 60_000;
-  while (at <= now + 60_000) at += dayMs;
+  while (at <= now) at += dayMs;
   return at;
 }
 
@@ -179,7 +179,7 @@ export function nextWeeklyAt(weekday: number, hour: number, minute: number, now:
   const target = Math.max(0, Math.min(6, Math.floor(weekday))); // 0=周一 … 6=周日
   const start = weekStart(now, timezone);
   let at = start + target * 86_400_000 + Math.max(0, Math.min(23, hour)) * 3_600_000 + Math.max(0, Math.min(59, minute)) * 60_000;
-  while (at <= now + 60_000) at += 7 * 86_400_000;
+  while (at <= now) at += 7 * 86_400_000;
   return at;
 }
 
@@ -201,6 +201,95 @@ export function shouldSendWeeklyDigest(options: {
   if (now < scheduled) return false;
   if (!lastSentAt) return true;
   return weekStart(lastSentAt, timezone) !== thisWeek;
+}
+
+/** 失败原因没变时不重复刷日志；但达到当天上限时必须记下最终放弃日志 */
+export function shouldLogDigestFailure(options: {
+  prev: number;
+  lastLoggedReason: string | null;
+  reason: string;
+  maxAttemptsPerDay: number;
+}): boolean {
+  if (options.lastLoggedReason !== options.reason) return true;
+  return options.prev === options.maxAttemptsPerDay;
+}
+
+/** 日报/周报失败日志文案（达到当天上限时明确不再自动重试） */
+export function digestFailureMessage(options: {
+  kind: "digest" | "weekly";
+  prev: number;
+  reason: string;
+  maxAttemptsPerDay: number;
+  retryMs: number;
+}): string {
+  const label = options.kind === "digest" ? "日报" : "周报";
+  const retryHint =
+    options.prev >= options.maxAttemptsPerDay
+      ? "当天重试已达上限，不再自动重试"
+      : `${Math.round(options.retryMs / 60_000)} 分钟后重试`;
+  return `${label}发送失败（第 ${options.prev} 次，${retryHint}）：${options.reason}`;
+}
+
+/**
+ * 日报 / 周报失败后的下一次重试唤醒时间。
+ *
+ * 必须与发送入口保持同一套资格判断：没有可用通道、当天已过发送时间点（例如用户把
+ * digestHour / digestWeekday 改晚）、当天次数到上限或已经成功时都返回 null，
+ * 否则 `scheduleNextAlarm` 会不断安排 `now + 5s` 的 alarm 空转。
+ */
+export function nextDigestRetryAt(options: {
+  kind: "digest" | "weekly";
+  now: number;
+  timezone: number;
+  digestHour: number;
+  digestWeekday: number;
+  weeklyHour: number;
+  lastSentAt: number | null;
+  lastAttemptAt: number | null;
+  failDay: string | null;
+  failCount: number;
+  maxAttemptsPerDay: number;
+  retryMs: number;
+  hasChannel: boolean;
+}): number | null {
+  const {
+    kind,
+    now,
+    timezone,
+    lastSentAt,
+    lastAttemptAt,
+    failDay,
+    failCount,
+    maxAttemptsPerDay,
+    retryMs,
+    hasChannel,
+  } = options;
+  if (!lastAttemptAt) return null;
+  if ((lastSentAt ?? 0) >= lastAttemptAt) return null; // 最近一次尝试已成功
+  if (!hasChannel) return null;
+  // 失败发生在今天才算待重试：跨天后旧记录作废（否则次日 failCount 归零会让 alarm 空转）
+  if (failDay !== String(localDayStart(now, timezone))) return null;
+  if (failCount >= maxAttemptsPerDay) return null;
+  const due =
+    kind === "digest"
+      ? shouldSendDigest({
+          now,
+          hour: options.digestHour,
+          minute: 0,
+          timezone,
+          lastSentAt,
+        })
+      : shouldSendWeeklyDigest({
+          now,
+          weekday: options.digestWeekday,
+          hour: options.weeklyHour,
+          minute: 0,
+          timezone,
+          lastSentAt,
+        });
+  if (!due) return null;
+  const next = lastAttemptAt + retryMs;
+  return next > now ? next : now + 1_000;
 }
 
 /** 周报正文：本周 vs 上周 + 失败最多的任务 */

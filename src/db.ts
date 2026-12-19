@@ -19,7 +19,7 @@ const SCHEMA = [
       schedule TEXT NOT NULL,
       steps TEXT NOT NULL,
       success_keywords TEXT NOT NULL DEFAULT '[]',
-      timeout_seconds INTEGER NOT NULL DEFAULT 25,
+      timeout_seconds INTEGER NOT NULL DEFAULT 30,
       step_delay_seconds INTEGER NOT NULL DEFAULT 3,
       delete_after_seconds INTEGER NOT NULL DEFAULT 0,
       cleanup_previous INTEGER NOT NULL DEFAULT 0,
@@ -67,7 +67,8 @@ const SCHEMA = [
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       chat TEXT NOT NULL,
       msg_ids TEXT NOT NULL,
-      due_at INTEGER NOT NULL
+      due_at INTEGER NOT NULL,
+      attempts INTEGER NOT NULL DEFAULT 0
     )`,
   `CREATE INDEX IF NOT EXISTS idx_deletions_due ON deletions(due_at)`,
 ];
@@ -237,6 +238,11 @@ export class Store {
       /* 列已存在 */
     }
     try {
+      this.sql.exec("ALTER TABLE deletions ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0");
+    } catch {
+      /* 列已存在 */
+    }
+    try {
       this.sql.exec("ALTER TABLE logs ADD COLUMN source TEXT");
     } catch {
       /* 列已存在 */
@@ -349,7 +355,7 @@ export class Store {
       JSON.stringify(input.schedule),
       JSON.stringify(input.steps),
       JSON.stringify(input.successKeywords ?? []),
-      input.timeoutSeconds ?? 25,
+      input.timeoutSeconds ?? 30,
       input.stepDelaySeconds ?? 3,
       input.deleteAfterSeconds ?? 0,
       input.cleanupPrevious ? 1 : 0,
@@ -393,7 +399,7 @@ export class Store {
       JSON.stringify(merged.schedule),
       JSON.stringify(merged.steps),
       JSON.stringify(merged.successKeywords ?? []),
-      merged.timeoutSeconds ?? 25,
+      merged.timeoutSeconds ?? 30,
       merged.stepDelaySeconds ?? 3,
       merged.deleteAfterSeconds ?? 0,
       merged.cleanupPrevious ? 1 : 0,
@@ -420,8 +426,15 @@ export class Store {
     const next = normalize(to);
     const rows = this.rows<{ id: number; group_name: string | null }>("SELECT id, group_name FROM tasks");
     const ids = rows.filter((row) => normalize(row.group_name ?? "") === target).map((row) => row.id);
-    for (const id of ids) {
-      this.sql.exec("UPDATE tasks SET group_name = ?, updated_at = ? WHERE id = ?", next || null, now, id);
+    // 单条 UPDATE ... IN (...) 原子完成；DO SQLite 绑定参数上限 100，每块 90 个 id + 2 个 SET 参数留余量
+    for (let offset = 0; offset < ids.length; offset += 90) {
+      const chunk = ids.slice(offset, offset + 90);
+      this.sql.exec(
+        `UPDATE tasks SET group_name = ?, updated_at = ? WHERE id IN (${chunk.map(() => "?").join(",")})`,
+        next || null,
+        now,
+        ...chunk,
+      );
     }
     return ids.length;
   }
@@ -620,11 +633,24 @@ export class Store {
     return rows.length ? Number(rows[0].failures ?? 0) : 0;
   }
 
-  /** 记录一次登录失败，返回窗口内累计失败次数 */
-  recordAuthAttempt(ip: string, ok: boolean, at: number): number {
-    this.sql.exec("INSERT INTO auth_attempts (ip, at, ok) VALUES (?, ?, ?)", ip.slice(0, 64), at, ok ? 1 : 0);
+  /**
+   * 原子占一次登录尝试名额：窗口内已满时不再插入，避免封禁后的请求持续扩表并续期。
+   */
+  reserveAuthFailure(
+    ip: string,
+    at: number,
+    limit: number,
+    windowMs: number,
+  ): { allowed: boolean; failures: number; justLocked: boolean } {
+    const key = ip.slice(0, 64);
+    const failures = this.countAuthFailures(key, at - windowMs);
+    if (failures >= limit) {
+      return { allowed: false, failures, justLocked: false };
+    }
+    this.sql.exec("INSERT INTO auth_attempts (ip, at, ok) VALUES (?, ?, 0)", key, at);
     this.sql.exec("DELETE FROM auth_attempts WHERE at < ?", at - 24 * 3600_000);
-    return this.countAuthFailures(ip, at - 10 * 60_000);
+    const next = failures + 1;
+    return { allowed: true, failures: next, justLocked: next === limit };
   }
 
   clearAuthAttempts(ip: string): void {
@@ -642,14 +668,19 @@ export class Store {
     );
   }
 
-  dueDeletions(now: number): Array<{ id: number; chat: string; msgIds: number[] }> {
+  dueDeletions(now: number): Array<{ id: number; chat: string; msgIds: number[]; attempts: number }> {
     return this.sql
-      .exec<{ id: number; chat: string; msg_ids: string; due_at: number }>(
+      .exec<{ id: number; chat: string; msg_ids: string; due_at: number; attempts: number | null }>(
         "SELECT * FROM deletions WHERE due_at <= ? LIMIT 20",
         now,
       )
       .toArray()
-      .map((row) => ({ id: row.id, chat: row.chat, msgIds: parseJson<number[]>(row.msg_ids, []) }));
+      .map((row) => ({
+        id: row.id,
+        chat: row.chat,
+        msgIds: parseJson<number[]>(row.msg_ids, []),
+        attempts: Number(row.attempts ?? 0),
+      }));
   }
 
   nextDeletionAt(): number | null {
@@ -661,5 +692,12 @@ export class Store {
 
   deleteDeletion(id: number): void {
     this.sql.exec("DELETE FROM deletions WHERE id = ?", id);
+  }
+
+  /** 删除失败：次数 +1 并顺延下次重试时间（返回累计失败次数） */
+  postponeDeletion(id: number, dueAt: number): number {
+    this.sql.exec("UPDATE deletions SET attempts = attempts + 1, due_at = ? WHERE id = ?", dueAt, id);
+    const rows = this.rows<{ attempts: number | null }>("SELECT attempts FROM deletions WHERE id = ?", id);
+    return rows.length ? Number(rows[0].attempts ?? 0) : 0;
   }
 }

@@ -318,3 +318,11 @@ test("usableWebhookToken：空值与 **** 脱敏值都表示「不修改」", ()
   assert.equal(usableWebhookToken("integration-token-1"), "integration-token-1");
   assert.equal(usableWebhookToken("https://oapi.dingtalk.com/robot/send?access_token=real-1"), "https://oapi.dingtalk.com/robot/send?access_token=real-1");
 });
+
+test("maskWebhookUrl：短值与短路径段也一律打码", () => {
+  assert.equal(maskWebhookUrl("https://example.com/hook?token=abc12345"), "https://example.com/hook?token=****");
+  assert.equal(
+    maskWebhookUrl("https://open.feishu.cn/open-apis/bot/v2/hook/abcdefgh"),
+    "https://open.feishu.cn/open-apis/bot/v2/hook/****",
+  );
+});

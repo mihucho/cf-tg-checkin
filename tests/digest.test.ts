@@ -1,7 +1,17 @@
 /** 日报时间 + 内容 + 通知类型目录 */
 import assert from "node:assert/strict";
 import { test } from "./harness.ts";
-import { buildDigest, countTasks, failedTaskNames, nextDigestAt, shouldSendDigest } from "../src/notify/digest.ts";
+import {
+  buildDigest,
+  countTasks,
+  digestFailureMessage,
+  failedTaskNames,
+  nextDigestAt,
+  nextDigestRetryAt,
+  shouldLogDigestFailure,
+  shouldSendDigest,
+} from "../src/notify/digest.ts";
+import { localDayStart } from "../src/schedule/time.ts";
 import {
   NOTIFY_EVENTS,
   defaultNotifyEvents,
@@ -113,4 +123,110 @@ test("failedTaskNames：去重且只算失败的", () => {
 test("countTasks：统计启用数", () => {
   const tasks = [{ enabled: true }, { enabled: false }, { enabled: true }] as unknown as Task[];
   assert.deepEqual(countTasks(tasks), { total: 3, enabled: 2 });
+});
+
+test("nextDigestAt：目标时间前 60 秒内重算不会跳到次日", () => {
+  const before = Date.UTC(2026, 9, 24, 13, 59, 30); // 本地 21:59:30
+  assert.equal(nextDigestAt(22, 0, before, TZ), Date.UTC(2026, 9, 24, 14, 0, 0));
+  const justBefore = Date.UTC(2026, 9, 24, 13, 59, 0);
+  assert.equal(nextDigestAt(22, 0, justBefore, TZ), Date.UTC(2026, 9, 24, 14, 0, 0));
+  const past = Date.UTC(2026, 9, 24, 14, 0, 1);
+  assert.equal(nextDigestAt(22, 0, past, TZ), Date.UTC(2026, 9, 25, 14, 0, 0));
+});
+
+test("nextDigestRetryAt：无通道 / 已改到未来时间 / 达到上限 / 已成功时不再安排重试", () => {
+  const failAt = Date.UTC(2026, 9, 24, 14, 0, 0); // 本地 22:00
+  const afterFail = failAt + 15 * 60_000;
+  const base = {
+    kind: "digest" as const,
+    timezone: TZ,
+    digestHour: 22,
+    digestWeekday: 0,
+    weeklyHour: 22,
+    lastSentAt: null as number | null,
+    lastAttemptAt: failAt,
+    failDay: String(localDayStart(afterFail, TZ)),
+    failCount: 1,
+    maxAttemptsPerDay: 6,
+    retryMs: 10 * 60_000,
+    hasChannel: true,
+  };
+  // 退避还没到 → 安排到 lastAttempt + retryMs
+  assert.equal(nextDigestRetryAt({ ...base, now: failAt + 5 * 60_000 }), failAt + 10 * 60_000);
+  // 已过退避时间 → 很快唤醒（而不是 lost）
+  assert.equal(nextDigestRetryAt({ ...base, now: afterFail }), afterFail + 1_000);
+  // 没有可用通道（退出登录 / 关闭私聊提醒 / 清空 Webhook）→ null，避免 5 秒 alarm 空转
+  assert.equal(nextDigestRetryAt({ ...base, hasChannel: false }), null);
+  // 把 digestHour 改晚，还没到新的发送时间点 → null
+  assert.equal(nextDigestRetryAt({ ...base, digestHour: 23 }), null);
+  // 当天次数达到上限 / 已经成功
+  assert.equal(nextDigestRetryAt({ ...base, failCount: 6 }), null);
+  assert.equal(nextDigestRetryAt({ ...base, lastSentAt: failAt }), null);
+  // 跨天（failDay 不是今天）→ null
+  assert.equal(nextDigestRetryAt({ ...base, failDay: String(localDayStart(failAt - 86_400_000, TZ)) }), null);
+});
+
+test("nextDigestRetryAt：周报按本周发送时间与通道判断", () => {
+  const failAt = Date.UTC(2026, 9, 26, 14, 0, 0); // 周一 22:00（UTC+8）
+  const now = failAt + 15 * 60_000;
+  const base = {
+    kind: "weekly" as const,
+    now,
+    timezone: TZ,
+    digestHour: 22,
+    digestWeekday: 0,
+    weeklyHour: 22,
+    lastSentAt: null as number | null,
+    lastAttemptAt: failAt,
+    failDay: String(localDayStart(now, TZ)),
+    failCount: 1,
+    maxAttemptsPerDay: 6,
+    retryMs: 10 * 60_000,
+    hasChannel: true,
+  };
+  assert.equal(nextDigestRetryAt(base), now + 1_000);
+  assert.equal(nextDigestRetryAt({ ...base, weeklyHour: 23 }), null);
+  assert.equal(nextDigestRetryAt({ ...base, hasChannel: false }), null);
+});
+
+test("日报失败日志：原因不变不重复写，达到当天上限时必写最终放弃日志", () => {
+  // 原因没变：普通次数不重复刷屏；第 6 次（达上限）必须记录
+  assert.equal(
+    shouldLogDigestFailure({ prev: 2, lastLoggedReason: "网络错误", reason: "网络错误", maxAttemptsPerDay: 6 }),
+    false,
+  );
+  assert.equal(
+    shouldLogDigestFailure({ prev: 2, lastLoggedReason: "网络错误", reason: "换了原因", maxAttemptsPerDay: 6 }),
+    true,
+  );
+  assert.equal(
+    shouldLogDigestFailure({ prev: 6, lastLoggedReason: "网络错误", reason: "网络错误", maxAttemptsPerDay: 6 }),
+    true,
+    "达到上限时即使失败原因没变也要写最终日志",
+  );
+  assert.equal(
+    shouldLogDigestFailure({ prev: 7, lastLoggedReason: "网络错误", reason: "网络错误", maxAttemptsPerDay: 6 }),
+    false,
+    "超过上限后不重复写放弃日志",
+  );
+  assert.equal(
+    digestFailureMessage({
+      kind: "digest",
+      prev: 6,
+      reason: "网络错误",
+      maxAttemptsPerDay: 6,
+      retryMs: 10 * 60_000,
+    }),
+    "日报发送失败（第 6 次，当天重试已达上限，不再自动重试）：网络错误",
+  );
+  assert.match(
+    digestFailureMessage({
+      kind: "weekly",
+      prev: 2,
+      reason: "超时",
+      maxAttemptsPerDay: 6,
+      retryMs: 10 * 60_000,
+    }),
+    /周报发送失败（第 2 次，10 分钟后重试）：超时/,
+  );
 });

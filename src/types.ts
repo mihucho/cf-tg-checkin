@@ -142,7 +142,7 @@ export interface Settings {
   /** 触发消息轮询间隔（秒） */
   pollSeconds: number;
   triggerEnabled: boolean;
-  /** self=收藏夹，或 @username / 数字 id */
+  /** self=收藏夹，或 @username / 数字 id / t.me 链接 */
   controlChat: string;
   adminUserId: string;
   defaultTarget: string;
@@ -192,7 +192,7 @@ export interface Settings {
 
 export interface AccountInfo {
   configured: boolean;
-  apiId: number | null;
+  apiId: number | string | null;
   phone: string | null;
   signedIn: boolean;
   me: { id: string; username: string | null; firstName: string } | null;
@@ -217,7 +217,6 @@ export interface AgentState {
     lastRunAt: number | null;
   };
   now: number;
-  /** 最小埋点计数（只统计次数与时间，不采集内容） */
   /** 前端渲染「通知类型」多选用的目录（服务端是唯一来源） */
   notifyCatalog?: Array<{ id: string; label: string; hint: string; throttled: boolean }>;
   events?: {
@@ -240,7 +239,7 @@ export interface AgentState {
     /** 上一次轮询时间，null 表示还没轮询过 */
     lastPollAt?: number | null;
     /** 最近一次触发器事件（不管日志有没有被筛掉，这里一定能看到） */
-    lastTriggerEvent?: { at: number; ok: boolean; message: string } | null;
+    lastTriggerEvent?: { at: number; ok: boolean; message: string; detail?: string | null } | null;
     pollSeconds?: number;
   };
 }

@@ -235,6 +235,9 @@ Access 只影响 HTTP 管理面；定时签到走 DO alarm，不经过 Access，
 Worker → **Settings → Domains & Routes → Add → Custom Domain**，
 填一个在你 Cloudflare 里的域名（如 `checkin.example.com`）即可，证书自动签发。
 
+> **必须通过 HTTPS 访问**：登录 Cookie 恒带 `Secure` 标记，纯 HTTP 的反向代理 / 内网地址
+> 浏览器不会保存 Cookie，表现为登录成功但仍未登录。自定义域名或 `*.workers.dev` 都是 HTTPS，不受影响。
+
 ---
 
 ## 升级

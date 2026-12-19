@@ -177,7 +177,9 @@ export function computeNextRun(
   options: NextRunOptions = {},
 ): number {
   const random = options.random ?? randomInt;
-  const jitterSeconds = Math.max(0, Math.min(3600, schedule.jitterSeconds ?? 0));
+  // window 的随机时刻已经在窗口内铺开，不再叠加 jitter：叠加会把执行时间推到窗口之外，
+  // 两段随机之和也不再是窗口内均匀分布
+  const jitterSeconds = schedule.kind === "window" ? 0 : Math.max(0, Math.min(3600, schedule.jitterSeconds ?? 0));
   const jitter = options.withoutJitter || !jitterSeconds ? 0 : random(0, jitterSeconds) * 1000;
 
   switch (schedule.kind) {
@@ -213,7 +215,7 @@ export function describeSchedule(schedule: Schedule, timezone: number): string {
     case "interval":
       return `每 ${schedule.intervalMinutes ?? 60} 分钟${jitter}`;
     case "window":
-      return `每天 ${schedule.time ?? "09:00"}–${schedule.windowEnd ?? "10:00"} 随机${jitter}`;
+      return `每天 ${schedule.time ?? "09:00"}–${schedule.windowEnd ?? "10:00"} 随机`;
     case "once":
       return `仅一次 ${schedule.time ?? "09:00"}${jitter}`;
     case "daily":

@@ -154,10 +154,11 @@ export function maskWebhookUrl(rawUrl: string): string {
   try {
     const url = new URL(/^https?:\/\//i.test(value) ? value : `https://${value}`);
     const masked = url.search.replace(/([?&][^=]+=)([^&]*)/g, (_all, prefix: string, val: string) => {
-      const shown = val.length <= 8 ? val : `${val.slice(0, 4)}****${val.slice(-4)}`;
+      // 短值也一律全遮蔽（不原样露出、不泄露长度）
+      const shown = val.length <= 8 ? "****" : `${val.slice(0, 4)}****${val.slice(-4)}`;
       return `${prefix}${shown}`;
     });
-    const path = url.pathname.replace(/\/([A-Za-z0-9_-]{12,})$/, "/****");
+    const path = url.pathname.replace(/\/([A-Za-z0-9_-]{8,})$/, "/****");
     return `${url.protocol}//${url.host}${path || "/"}${masked}`;
   } catch {
     // 压根不是地址（比如只填了 token）：原样露出前 12 个字符，方便看出填错了

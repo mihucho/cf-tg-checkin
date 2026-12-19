@@ -49,6 +49,17 @@ function secretOf(env: Env): string | null {
   return secret ? secret : null;
 }
 
+async function digestHex(value: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
+  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+/** 口令比较：两侧各自 SHA-256 成等长十六进制串后再常量时间比较（不泄露长度） */
+async function passwordMatches(input: string, expected: string): Promise<boolean> {
+  const [a, b] = await Promise.all([digestHex(input), digestHex(expected)]);
+  return constantTimeEqual(a, b);
+}
+
 async function sign(secret: string, payload: string): Promise<string> {
   const key = await crypto.subtle.importKey(
     "raw",
@@ -163,19 +174,28 @@ async function turnstileOf(env: Env): Promise<TurnstileConfig | null> {
 
   if (turnstileCache && Date.now() - turnstileCache.at < 30_000) return turnstileCache.value;
 
-  let value: TurnstileConfig | null = null;
+  // 只有 DO 明确应答（2xx 且结构完整）才写缓存：临时故障 / 非 2xx / 解析失败都不缓存，
+  // 避免「一次瞬时错误让 Turnstile 在 30 秒内被当成未启用」
   try {
     const response = await agentStub(env).fetch("https://agent/auth/turnstile", {
       method: "GET",
       headers: { "x-internal-call": "turnstile" },
     });
+    if (!response.ok) return null;
     const data = (await response.json()) as { siteKey?: string | null; secretKey?: string | null };
-    if (data.siteKey && data.secretKey) value = { siteKey: data.siteKey, secretKey: data.secretKey };
+    if (data.siteKey && data.secretKey) {
+      const value = { siteKey: data.siteKey, secretKey: data.secretKey };
+      turnstileCache = { at: Date.now(), value };
+      return value;
+    }
+    if (data.siteKey === null && data.secretKey === null) {
+      turnstileCache = { at: Date.now(), value: null };
+      return null;
+    }
+    return null;
   } catch {
-    value = null;
+    return null;
   }
-  turnstileCache = { at: Date.now(), value };
-  return value;
 }
 
 /** 设置页改了配置后清掉缓存，立刻生效 */
@@ -228,18 +248,26 @@ async function authThrottle(
   env: Env,
   ip: string,
   mode: "peek" | "fail" | "success",
-): Promise<{ allowed: boolean; retryAfterSeconds: number }> {
+): Promise<{ allowed: boolean; retryAfterSeconds: number; justLocked: boolean }> {
   try {
     const response = await agentStub(env).fetch("https://agent/auth/attempt", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ ip, mode }),
     });
-    const data = (await response.json()) as { allowed?: boolean; retryAfterSeconds?: number };
-    return { allowed: data.allowed !== false, retryAfterSeconds: Number(data.retryAfterSeconds ?? 0) };
+    const data = (await response.json()) as {
+      allowed?: boolean;
+      retryAfterSeconds?: number;
+      justLocked?: boolean;
+    };
+    return {
+      allowed: data.allowed !== false,
+      retryAfterSeconds: Number(data.retryAfterSeconds ?? 0),
+      justLocked: data.justLocked === true,
+    };
   } catch {
     // DO 不可用时不要把人锁在门外
-    return { allowed: true, retryAfterSeconds: 0 };
+    return { allowed: true, retryAfterSeconds: 0, justLocked: false };
   }
 }
 
@@ -352,7 +380,10 @@ export default {
       }
 
       const ip = request.headers.get("cf-connecting-ip") ?? "unknown";
-      const verdict = await authThrottle(env, ip, "peek");
+      // 先记账后校验（原子占位）：每次尝试一进入就记一次失败占位，成功后再用 success 清空。
+      // 并发的错误尝试批没法先全部 peek 通过再集中记账，限速窗口不会被穿透。
+      // 10 次是窗口内允许的总尝试次数（第 10 次仍可验证，第 11 次 429）。
+      const verdict = await authThrottle(env, ip, "fail");
       if (!verdict.allowed) {
         return json(
           { error: `尝试次数过多，请 ${Math.ceil(verdict.retryAfterSeconds / 60)} 分钟后再试` },
@@ -361,34 +392,19 @@ export default {
         );
       }
 
-      // 人机验证（配置了才要求）：失败也算一次登录失败，防止被拿来刷
+      // 人机验证（配置了才要求）：本次尝试已在入口占位，失败直接拒绝
       const turnstile = await turnstileOf(env);
       if (turnstile) {
         const checked = await verifyTurnstile(turnstile, turnstileToken, ip);
         if (!checked.ok) {
-          const after = await authThrottle(env, ip, "fail");
-          if (!after.allowed) {
-            return json(
-              { error: `尝试次数过多，请 ${Math.ceil(after.retryAfterSeconds / 60)} 分钟后再试` },
-              429,
-              { "retry-after": String(after.retryAfterSeconds) },
-            );
-          }
+          if (verdict.justLocked) await notifyLoginLocked(env, ip, 600);
           return json({ error: checked.error ?? "人机验证未通过" }, 400);
         }
       }
 
-      if (!password || !constantTimeEqual(password, env.ADMIN_PASSWORD ?? "")) {
-        const after = await authThrottle(env, ip, "fail");
+      if (!password || !(await passwordMatches(password, env.ADMIN_PASSWORD ?? ""))) {
         await new Promise((resolve) => setTimeout(resolve, 400));
-        if (!after.allowed) {
-          await notifyLoginLocked(env, ip, after.retryAfterSeconds);
-          return json(
-            { error: `尝试次数过多，请 ${Math.ceil(after.retryAfterSeconds / 60)} 分钟后再试` },
-            429,
-            { "retry-after": String(after.retryAfterSeconds) },
-          );
-        }
+        if (verdict.justLocked) await notifyLoginLocked(env, ip, 600);
         return json({ error: "密码不正确" }, 401);
       }
       await authThrottle(env, ip, "success");

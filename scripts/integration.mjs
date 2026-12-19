@@ -34,24 +34,26 @@ function check(name, condition, detail = "") {
   console.log(`  ✗ ${name}${detail ? `\n    ${detail}` : ""}`);
 }
 
-/**
- * 直接读 DO 内嵌 SQLite 里的 settings。
- * 有些字段（真实 Webhook 地址）接口永远不回传，只能从库里确认没被脱敏值覆盖。
- */
-function storedSettings() {
+/** 直接读 DO 内嵌 SQLite；接口不会回传脱敏原文，需要从库里确认内部状态。 */
+function storedKvValue(key) {
   const doDir = join(persistDir, "v3", "do", "cf-tg-checkin-TgAgent");
   if (!existsSync(doDir)) return null;
   for (const file of readdirSync(doDir).filter((name) => name.endsWith(".sqlite"))) {
     try {
       const db = new DatabaseSync(join(doDir, file), { readOnly: true });
-      const row = db.prepare("SELECT value FROM kv WHERE key = 'settings'").get();
+      const row = db.prepare("SELECT value FROM kv WHERE key = ?").get(key);
       db.close();
-      if (row?.value) return JSON.parse(String(row.value));
+      if (row?.value !== undefined && row?.value !== null) return String(row.value);
     } catch {
       /* 可能是 metadata.sqlite 或正被写入，换下一个 */
     }
   }
   return null;
+}
+
+function storedSettings() {
+  const raw = storedKvValue("settings");
+  return raw ? JSON.parse(raw) : null;
 }
 
 async function main() {
@@ -129,6 +131,32 @@ async function main() {
     check("登录成功并下发 Cookie", res.status === 200 && cookie.startsWith("tg_checkin=v1."), `cookie=${cookie.slice(0, 12)}…`);
     check("Cookie 带 HttpOnly + SameSite=Lax + Secure", /HttpOnly/i.test(res.headers.get("set-cookie") || "") && /SameSite=Lax/i.test(res.headers.get("set-cookie") || "") && /Secure/i.test(res.headers.get("set-cookie") || ""));
 
+    // ---------- 登录限速原子占位 ----------
+    let tenthAttempt = null;
+    let eleventhAttempt = null;
+    for (let attempt = 1; attempt <= 11; attempt += 1) {
+      const limitedAttempt = await post("/api/auth/attempt", {
+        ip: "203.0.113.10",
+        mode: "fail",
+      });
+      if (attempt === 10) tenthAttempt = limitedAttempt;
+      if (attempt === 11) eleventhAttempt = limitedAttempt;
+    }
+    check(
+      "登录限速第 10 次仍放行并标记 justLocked",
+      tenthAttempt?.allowed === true &&
+        tenthAttempt?.failures === 10 &&
+        tenthAttempt?.justLocked === true,
+      JSON.stringify(tenthAttempt),
+    );
+    check(
+      "登录限速封禁后的请求不再插入记录",
+      eleventhAttempt?.allowed === false &&
+        eleventhAttempt?.failures === 10 &&
+        eleventhAttempt?.justLocked === false,
+      JSON.stringify(eleventhAttempt),
+    );
+
     res = await request("GET", "/api/auth/turnstile");
     check("已登录也无法读到 Turnstile secret（403）", res.status === 403, `status=${res.status}`);
 
@@ -183,6 +211,19 @@ async function main() {
       targets: undefined,
     });
     check("空目标被拒（400，而不是建出来永远跑不了）", emptyTarget.status === 400, `status=${emptyTarget.status}`);
+
+    const nullTask = await post("/api/tasks", null);
+    check(
+      "null 请求体建任务返回 400 而不是内部错误",
+      nullTask.status === 400 && /对象|格式/.test(String(nullTask.error ?? "")),
+      JSON.stringify({ status: nullTask.status, error: nullTask.error }),
+    );
+    const nullPatch = await request("PATCH", `/api/tasks/${task.id}`, null);
+    check(
+      "null 请求体修改任务返回 400 而不是内部错误",
+      nullPatch.status === 400 && /对象|格式/.test(String(nullPatch.error ?? "")),
+      JSON.stringify({ status: nullPatch.status, error: nullPatch.error }),
+    );
 
     const badNumbers = await post("/api/tasks", {
       ...taskA,
@@ -359,6 +400,18 @@ async function main() {
     const cleanupOn = await post("/api/settings", { cleanupPrevious: true });
     check("全局清理上次消息开关可恢复", cleanupOn.settings?.cleanupPrevious === true);
 
+    const chatSwitch = await post("/api/settings", { controlChat: "@example_group" });
+    const ownSelfAfterSwitch = storedKvValue("trigger:ownMsgs:self");
+    const ownGroupAfterSwitch = storedKvValue("trigger:ownMsgs:@example_group");
+    check(
+      "切换控制会话会以空集合保留自身消息键（不退回旧首字符启发式）",
+      chatSwitch.settings?.controlChat === "@example_group" &&
+        ownSelfAfterSwitch === "[]" &&
+        ownGroupAfterSwitch === "[]",
+      JSON.stringify({ chat: chatSwitch.settings?.controlChat, ownSelfAfterSwitch, ownGroupAfterSwitch }),
+    );
+    await post("/api/settings", { controlChat: "self" });
+
     // ---------- Webhook 渠道 ----------
     const hookSaved = await post("/api/settings", {
       notifyWebhook: "https://oapi.dingtalk.com/robot/send?access_token=abc",
@@ -507,9 +560,30 @@ async function main() {
     // ---------- run-all 分批 ----------
     const batch = await post("/api/tasks/run-all?offset=0&limit=1");
     check(
-      "run-all 分批返回 nextOffset/remaining",
-      typeof batch.nextOffset === "number" && typeof batch.remaining === "number" && batch.processed <= 1,
-      JSON.stringify({ processed: batch.processed, remaining: batch.remaining, nextOffset: batch.nextOffset }),
+      "run-all 分批返回 nextCursor/nextOffset/remaining",
+      typeof batch.nextCursor === "number" &&
+        batch.nextOffset === batch.nextCursor &&
+        typeof batch.remaining === "number" &&
+        batch.processed <= 1,
+      JSON.stringify({ processed: batch.processed, remaining: batch.remaining, nextCursor: batch.nextCursor }),
+    );
+    const legacyOffset = await post("/api/tasks/run-all?offset=1&limit=1");
+    check(
+      "旧页面使用非零 offset 时要求刷新",
+      legacyOffset.status === 400 && /刷新页面/.test(String(legacyOffset.error ?? "")),
+      JSON.stringify({ status: legacyOffset.status, error: legacyOffset.error }),
+    );
+    const resumed = await post(`/api/tasks/run-all?after=${batch.nextCursor}&limit=1`);
+    check(
+      "run-all 可按 after>0 / nextCursor 续跑下一批",
+      resumed.status === 200 &&
+        resumed.processed === 1 &&
+        resumed.nextCursor > batch.nextCursor &&
+        resumed.logs?.[0]?.taskId !== batch.logs?.[0]?.taskId,
+      JSON.stringify({
+        first: { cursor: batch.nextCursor, taskId: batch.logs?.[0]?.taskId },
+        resumed: { cursor: resumed.nextCursor, taskId: resumed.logs?.[0]?.taskId },
+      }),
     );
 
     // ---------- 复制 / 批量修改 ----------
@@ -551,8 +625,14 @@ async function main() {
     check("空选择被拒（400）", emptyBulk.status === 400, `status=${emptyBulk.status}`);
 
     // ---------- 删除 ----------
+    const liveBeforeDelete = storedKvValue(`live:${task.id}`);
     const del = await request("DELETE", `/api/tasks/${task.id}`);
-    check("删除任务成功", del.status === 200);
+    const liveAfterDelete = storedKvValue(`live:${task.id}`);
+    check(
+      "删除任务成功并清理 live 缓存",
+      liveBeforeDelete !== null && del.status === 200 && liveAfterDelete === null,
+      JSON.stringify({ status: del.status, liveBeforeDelete, liveAfterDelete }),
+    );
     const state4 = await get("/api/state");
     check("删除后不再出现在列表里", !state4.tasks.some((item) => item.id === task.id));
 

@@ -1,10 +1,21 @@
 /** 任务输入规范化 + 去重指纹 + 设置脱敏（正反例） */
 import assert from "node:assert/strict";
 import { test } from "./harness.ts";
-import { applyTargetPatch, normalizeTaskInput, preserveTargetMeta, shouldAutoRename, shouldCleanupPrevious, taskFingerprint, taskToExport } from "../src/task.ts";
+import {
+  applyTargetPatch,
+  mergeResolvedTarget,
+  normalizeTaskInput,
+  preserveTargetMeta,
+  shouldAutoRename,
+  shouldCleanupPrevious,
+  shouldMigrateLegacySentKey,
+  syncPrimaryTarget,
+  taskFingerprint,
+  taskToExport,
+} from "../src/task.ts";
 import { taskToCommand } from "../src/schedule/command.ts";
-import { parseTrigger } from "../src/schedule/dsl.ts";
-import { redactSettings, shouldAutoFillAdminId } from "../src/settings.ts";
+import { parseTrigger, targetIdentityKey } from "../src/schedule/dsl.ts";
+import { affectsAlarmSchedule, redactLog, redactSettings, redactTask, shouldAutoFillAdminId } from "../src/settings.ts";
 import { DEFAULT_SETTINGS, type Task, type TaskInput } from "../src/types.ts";
 
 function input(patch: Partial<TaskInput> = {}): TaskInput {
@@ -125,6 +136,60 @@ test("taskFingerprint：同目标/调度/动作/话题 → 相同；任一项不
   assert.equal(
     taskFingerprint({ ...base, target: { kind: "user", id: "9", username: "BOT" } }),
     taskFingerprint(base),
+  );
+});
+
+test("taskFingerprint：任务级话题与目标级话题按同一生效身份去重", () => {
+  const base = {
+    target: { kind: "channel" as const, id: "group", username: "group" },
+    schedule: { kind: "daily" as const, time: "09:30" },
+    steps: [{ type: "text" as const, text: "签到" }],
+  };
+  assert.equal(
+    taskFingerprint({ ...base, threadId: 12 }),
+    taskFingerprint({
+      ...base,
+      target: { ...base.target, threadId: 12 },
+      threadId: null,
+    }),
+  );
+  assert.notEqual(
+    taskFingerprint({ ...base, threadId: 12 }),
+    taskFingerprint({
+      ...base,
+      target: { ...base.target, threadId: 34 },
+      threadId: null,
+    }),
+  );
+});
+
+test("sent key 迁移：只有无话题目标才消费旧版无后缀 key", () => {
+  assert.equal(
+    shouldMigrateLegacySentKey({
+      hasNewKey: false,
+      effectiveThreadId: null,
+      targetKey: "group#",
+      legacyKey: "group",
+    }),
+    true,
+  );
+  assert.equal(
+    shouldMigrateLegacySentKey({
+      hasNewKey: false,
+      effectiveThreadId: 12,
+      targetKey: "group#12",
+      legacyKey: "group",
+    }),
+    false,
+  );
+  assert.equal(
+    shouldMigrateLegacySentKey({
+      hasNewKey: true,
+      effectiveThreadId: null,
+      targetKey: "group#",
+      legacyKey: "group",
+    }),
+    false,
   );
 });
 
@@ -510,4 +575,221 @@ test("normalizeTaskInput：autoRetry 默认 false，传 true 才开", () => {
 test("import/export：autoRetry 跟着任务一起走", () => {
   const task = { ...normalizeTaskInput(input({ autoRetry: true })), id: 8 } as never;
   assert.equal(taskToExport(task).autoRetry, true);
+});
+
+test("targetIdentityKey：同一账号的不同话题是不同目标", () => {
+  assert.notEqual(
+    targetIdentityKey({ kind: "user", id: "g", username: "group", threadId: 12 }),
+    targetIdentityKey({ kind: "user", id: "g", username: "group", threadId: 34 }),
+  );
+  assert.equal(
+    targetIdentityKey({ kind: "user", id: "G", username: "Group" }),
+    targetIdentityKey({ kind: "user", id: "g", username: "group" }),
+  );
+});
+
+test("指令：同群不同话题的多目标不再被去重吞掉", () => {
+  const parsed = parseTrigger("9.30 签到 到:@group#12|@group#34", {});
+  assert.ok(parsed.ok);
+  const task = parsed.result.task!;
+  assert.equal(task.targets?.length, 2);
+  assert.deepEqual(task.targets?.map((item) => item.threadId), [12, 34]);
+});
+
+test("normalizeTaskInput：目标去重把任务级 threadId 当作继承话题", () => {
+  const result = normalizeTaskInput(
+    input({
+      threadId: 12,
+      target: { kind: "user", id: "g", username: "group" },
+      targets: [
+        { kind: "user", id: "g", username: "group" },
+        { kind: "user", id: "g", username: "group", threadId: 12 },
+        { kind: "user", id: "g", username: "group", threadId: 34 },
+      ],
+    }),
+  );
+  assert.equal(result.targets?.length, 2);
+  assert.deepEqual(result.targets?.map((item) => item.threadId ?? result.threadId), [12, 34]);
+});
+
+test("normalizeTaskInput：window 忽略 jitter，interval 取整，未知 kind 兜底 daily", () => {
+  const window = normalizeTaskInput(
+    input({ schedule: { kind: "window", time: "09:00", windowEnd: "10:00", jitterSeconds: 120 } }),
+  );
+  assert.equal(window.schedule.jitterSeconds, 0);
+  const interval = normalizeTaskInput(input({ schedule: { kind: "interval", intervalMinutes: 1.5 } }));
+  assert.equal(interval.schedule.intervalMinutes, 2);
+  const unknown = normalizeTaskInput(input({ schedule: { kind: "weird" as never } }));
+  assert.equal(unknown.schedule.kind, "daily");
+  assert.equal(unknown.schedule.time, "09:00");
+});
+
+test("redactTask / redactLog：去掉 accessHash 与历史日志里的 hash 文本", () => {
+  const task = {
+    ...normalizeTaskInput(
+      input({
+        target: { kind: "user", id: "1", username: "bot", accessHash: "hash-primary" },
+        targets: [
+          { kind: "user", id: "1", username: "bot", accessHash: "hash-primary" },
+          { kind: "user", id: "2", username: "other", accessHash: "hash-extra" },
+        ],
+      }),
+    ),
+    id: 1,
+    createdAt: 0,
+    updatedAt: 0,
+  } as Task;
+  const redacted = redactTask(task);
+  assert.equal(redacted.target.accessHash, undefined);
+  assert.deepEqual(
+    redacted.targets?.map((item) => item.accessHash),
+    [undefined, undefined],
+  );
+
+  const log = redactLog({
+    id: 1,
+    taskId: null,
+    taskName: null,
+    at: 0,
+    ok: true,
+    level: "info",
+    message: "ok",
+    detail: '目标最终：{"id":"1","accessHash":"secret"}',
+    source: "system",
+  });
+  assert.equal(log.detail?.includes("secret"), false);
+  assert.match(log.detail ?? "", /accessHash/);
+});
+
+test("mergeResolvedTarget：补全解析信息时保留目标级话题与已有字段", () => {
+  const current = {
+    kind: "channel" as const,
+    id: "group",
+    username: "group",
+    title: "旧标题",
+    threadId: 12,
+    peerKind: "group" as const,
+  };
+  const merged = mergeResolvedTarget(current, {
+    kind: "channel",
+    id: "-100123456",
+    username: "group",
+    title: undefined,
+    accessHash: "hash-new",
+    peerKind: "group",
+  });
+  assert.equal(merged.threadId, 12);
+  assert.equal(merged.id, "-100123456");
+  assert.equal(merged.title, "旧标题");
+  assert.equal(merged.accessHash, "hash-new");
+});
+
+test("redactTask / redactState：历史 lastDetail、lastMessage、lastTriggerEvent.detail、lastError 也擦除", () => {
+  const task = {
+    ...normalizeTaskInput(input({ target: { kind: "user", id: "1", username: "bot", accessHash: "hash" } })),
+    id: 1,
+    createdAt: 0,
+    updatedAt: 0,
+    lastDetail: '目标最终：{"id":"1","accessHash":"detail-hash"}',
+    lastMessage: '最近：{"id":"1","accessHash":"message-hash"}',
+  } as Task;
+  const redactedTask = redactTask(task);
+  assert.equal(JSON.stringify(redactedTask).includes("detail-hash"), false);
+  assert.equal(JSON.stringify(redactedTask).includes("message-hash"), false);
+  assert.match(redactedTask.lastDetail ?? "", /accessHash/);
+  assert.match(redactedTask.lastMessage ?? "", /accessHash/);
+
+  const state = {
+    account: {
+      configured: true,
+      apiId: null,
+      phone: null,
+      signedIn: false,
+      me: null,
+      connected: false,
+      lastConnectedAt: null,
+      pendingLogin: null,
+      dc: null,
+      lastError: '连接失败：{"accessHash":"error-hash"}',
+    },
+    settings: { ...DEFAULT_SETTINGS },
+    tasks: [],
+    logs: [],
+    stats: { totalTasks: 0, enabledTasks: 0, nextRunAt: null, lastRunAt: null },
+    now: 0,
+    runtime: {
+      colo: null,
+      locationHint: null,
+      lastTriggerEvent: {
+        at: 1,
+        ok: false,
+        message: "触发",
+        detail: '上下文：{"id":"1","accessHash":"event-hash"}',
+      },
+    },
+  };
+  const redactedState = redactState(state as never);
+  const text = JSON.stringify(redactedState);
+  for (const secret of ["detail-hash", "error-hash", "event-hash"]) {
+    assert.equal(text.includes(secret), false, `泄露了 ${secret}`);
+  }
+  assert.match(redactedState.runtime?.lastTriggerEvent?.detail ?? "", /accessHash/);
+});
+
+test("taskToCommand：window 调度不输出会被忽略的 #jitter", () => {
+  const cmd = taskToCommand({
+    target: { kind: "user", id: "a_bot", username: "a_bot" },
+    schedule: { kind: "window", time: "09:00", windowEnd: "10:00", jitterSeconds: 600 },
+    steps: [{ type: "text", text: "签到" }],
+  });
+  assert.equal(cmd.includes("#jitter"), false, cmd);
+});
+
+test("syncPrimaryTarget：主目标补全后同步 targets[0]，规范化不会再拆出重复目标", () => {
+  const original = input({
+    target: { kind: "user", id: "123" },
+    targets: [
+      { kind: "user", id: "123" },
+      { kind: "user", id: "456", username: "other" },
+    ],
+  });
+  const merged = mergeResolvedTarget(original.target, {
+    kind: "user",
+    id: "123",
+    username: "bot",
+    accessHash: "hash-new",
+    peerKind: "bot",
+  });
+  const synced = syncPrimaryTarget(original, merged);
+  assert.equal(synced.target, merged);
+  assert.equal(synced.targets?.[0], merged, "targets[0] 必须与 target 是同一份补全结果");
+  assert.deepEqual(synced.targets?.[1], original.targets?.[1]);
+
+  const normalized = normalizeTaskInput(synced);
+  assert.equal(normalized.targets?.length, 2, "同一账号不能因为新旧身份不同被当成两个目标");
+  assert.deepEqual(
+    normalized.targets?.map((item) => targetIdentityKey(item)),
+    ["bot#", "other#"],
+  );
+});
+
+test("affectsAlarmSchedule：通知渠道/日报周报时间/触发器相关设置变化需要重排 alarm", () => {
+  const base = { ...DEFAULT_SETTINGS };
+  assert.equal(affectsAlarmSchedule(base, { ...base }), false);
+  const changes: Array<[string, Partial<typeof base>]> = [
+    ["triggerEnabled", { triggerEnabled: false }],
+    ["pollSeconds", { pollSeconds: 120 }],
+    ["notifyOnFailure", { notifyOnFailure: false }],
+    ["notifyWebhook", { notifyWebhook: "https://example.com/hook" }],
+    ["notifyWebhookKind", { notifyWebhookKind: "dingtalk" }],
+    ["notifyWebhookSecret", { notifyWebhookSecret: "sec" }],
+    ["notifyEvents", { notifyEvents: ["run_failed"] }],
+    ["digestHour", { digestHour: 23 }],
+    ["digestWeekday", { digestWeekday: 2 }],
+    ["weeklyHour", { weeklyHour: 8 }],
+    ["timezone", { timezone: 9 }],
+  ];
+  for (const [label, patch] of changes) {
+    assert.equal(affectsAlarmSchedule(base, { ...base, ...patch }), true, `${label} 变化应重排 alarm`);
+  }
 });

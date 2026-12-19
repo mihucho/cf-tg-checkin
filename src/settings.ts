@@ -1,5 +1,5 @@
 /** 设置对外输出时的脱敏（纯函数，便于测试） */
-import type { AgentState, Settings } from "./types";
+import type { AgentState, LogEntry, Settings, Task } from "./types";
 import { maskWebhookUrl } from "./notify/webhook";
 
 /**
@@ -60,6 +60,35 @@ export function redactSettingsForClient(settings: Settings): Settings {
   };
 }
 
+/** 去掉目标的 access_hash（不该回给浏览器的会话元数据） */
+export function redactTarget<T extends { accessHash?: string }>(target: T): T {
+  if (!target || !target.accessHash) return target;
+  const { accessHash: _hidden, ...rest } = target;
+  return rest as T;
+}
+
+/** 历史文本里可能落过完整目标 JSON（含 accessHash）：统一擦除 */
+export function scrubSensitiveText(value: string | null | undefined): string | null {
+  return typeof value === "string" ? value.replace(/"accessHash"\s*:\s*"[^"]*"/g, '"accessHash":"***"') : null;
+}
+
+/** 任务对外输出：去掉主目标与附加目标的 access_hash，并擦除历史 lastDetail / lastMessage 里的 hash */
+export function redactTask(task: Task): Task {
+  const redacted: Task = {
+    ...task,
+    target: redactTarget(task.target),
+    ...(task.targets ? { targets: task.targets.map((item) => redactTarget(item)) } : {}),
+  };
+  if (typeof task.lastDetail === "string") redacted.lastDetail = scrubSensitiveText(task.lastDetail);
+  if (typeof task.lastMessage === "string") redacted.lastMessage = scrubSensitiveText(task.lastMessage);
+  return redacted;
+}
+
+/** 历史日志里可能落过完整目标 JSON（含 accessHash）：所有日志读取出口统一擦除 */
+export function redactLog(log: LogEntry): LogEntry {
+  return { ...log, message: scrubSensitiveText(log.message) ?? "", detail: scrubSensitiveText(log.detail) };
+}
+
 /**
  * `/api/state` 对外脱敏。
  *
@@ -70,29 +99,54 @@ export function redactSettingsForClient(settings: Settings): Settings {
 export function redactState(state: AgentState): AgentState {
   const account = state.account;
   const settings = state.settings;
-
-  const redactTarget = <T extends { accessHash?: string }>(target: T): T => {
-    if (!target || !target.accessHash) return target;
-    const { accessHash: _hidden, ...rest } = target;
-    return rest as T;
-  };
+  const lastTriggerEvent = state.runtime?.lastTriggerEvent
+    ? {
+        ...state.runtime.lastTriggerEvent,
+        ...(typeof state.runtime.lastTriggerEvent.detail === "string"
+          ? { detail: scrubSensitiveText(state.runtime.lastTriggerEvent.detail) }
+          : {}),
+      }
+    : state.runtime?.lastTriggerEvent;
+  const runtime =
+    state.runtime === undefined
+      ? undefined
+      : { ...state.runtime, ...(lastTriggerEvent ? { lastTriggerEvent } : {}) };
 
   return {
     ...state,
     account: {
       ...account,
-      apiId: account.apiId ? (maskValue(account.apiId) as unknown as number) : null,
+      apiId: account.apiId ? maskValue(account.apiId) : null,
       phone: account.phone ? maskPhone(account.phone) : account.phone,
       me: account.me ? { ...account.me, id: maskValue(account.me.id, 3) } : account.me,
       pendingLogin: account.pendingLogin
         ? { ...account.pendingLogin, phone: maskPhone(account.pendingLogin.phone) }
         : account.pendingLogin,
+      lastError: typeof account.lastError === "string" ? scrubSensitiveText(account.lastError) : account.lastError,
     },
     settings: redactSettingsForClient(settings),
-    tasks: state.tasks.map((task) => ({
-      ...task,
-      target: redactTarget(task.target),
-      ...(task.targets ? { targets: task.targets.map((item) => redactTarget(item)) } : {}),
-    })),
+    tasks: state.tasks.map((task) => redactTask(task)),
+    logs: state.logs.map((log) => redactLog(log)),
+    ...(runtime !== undefined ? { runtime } : {}),
   };
+}
+
+/**
+ * 这些设置变化会影响 DO alarm 调度：触发器开关/轮询间隔、通知通道可用性与日报/周报时间。
+ * 保存后需要重新 scheduleNextAlarm，否则例如「失败后关闭通道 → 重开通道」当天不会补发。
+ */
+export function affectsAlarmSchedule(before: Settings, after: Settings): boolean {
+  return (
+    before.triggerEnabled !== after.triggerEnabled ||
+    before.pollSeconds !== after.pollSeconds ||
+    before.notifyOnFailure !== after.notifyOnFailure ||
+    before.notifyWebhook !== after.notifyWebhook ||
+    before.notifyWebhookKind !== after.notifyWebhookKind ||
+    before.notifyWebhookSecret !== after.notifyWebhookSecret ||
+    JSON.stringify(before.notifyEvents ?? []) !== JSON.stringify(after.notifyEvents ?? []) ||
+    before.digestHour !== after.digestHour ||
+    before.digestWeekday !== after.digestWeekday ||
+    before.weeklyHour !== after.weeklyHour ||
+    before.timezone !== after.timezone
+  );
 }

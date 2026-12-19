@@ -22,5 +22,6 @@ import "./executor-failure.test.ts";
 import "./copy.test.ts";
 import "./version.test.ts";
 import "./update.test.ts";
+import "./own-messages.test.ts";
 
 void runAll();

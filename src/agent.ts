@@ -25,9 +25,12 @@ import {
   buildDigest,
   buildWeeklyDigest,
   countTasks,
+  digestFailureMessage,
   failedTaskNames,
   nextDigestAt,
+  nextDigestRetryAt,
   nextWeeklyAt,
+  shouldLogDigestFailure,
   shouldSendDigest,
   shouldSendWeeklyDigest,
   topFailingTasks,
@@ -56,8 +59,8 @@ import {
   webhookUrlFromToken,
 } from "./notify/webhook";
 import { createTgClient, createTgClientOnDc, errorMessage, isConnectionError, migrateDcFromError } from "./telegram/client";
-import { classifyPeer, executeTask, resolveEntity, type ExecHooks } from "./telegram/executor";
-import { computeNextRun, formatInTimezone, localDayElapsedMs } from "./schedule/time";
+import { classifyPeer, executeTask, resolveEntity, type EntityLike, type ExecHooks } from "./telegram/executor";
+import { computeNextRun, formatInTimezone, localDayElapsedMs, localDayStart } from "./schedule/time";
 import { decideRun, pickRetryTasks, shouldAutoPause } from "./schedule/guard";
 import { taskToCommand } from "./schedule/command";
 import {
@@ -66,15 +69,39 @@ import {
   parseTrigger,
   renameForTarget,
   stripTriggerPrefix,
+  targetIdentityKey,
   tokenize,
   type TriggerContext,
 } from "./schedule/dsl";
 import { messageTargetHint, usernameFromLink, type MessageLike, type MessageTargetHint } from "./telegram/targets";
 import type { Env } from "./env";
 import { bucketDaily } from "./events";
-import { applyTargetPatch, normalizeTaskInput, preserveTargetMeta, shouldAutoRename, shouldCleanupPrevious, taskFingerprint, taskToExport } from "./task";
+import {
+  applyTargetPatch,
+  mergeResolvedTarget,
+  normalizeTaskInput,
+  preserveTargetMeta,
+  syncPrimaryTarget,
+  shouldAutoRename,
+  shouldCleanupPrevious,
+  shouldMigrateLegacySentKey,
+  taskFingerprint,
+  taskToExport,
+} from "./task";
 import { BUILD } from "./version";
-import { redactSettingsForClient, redactState, shouldAutoFillAdminId } from "./settings";
+import { affectsAlarmSchedule, maskValue, redactLog, redactSettingsForClient, redactState, redactTarget, redactTask, scrubSensitiveText, shouldAutoFillAdminId } from "./settings";
+import {
+  addOwnIds,
+  addPendingOwn,
+  capOwnRanges,
+  countOwnIds,
+  decideTriggerMessage,
+  isControlChatTarget,
+  pruneOwnRanges,
+  reconcilePendingOwn,
+  type OwnRange,
+  type PendingOwnMessage,
+} from "./ownMessages";
 
 interface Credentials {
   apiId: number | null;
@@ -124,6 +151,14 @@ const KV_TRIGGER_TARGET = "trigger:target";
 /** 触发消息单批拉取条数 / 最多回溯几批（多了会拖慢轮询，少了会丢指令） */
 const TRIGGER_FETCH_BATCH = 100;
 const TRIGGER_FETCH_BATCHES = 5;
+/** 自身消息登记硬上限；超限时保留最新记录并推进游标，避免 KV 无限增长 */
+const MAX_OWN_MESSAGES = 5000;
+/** 日报 / 周报发送失败后的重试退避与当天次数上限 */
+const DIGEST_RETRY_MS = 10 * 60_000;
+const DIGEST_MAX_ATTEMPTS_PER_DAY = 6;
+/** 延迟删除失败后的重试间隔与放弃阈值 */
+const DELETE_RETRY_MS = 60 * 60_000;
+const MAX_DELETE_ATTEMPTS = 5;
 /** run-all 单批默认任务数（前端也可以自己传 limit） */
 const RUN_ALL_BATCH = 8;
 /** run-all 单批最多占用的时间：超过就交给前端下一轮 */
@@ -161,6 +196,17 @@ function jsonError(error: unknown, status = 400): Response {
   return json({ error: publicError(error) }, status);
 }
 
+/** 请求体 JSON 格式错误：统一转 400，不落进 500 分支漏出解析器原文 */
+class BadRequestError extends Error {}
+
+async function readJson<T>(request: Request): Promise<T> {
+  try {
+    return (await request.json()) as T;
+  } catch {
+    throw new BadRequestError("请求格式错误");
+  }
+}
+
 /** 把内部错误翻译成对外可读、且不泄露实现细节的信息 */
 function publicError(error: unknown): string {
   const message = errorMessage(error);
@@ -171,7 +217,6 @@ function publicError(error: unknown): string {
   return message;
 }
 
-/** query/body 里的数字参数：非数字一律回落到默认值，避免把 "abc" 塞进 SQL */
 /** 目标类型的中文写法（消息里显示用） */
 const PEER_KIND_TEXT: Record<string, string> = {
   bot: "机器人",
@@ -200,6 +245,11 @@ function dedupeById<T extends { id: number }>(items: T[]): T[] {
   return [...seen.values()];
 }
 
+function isObjectRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+/** query/body 里的数字参数：非数字一律回落到默认值，避免把 "abc" 塞进 SQL */
 function intParam(value: unknown, fallback: number, min: number, max: number): number {
   const parsed = Number.parseInt(String(value ?? ""), 10);
   if (!Number.isFinite(parsed)) return fallback;
@@ -261,7 +311,7 @@ export class TgAgent implements DurableObject {
           clearAdminUserId?: boolean;
           notifyWebhookToken?: string;
         };
-        const body = (await request.json()) as SettingsBody;
+        const body = await readJson<SettingsBody>(request);
         const {
           clearTurnstileSecret,
           clearNotifyWebhookSecret,
@@ -271,13 +321,21 @@ export class TgAgent implements DurableObject {
           ...rest
         } = body;
         const patch: Partial<Settings> = { ...rest };
-        // 地址回传时是脱敏的：留空表示"不修改"，要清空请勾「清除 Webhook」
-        if (patch.notifyWebhook !== undefined && !String(patch.notifyWebhook).trim() && !clearNotifyWebhook) {
+        // 地址回传时是脱敏的：留空或带 ****（直接调 API 回传脱敏值）都表示"不修改"，要清空请勾「清除 Webhook」
+        if (
+          patch.notifyWebhook !== undefined &&
+          (!String(patch.notifyWebhook).trim() || String(patch.notifyWebhook).includes("****")) &&
+          !clearNotifyWebhook
+        ) {
           delete patch.notifyWebhook;
         }
         if (clearNotifyWebhook) patch.notifyWebhook = "";
-        // 管理员 ID 回传时也是脱敏的：留空表示"不修改"，要清空请勾「清除管理员 ID」
-        if (patch.adminUserId !== undefined && !String(patch.adminUserId).trim() && !clearAdminUserId) {
+        // 管理员 ID 回传时也是脱敏的：留空/带 **** 表示"不修改"，要清空请勾「清除管理员 ID」
+        if (
+          patch.adminUserId !== undefined &&
+          (!String(patch.adminUserId).trim() || String(patch.adminUserId).includes("****")) &&
+          !clearAdminUserId
+        ) {
           delete patch.adminUserId;
         }
         if (clearAdminUserId) {
@@ -295,7 +353,7 @@ export class TgAgent implements DurableObject {
         }
         if (clearTurnstileSecret) patch.turnstileSecretKey = "";
         const before = this.store.getSettings();
-        const saved = this.store.saveSettings(sanitizeSettings(patch));
+        this.store.saveSettings(sanitizeSettings(patch));
         if (clearTurnstileSecret) this.store.saveSettings({ turnstileSecretKey: "" });
         if (clearNotifyWebhookSecret) this.store.saveSettings({ notifyWebhookSecret: "" });
         // 只粘了 token / 少了 https:// 的地址，按渠道补全（再存一次）
@@ -304,23 +362,30 @@ export class TgAgent implements DurableObject {
         if (normalizedUrl !== (effective.notifyWebhook ?? "")) {
           this.store.saveSettings({ notifyWebhook: normalizedUrl });
         }
-        if (before.controlChat !== saved.controlChat) this.resetTriggerCursor();
-        if (before.triggerEnabled !== saved.triggerEnabled) await this.scheduleNextAlarm();
-        return json({ settings: redactSettingsForClient(this.store.getSettings()) });
+        const after = this.store.getSettings();
+        if (before.controlChat !== after.controlChat) {
+          this.resetTriggerCursor([before.controlChat || "self", after.controlChat || "self"]);
+        }
+        if (affectsAlarmSchedule(before, after)) await this.scheduleNextAlarm();
+        return json({ settings: redactSettingsForClient(after) });
       }
 
       if (path === "/tasks" && method === "POST") {
-        const body = (await request.json()) as TaskInput;
+        const body = await readJson<unknown>(request);
+        if (!isObjectRecord(body)) return jsonError("请求体必须是对象", 400);
         let result: { task: Task; created: boolean };
         try {
-          result = this.createTask(body);
+          const input = this.session()
+            ? this.hydratePrivateTargets(body as TaskInput)
+            : (body as TaskInput);
+          result = this.createTask(input);
         } catch (error) {
           return jsonError(error, 400);
         }
         const { task, created } = result;
-        if (!created) return json({ task, error: `已存在相同任务 #${task.id}` }, 409);
+        if (!created) return json({ task: redactTask(task), error: `已存在相同任务 #${task.id}` }, 409);
         await this.scheduleNextAlarm();
-        return json({ task });
+        return json({ task: redactTask(task) });
       }
       if (path === "/tasks/export" && method === "GET") {
         // ?group=名称 只导出这个分组；?group=__ungrouped 只导出未分组的；不传 = 全部
@@ -341,7 +406,7 @@ export class TgAgent implements DurableObject {
       }
 
       if (path === "/tasks/batch-update" && method === "POST") {
-        const body = (await request.json()) as { ids?: number[]; enabled?: boolean; group?: string | null };
+        const body = await readJson<{ ids?: number[]; enabled?: boolean; group?: string | null }>(request);
         const ids = Array.isArray(body.ids)
           ? [...new Set(body.ids.map((id) => Number(id)).filter((id) => Number.isInteger(id) && id > 0))].slice(0, 200)
           : [];
@@ -376,7 +441,7 @@ export class TgAgent implements DurableObject {
       }
 
       if (path === "/tasks/delete-batch" && method === "POST") {
-        const body = (await request.json()) as { ids?: number[] };
+        const body = await readJson<{ ids?: number[] }>(request);
         const ids = Array.isArray(body.ids)
           ? [...new Set(body.ids.map((id) => Number(id)).filter((id) => Number.isInteger(id) && id > 0))].slice(0, 200)
           : [];
@@ -385,6 +450,7 @@ export class TgAgent implements DurableObject {
         for (const id of ids) {
           if (!this.store.getTask(id)) continue;
           this.store.deleteTask(id);
+          this.liveRuns.delete(id);
           deleted += 1;
         }
         await this.scheduleNextAlarm();
@@ -402,7 +468,7 @@ export class TgAgent implements DurableObject {
       }
 
       if (path === "/tasks/group-rename" && method === "POST") {
-        const body = (await request.json()) as { from?: string; to?: string };
+        const body = await readJson<{ from?: string; to?: string }>(request);
         const from = String(body.from ?? "").trim();
         const to = String(body.to ?? "").trim().slice(0, 20);
         if (!to) return jsonError("新分组名不能为空", 400);
@@ -422,12 +488,14 @@ export class TgAgent implements DurableObject {
       }
 
       if (path === "/tasks/import" && method === "POST") {
-        const body = (await request.json()) as { tasks?: TaskInput[]; group?: string };
+        const body = await readJson<{ tasks?: TaskInput[]; group?: string }>(request);
         const fallbackGroup = String(body.group ?? "").trim().slice(0, 20);
-        const incoming = (Array.isArray(body.tasks) ? body.tasks.slice(0, 200) : []).map((item) =>
-          // 导入到当前分组：文件里自带分组的保持原样，没分组的落到目标分组
-          fallbackGroup && !String(item?.group ?? "").trim() ? { ...item, group: fallbackGroup } : item,
-        );
+        const incoming = (Array.isArray(body.tasks) ? body.tasks.slice(0, 200) : [])
+          .filter((item) => item && typeof item === "object")
+          .map((item) =>
+            // 导入到当前分组：文件里自带分组的保持原样，没分组的落到目标分组
+            fallbackGroup && !String(item?.group ?? "").trim() ? { ...item, group: fallbackGroup } : item,
+          );
         if (!incoming.length) return jsonError("没有可导入的任务", 400);
 
         const created: number[] = [];
@@ -436,9 +504,9 @@ export class TgAgent implements DurableObject {
           try {
             const result = this.createTask(item);
             if (result.created) created.push(result.task.id);
-            else skipped.push({ name: item.name ?? "未命名", reason: `已存在相同任务 #${result.task.id}` });
+            else skipped.push({ name: String(item?.name ?? "未命名"), reason: `已存在相同任务 #${result.task.id}` });
           } catch (error) {
-            skipped.push({ name: item.name ?? "未命名", reason: errorMessage(error) });
+            skipped.push({ name: String(item?.name ?? "未命名"), reason: publicError(error) });
           }
         }
         await this.scheduleNextAlarm();
@@ -449,10 +517,17 @@ export class TgAgent implements DurableObject {
         // 一次跑太多会撞网关超时（前端看到 524、其实任务还在跑）：
         // 每次只处理一批，把剩余数量返回给前端，由前端接着调。
         const limit = intParam(url.searchParams.get("limit"), RUN_ALL_BATCH, 1, 50);
-        const offset = intParam(url.searchParams.get("offset"), 0, 0, 10_000);
+        // 续跑游标 after = 已执行到的任务 id（keyset）；不传 = 从头开始
+        const afterRaw = url.searchParams.get("after");
+        const offsetRaw = url.searchParams.get("offset");
+        if (afterRaw === null && offsetRaw !== null && intParam(offsetRaw, 0, 0, Number.MAX_SAFE_INTEGER) > 0) {
+          return jsonError("接口已更新，请刷新页面后重试", 400);
+        }
+        const after =
+          afterRaw !== null ? intParam(afterRaw, 0, 0, Number.MAX_SAFE_INTEGER) : 0;
         // ?group=名称 只跑这个分组（__ungrouped = 未分组），不传 = 全部
         const group = (url.searchParams.get("group") ?? "").trim();
-        const result = await this.serialize(() => this.runAllTasksBatch(offset, limit, group));
+        const result = await this.serialize(() => this.runAllTasksBatch(after, limit, group));
         await this.scheduleNextAlarm();
         return json(result);
       }
@@ -484,7 +559,7 @@ export class TgAgent implements DurableObject {
             detail: null,
             source: "system",
           });
-          return json({ task: clone.task });
+          return json({ task: redactTask(clone.task) });
         }
         if (suffix === "/run" && method === "POST") {
           if (this.pendingManualRuns.has(id) || this.liveOf(id)?.running) {
@@ -494,23 +569,27 @@ export class TgAgent implements DurableObject {
           try {
             const log = await this.serialize(() => this.runTasks([task], undefined, { manual: true }));
             await this.scheduleNextAlarm();
-            return json({ ok: log[0]?.ok ?? false, log: log[0] });
+            const entry = log[0];
+            return json({ ok: entry?.ok ?? false, log: entry ? redactLog(entry) : entry });
           } finally {
             this.pendingManualRuns.delete(id);
           }
         }
         if (suffix === "/live" && method === "GET") {
+          const live = this.liveOf(id);
           return json(
-            this.liveOf(id) ?? {
-              taskId: id,
-              taskName: task.name,
-              startedAt: null,
-              finishedAt: null,
-              running: false,
-              ok: null,
-              message: null,
-              events: [],
-            },
+            live
+              ? this.redactLiveRun(live)
+              : {
+                  taskId: id,
+                  taskName: task.name,
+                  startedAt: null,
+                  finishedAt: null,
+                  running: false,
+                  ok: null,
+                  message: null,
+                  events: [],
+                },
           );
         }
         if (suffix === "/command" && method === "GET") {
@@ -520,26 +599,53 @@ export class TgAgent implements DurableObject {
         if (suffix === "/logs" && method === "GET") {
           const limit = intParam(url.searchParams.get("limit"), 20, 1, 100);
           return json({
-            logs: this.store.listLogs({
-              limit,
-              taskId: id,
-              beforeId: intParam(url.searchParams.get("before"), 0, 0, Number.MAX_SAFE_INTEGER) || null,
-            }),
+            logs: this.store
+              .listLogs({
+                limit,
+                taskId: id,
+                beforeId: intParam(url.searchParams.get("before"), 0, 0, Number.MAX_SAFE_INTEGER) || null,
+              })
+              .map(redactLog),
           });
         }
         if (!suffix && (method === "PATCH" || method === "PUT")) {
-          const patch = (await request.json()) as Partial<TaskInput>;
+          const rawPatch = await readJson<unknown>(request);
+          if (!isObjectRecord(rawPatch)) return jsonError("请求体必须是对象", 400);
+          const patch = rawPatch as Partial<TaskInput>;
           let updated: Task | null;
           try {
+            if (this.session()) {
+              if (patch.target !== undefined && isObjectRecord(patch.target)) {
+                const primary = this.hydratePrivateTarget(patch.target as unknown as Target);
+                patch.target = primary;
+                if (Array.isArray(patch.targets)) {
+                  patch.targets = patch.targets.length
+                    ? [
+                        primary,
+                        ...patch.targets
+                          .slice(1)
+                          .map((target) =>
+                            isObjectRecord(target) ? this.hydratePrivateTarget(target as unknown as Target) : target,
+                          ),
+                      ]
+                    : patch.targets;
+                }
+              } else if (Array.isArray(patch.targets)) {
+                patch.targets = patch.targets.map((target) =>
+                  isObjectRecord(target) ? this.hydratePrivateTarget(target as unknown as Target) : target,
+                );
+              }
+            }
             updated = this.updateTask(id, patch);
           } catch (error) {
             return jsonError(error, 400);
           }
           await this.scheduleNextAlarm();
-          return json({ task: updated });
+          return json({ task: updated ? redactTask(updated) : null });
         }
         if (!suffix && method === "DELETE") {
           this.store.deleteTask(id);
+          this.liveRuns.delete(id);
           await this.scheduleNextAlarm();
           return json({ ok: true });
         }
@@ -559,7 +665,7 @@ export class TgAgent implements DurableObject {
         const pages = Math.max(1, Math.ceil(total / pageSize));
         const page = Math.min(pages, intParam(url.searchParams.get("page"), 1, 1, 100_000));
 
-        const logs = this.store.listLogs({ ...filter, offset: (page - 1) * pageSize });
+        const logs = this.store.listLogs({ ...filter, offset: (page - 1) * pageSize }).map(redactLog);
         return json({
           logs,
           total,
@@ -571,77 +677,79 @@ export class TgAgent implements DurableObject {
         });
       }
       if (path === "/notify/test" && method === "POST") {
-        // 允许前端带上「表单里当前的值」来测：改完地址不用先保存也能验证
-        const overlay = (await request.json().catch(() => ({}))) as Partial<Settings>;
-        const stored = this.store.getSettings();
-        const merged = { ...stored, ...sanitizeSettings(overlay) };
-        const overlayKind = (merged.notifyWebhookKind ?? "generic") as WebhookKind;
-        const overlayToken = usableWebhookToken((overlay as { notifyWebhookToken?: string }).notifyWebhookToken);
-        // 空值与脱敏值表示沿用已保存的地址。
-        const overlayUrl = String(overlay.notifyWebhook ?? "").trim();
-        const settings: Settings = {
-          ...merged,
-          notifyWebhook: overlayToken
-            ? webhookUrlFromToken(overlayKind, overlayToken)
-            : normalizeWebhookUrl(
-                overlayUrl && !overlayUrl.includes("****") ? overlayUrl : String(stored.notifyWebhook ?? ""),
-                overlayKind,
-              ),
-          // 密钥留空表示沿用已保存的（和保存设置的语义一致）
-          notifyWebhookSecret: String(overlay.notifyWebhookSecret ?? "").trim() || stored.notifyWebhookSecret,
-        };
-        const sample = buildTestMessage(settings);
-        const result: {
-          telegram: { ok: boolean; error?: string; skipped?: boolean };
-          webhook: { ok: boolean; kind: string; error?: string; skipped?: boolean; target?: string };
-        } = {
-          telegram: { ok: false, skipped: true },
-          webhook: { ok: false, kind: settings.notifyWebhookKind ?? "generic", skipped: true },
-        };
+        return await this.serialize(async () => {
+          // 允许前端带上「表单里当前的值」来测：改完地址不用先保存也能验证
+          const overlay = (await request.json().catch(() => ({}))) as Partial<Settings>;
+          const stored = this.store.getSettings();
+          const merged = { ...stored, ...sanitizeSettings(overlay) };
+          const overlayKind = (merged.notifyWebhookKind ?? "generic") as WebhookKind;
+          const overlayToken = usableWebhookToken((overlay as { notifyWebhookToken?: string }).notifyWebhookToken);
+          // 空值与脱敏值表示沿用已保存的地址。
+          const overlayUrl = String(overlay.notifyWebhook ?? "").trim();
+          const settings: Settings = {
+            ...merged,
+            notifyWebhook: overlayToken
+              ? webhookUrlFromToken(overlayKind, overlayToken)
+              : normalizeWebhookUrl(
+                  overlayUrl && !overlayUrl.includes("****") ? overlayUrl : String(stored.notifyWebhook ?? ""),
+                  overlayKind,
+                ),
+            // 密钥留空表示沿用已保存的（和保存设置的语义一致）
+            notifyWebhookSecret: String(overlay.notifyWebhookSecret ?? "").trim() || stored.notifyWebhookSecret,
+          };
+          const sample = buildTestMessage(settings);
+          const result: {
+            telegram: { ok: boolean; error?: string; skipped?: boolean };
+            webhook: { ok: boolean; kind: string; error?: string; skipped?: boolean; target?: string };
+          } = {
+            telegram: { ok: false, skipped: true },
+            webhook: { ok: false, kind: settings.notifyWebhookKind ?? "generic", skipped: true },
+          };
 
-        // Telegram：只有登录过、且开着私聊提醒才发
-        if (settings.notifyOnFailure !== false && this.store.getKv(KV_SESSION)) {
-          result.telegram = { ok: false };
-          try {
-            await this.withClient((client) =>
-              client.sendMessage("me" as never, { message: `${sample.title}\n${sample.text}`, parseMode: false }),
-            );
-            result.telegram = { ok: true };
-          } catch (error) {
-            result.telegram = { ok: false, error: errorMessage(error) };
+          // Telegram：只有登录过、且开着私聊提醒才发
+          if (settings.notifyOnFailure !== false && this.store.getKv(KV_SESSION)) {
+            result.telegram = { ok: false };
+            try {
+              await this.withClient((client) =>
+                this.sendControlMessage(client, "me", `${sample.title}\n${sample.text}`),
+              );
+              result.telegram = { ok: true };
+            } catch (error) {
+              result.telegram = { ok: false, error: errorMessage(error) };
+            }
+          } else {
+            result.telegram = {
+              ok: false,
+              skipped: true,
+              error: settings.notifyOnFailure === false ? "私聊提醒已关闭" : "还没登录 Telegram",
+            };
           }
-        } else {
-          result.telegram = {
-            ok: false,
-            skipped: true,
-            error: settings.notifyOnFailure === false ? "私聊提醒已关闭" : "还没登录 Telegram",
-          };
-        }
 
-        // Webhook：配了地址就真打一遍（带上 card，能看到真实排版）
-        if ((settings.notifyWebhook ?? "").trim()) {
-          const sent = await this.sendWebhook(settings, {
-            title: sample.title,
-            text: sample.text,
-            card: sample.card,
-          });
-          result.webhook = {
-            ok: sent.ok,
-            kind: sent.kind,
-            error: sent.error,
-            target: maskWebhookUrl(settings.notifyWebhook ?? ""),
-          };
-        } else {
-          result.webhook = { ok: false, kind: result.webhook.kind, skipped: true, error: "还没有填 Webhook 地址" };
-        }
+          // Webhook：配了地址就真打一遍（带上 card，能看到真实排版）
+          if ((settings.notifyWebhook ?? "").trim()) {
+            const sent = await this.sendWebhook(settings, {
+              title: sample.title,
+              text: sample.text,
+              card: sample.card,
+            });
+            result.webhook = {
+              ok: sent.ok,
+              kind: sent.kind,
+              error: sent.error,
+              target: maskWebhookUrl(settings.notifyWebhook ?? ""),
+            };
+          } else {
+            result.webhook = { ok: false, kind: result.webhook.kind, skipped: true, error: "还没有填 Webhook 地址" };
+          }
 
-        return json({ ok: result.telegram.ok || result.webhook.ok, result });
+          return json({ ok: result.telegram.ok || result.webhook.ok, result });
+        });
       }
 
       if (path === "/notify/event" && method === "POST") {
         // 只给 Worker 内部调用（登录失败发生在 Worker 侧，那里拿不到 Telegram client）
         if (request.headers.get("x-internal-call") !== "notify") return jsonError("仅限内部调用", 403);
-        const body = (await request.json()) as { type?: string; detail?: string };
+        const body = await readJson<{ type?: string; detail?: string }>(request);
         if (!isNotifyEventId(body.type)) return jsonError("未知通知类型", 400);
         await this.notifyEvent(null, body.type, {
           title: body.type === "login_failed" ? "🔒 管理界面登录被暂时锁定" : "通知",
@@ -651,7 +759,7 @@ export class TgAgent implements DurableObject {
       }
 
       if (path === "/events" && method === "POST") {
-        const body = (await request.json()) as { name?: string };
+        const body = await readJson<{ name?: string }>(request);
         const allowed = new Set(["failure_handled", "template_used", "command_copied"]);
         const name = String(body.name ?? "");
         if (!allowed.has(name)) return jsonError("未知事件", 400);
@@ -681,7 +789,7 @@ export class TgAgent implements DurableObject {
       }
 
       if (path === "/auth/attempt" && method === "POST") {
-        const body = (await request.json()) as { ip?: string; mode?: "peek" | "fail" | "success" };
+        const body = await readJson<{ ip?: string; mode?: "peek" | "fail" | "success" }>(request);
         const ip = String(body.ip ?? "unknown").slice(0, 64);
         const mode = body.mode === "fail" || body.mode === "success" ? body.mode : "peek";
         const now = Date.now();
@@ -690,31 +798,37 @@ export class TgAgent implements DurableObject {
 
         if (mode === "peek") {
           const failures = this.store.countAuthFailures(ip, now - windowMs);
-          return json({ allowed: failures < limit, failures, retryAfterSeconds: failures < limit ? 0 : 600 });
+          return json({
+            allowed: failures < limit,
+            failures,
+            justLocked: false,
+            retryAfterSeconds: failures < limit ? 0 : 600,
+          });
         }
 
         if (mode === "success") {
           this.store.clearAuthAttempts(ip);
-          return json({ allowed: true, attempts: 0 });
+          return json({ allowed: true, attempts: 0, justLocked: false });
         }
 
-        const failures = this.store.recordAuthAttempt(ip, false, now);
+        // 先记账后校验：failures 已包含本次占位；10 次是窗口内允许的总尝试次数
+        // （第 10 次仍可验证，第 11 次返回 allowed=false）
+        const verdict = this.store.reserveAuthFailure(ip, now, limit, windowMs);
         return json({
-          allowed: failures < limit,
-          failures,
-          retryAfterSeconds: failures < limit ? 0 : 600,
+          ...verdict,
+          retryAfterSeconds: verdict.allowed ? 0 : 600,
         });
       }
 
       if (path === "/command" && method === "POST") {
-        const body = (await request.json()) as TaskInput;
+        const body = await readJson<TaskInput>(request);
         const settings = this.store.getSettings();
         const normalized = normalizeTaskInput({ ...body, name: body.name ?? "" });
         return json({ command: taskToCommand(normalized, settings.triggerPrefix ?? "") });
       }
 
       if (path === "/trigger/parse" && method === "POST") {
-        const body = (await request.json()) as { text?: string };
+        const body = await readJson<{ text?: string }>(request);
         const settings = this.store.getSettings();
         const ctx: TriggerContext = { defaultTarget: settings.defaultTarget || undefined, allowMissingTarget: true };
         const rawText = String(body.text ?? "");
@@ -741,13 +855,15 @@ export class TgAgent implements DurableObject {
         let previewInput = result.task as TaskInput;
         if (this.session()) {
           try {
-            previewInput = await this.withClient((client) => this.enrichTarget(client, result.task as TaskInput));
+            previewInput = await this.serialize(() =>
+              this.withClient((client) => this.enrichTarget(client, result.task as TaskInput), { replay: true }),
+            );
           } catch {
             /* 没连上就按原样展示 */
           }
         }
         if (result.autoName) {
-          previewInput = { ...previewInput, name: defaultName(previewInput.target, "", previewInput.steps ?? []) };
+          previewInput = { ...previewInput, name: defaultName(previewInput.target, previewInput.steps ?? []) };
         }
         const preview: Task = {
           ...previewInput,
@@ -759,23 +875,24 @@ export class TgAgent implements DurableObject {
           createdAt: now,
           updatedAt: now,
         } as Task;
-        return json({ ok: true, task: preview, explanation: result.explanation });
+        return json({ ok: true, task: redactTask(preview), explanation: result.explanation });
       }
 
       if (path === "/account/send-code" && method === "POST") {
-        const body = (await request.json()) as { apiId?: number; apiHash?: string; phone?: string };
+        const body = await readJson<{ apiId?: number; apiHash?: string; phone?: string }>(request);
         return json(await this.serialize(() => this.sendCode(body)));
       }
       if (path === "/account/sign-in" && method === "POST") {
-        const body = (await request.json()) as { code?: string; password?: string };
+        const body = await readJson<{ code?: string; password?: string }>(request);
         return json(await this.serialize(() => this.signIn(body)));
       }
       if (path === "/account/logout" && method === "POST") {
         return json(await this.serialize(() => this.logout()));
       }
       if (path === "/resolve" && method === "POST") {
-        const body = (await request.json()) as { query?: string };
-        return json(await this.resolvePeer(String(body.query ?? "")));
+        const body = await readJson<{ query?: string }>(request);
+        const resolved = await this.resolvePeer(String(body.query ?? ""));
+        return json({ ...resolved, peer: redactTarget(resolved.peer) });
       }
       if (path === "/tick" && method === "POST") {
         const ran = await this.serialize(() => this.tick());
@@ -787,6 +904,7 @@ export class TgAgent implements DurableObject {
         404,
       );
     } catch (error) {
+      if (error instanceof BadRequestError) return jsonError(error, 400);
       return jsonError(error, 500);
     }
   }
@@ -820,9 +938,13 @@ export class TgAgent implements DurableObject {
 
     const digestAt = this.nextDigestAtMs(settings);
     if (digestAt) candidates.push(digestAt);
+    const digestRetry = this.digestRetryAtMs("digest", settings, now);
+    if (digestRetry) candidates.push(digestRetry);
 
     const weeklyAt = this.nextWeeklyAtMs(settings);
     if (weeklyAt) candidates.push(weeklyAt);
+    const weeklyRetry = this.digestRetryAtMs("weekly", settings, now);
+    if (weeklyRetry) candidates.push(weeklyRetry);
 
     if (!candidates.length) {
       await this.ctx.storage.deleteAlarm();
@@ -841,6 +963,83 @@ export class TgAgent implements DurableObject {
     if (!(settings.notifyEvents ?? []).includes("daily_digest")) return null;
     const now = Date.now();
     return nextDigestAt(settings.digestHour ?? 22, 0, now, settings.timezone ?? 8);
+  }
+
+  /** 日报/周报当天的失败次数（跨天自动归零） */
+  private digestFailCount(kind: "digest" | "weekly", now: number, timezone: number): number {
+    const dayKey = String(localDayStart(now, timezone));
+    if (this.store.getKv(`notify:${kind}:failDay`) !== dayKey) return 0;
+    return Number(this.store.getKv(`notify:${kind}:failCount`) ?? 0);
+  }
+
+  /** 失败后的重试唤醒时间（没有待重试则 null）——没有其他任务/轮询时也要能唤醒 DO 重试 */
+  private digestRetryAtMs(kind: "digest" | "weekly", settings: Settings, now: number): number | null {
+    const eventId = kind === "digest" ? "daily_digest" : "weekly_digest";
+    if (!(settings.notifyEvents ?? []).includes(eventId)) return null;
+    const timezone = settings.timezone ?? 8;
+    const hasChannel =
+      (settings.notifyOnFailure !== false && Boolean(this.store.getKv(KV_SESSION))) ||
+      Boolean((settings.notifyWebhook ?? "").trim());
+    return nextDigestRetryAt({
+      kind,
+      now,
+      timezone,
+      digestHour: settings.digestHour ?? 22,
+      digestWeekday: settings.digestWeekday ?? 0,
+      weeklyHour: settings.weeklyHour ?? 22,
+      lastSentAt: Number(this.store.getKv(`notify:${kind}:lastAt`) ?? 0) || null,
+      lastAttemptAt: Number(this.store.getKv(`notify:${kind}:lastAttemptAt`) ?? 0) || null,
+      failDay: this.store.getKv(`notify:${kind}:failDay`) ?? null,
+      failCount: this.digestFailCount(kind, now, timezone),
+      maxAttemptsPerDay: DIGEST_MAX_ATTEMPTS_PER_DAY,
+      retryMs: DIGEST_RETRY_MS,
+      hasChannel,
+    });
+  }
+
+  /** 记录一次日报/周报发送失败：只在失败原因变化时写日志；达到当天上限时必记最终日志 */
+  private noteDigestFailure(kind: "digest" | "weekly", now: number, timezone: number, reason: string): void {
+    const dayKey = String(localDayStart(now, timezone));
+    const prev = this.digestFailCount(kind, now, timezone) + 1;
+    const lastLoggedReason = this.store.getKv(`notify:${kind}:lastFailMessage`);
+    this.store.setKv(`notify:${kind}:failDay`, dayKey);
+    this.store.setKv(`notify:${kind}:failCount`, String(prev));
+    if (
+      !shouldLogDigestFailure({
+        prev,
+        lastLoggedReason,
+        reason,
+        maxAttemptsPerDay: DIGEST_MAX_ATTEMPTS_PER_DAY,
+      })
+    ) {
+      return;
+    }
+    this.store.setKv(`notify:${kind}:lastFailMessage`, reason);
+    this.store.addLog({
+      taskId: null,
+      taskName: null,
+      at: now,
+      ok: false,
+      level: "warn",
+      message: digestFailureMessage({
+        kind,
+        prev,
+        reason,
+        maxAttemptsPerDay: DIGEST_MAX_ATTEMPTS_PER_DAY,
+        retryMs: DIGEST_RETRY_MS,
+      }),
+      detail: null,
+      source: "system",
+    });
+  }
+
+  /** 成功发送后的状态收尾：写 lastAt、清掉重试状态 */
+  private markDigestSent(kind: "digest" | "weekly", now: number): void {
+    this.store.setKv(`notify:${kind}:lastAt`, String(now));
+    this.store.deleteKv(`notify:${kind}:lastAttemptAt`);
+    this.store.deleteKv(`notify:${kind}:failCount`);
+    this.store.deleteKv(`notify:${kind}:failDay`);
+    this.store.deleteKv(`notify:${kind}:lastFailMessage`);
   }
 
   /**
@@ -866,7 +1065,13 @@ export class TgAgent implements DurableObject {
     const hasWebhook = Boolean((settings.notifyWebhook ?? "").trim());
     if (!hasTelegram && !hasWebhook) return;
 
-    this.store.setKv("notify:digest:lastAt", String(now));
+    // 失败后的退避与当天次数上限（推送前写 lastAttemptAt：scheduleNextAlarm 靠它安排下一次唤醒）
+    const timezone = settings.timezone ?? 8;
+    const lastAttempt = Number(this.store.getKv("notify:digest:lastAttemptAt") ?? 0);
+    if (lastAttempt && now - lastAttempt < DIGEST_RETRY_MS) return;
+    if (this.digestFailCount("digest", now, timezone) >= DIGEST_MAX_ATTEMPTS_PER_DAY) return;
+    this.store.setKv("notify:digest:lastAttemptAt", String(now));
+
     try {
       const tasks = this.store.listTasks();
       const counts = countTasks(tasks);
@@ -892,16 +1097,24 @@ export class TgAgent implements DurableObject {
       );
 
       // 日报直接发给两个通道（不再走事件节流：一天本来就只发一次）
+      let delivered = false;
       if (hasTelegram) {
         try {
           await this.withClient((client) =>
-            client.sendMessage("me" as never, { message: `${content.title}\n${content.text}`, parseMode: false }),
+            this.sendControlMessage(client, "me", `${content.title}\n${content.text}`),
           );
+          delivered = true;
         } catch {
           /* 发不出去就只发 webhook */
         }
       }
-      await this.sendWebhook(settings, { title: content.title, text: content.text, card: content.card });
+      const webhook = await this.sendWebhook(settings, { title: content.title, text: content.text, card: content.card });
+      if (webhook.ok) delivered = true;
+      if (!delivered) {
+        this.noteDigestFailure("digest", now, timezone, "所有通道都没发出去");
+        return;
+      }
+      this.markDigestSent("digest", now);
       this.store.addLog({
         taskId: null,
         taskName: null,
@@ -913,16 +1126,7 @@ export class TgAgent implements DurableObject {
         source: "system",
       });
     } catch (error) {
-      this.store.addLog({
-        taskId: null,
-        taskName: null,
-        at: now,
-        ok: false,
-        level: "warn",
-        message: `日报发送失败：${errorMessage(error)}`,
-        detail: null,
-        source: "system",
-      });
+      this.noteDigestFailure("digest", now, timezone, errorMessage(error));
     }
   }
 
@@ -957,9 +1161,13 @@ export class TgAgent implements DurableObject {
     const hasWebhook = Boolean((settings.notifyWebhook ?? "").trim());
     if (!hasTelegram && !hasWebhook) return;
 
-    this.store.setKv("notify:weekly:lastAt", String(now));
+    const tz = settings.timezone ?? 8;
+    const lastAttempt = Number(this.store.getKv("notify:weekly:lastAttemptAt") ?? 0);
+    if (lastAttempt && now - lastAttempt < DIGEST_RETRY_MS) return;
+    if (this.digestFailCount("weekly", now, tz) >= DIGEST_MAX_ATTEMPTS_PER_DAY) return;
+    this.store.setKv("notify:weekly:lastAttemptAt", String(now));
+
     try {
-      const tz = settings.timezone ?? 8;
       const thisWeek = weekStart(now, tz);
       const lastWeek = thisWeek - 7 * 86_400_000;
       const logs = this.store.listLogs({ limit: 1000, since: lastWeek });
@@ -983,16 +1191,24 @@ export class TgAgent implements DurableObject {
         { timezone: tz, now },
       );
 
+      let delivered = false;
       if (hasTelegram) {
         try {
           await this.withClient((client) =>
-            client.sendMessage("me" as never, { message: `${content.title}\n${content.text}`, parseMode: false }),
+            this.sendControlMessage(client, "me", `${content.title}\n${content.text}`),
           );
+          delivered = true;
         } catch {
           /* 发不出去就只发 webhook */
         }
       }
-      await this.sendWebhook(settings, { title: content.title, text: content.text, card: content.card });
+      const webhook = await this.sendWebhook(settings, { title: content.title, text: content.text, card: content.card });
+      if (webhook.ok) delivered = true;
+      if (!delivered) {
+        this.noteDigestFailure("weekly", now, tz, "所有通道都没发出去");
+        return;
+      }
+      this.markDigestSent("weekly", now);
       this.store.addLog({
         taskId: null,
         taskName: null,
@@ -1004,16 +1220,7 @@ export class TgAgent implements DurableObject {
         source: "system",
       });
     } catch (error) {
-      this.store.addLog({
-        taskId: null,
-        taskName: null,
-        at: now,
-        ok: false,
-        level: "warn",
-        message: `周报发送失败：${errorMessage(error)}`,
-        detail: null,
-        source: "system",
-      });
+      this.noteDigestFailure("weekly", now, tz, errorMessage(error));
     }
   }
 
@@ -1036,7 +1243,7 @@ export class TgAgent implements DurableObject {
     const threshold = settings.storageWarnPercent ?? 0;
     if (!threshold) return;
 
-    // 每天最多检查一次，别让 alarm 每次都读体积
+    // 每 6 小时最多检查一次，别让 alarm 每次都读体积
     const lastCheck = Number(this.store.getKv("notify:storage:lastCheckAt") ?? 0);
     if (now - lastCheck < 6 * 3600_000) return;
     this.store.setKv("notify:storage:lastCheckAt", String(now));
@@ -1118,7 +1325,7 @@ export class TgAgent implements DurableObject {
             const message = errorMessage(error);
             logs.push(`触发器轮询失败（控制会话 ${controlChat}）：${message}`);
             // 连接类错误：换一条新连接重试一次（复用的 socket 可能已经半死）
-            const transient = /disconnect|not connected|socket|timeout|network|closed/i.test(message);
+            const transient = isConnectionError(message);
             let recovered = false;
             if (transient) {
               try {
@@ -1211,6 +1418,7 @@ export class TgAgent implements DurableObject {
       });
     } catch (error) {
       // 连不上 Telegram（或凭证失效）：把到期的任务顺延，避免每个 alarm 都重试同一批
+      const failure = errorMessage(error);
       for (const task of due) {
         if (task.schedule.kind === "once") {
           this.store.updateTask(task.id, { enabled: false, nextRunAt: null }, Date.now());
@@ -1218,19 +1426,20 @@ export class TgAgent implements DurableObject {
           this.store.setTaskNextRun(task.id, computeNextRun(task.schedule, Date.now(), settings.timezone));
         }
       }
-      this.store.setKv(KV_LAST_ERROR, errorMessage(error));
+      for (const deletion of deletions) this.noteDeletionFailure(deletion, failure);
+      this.store.setKv(KV_LAST_ERROR, failure);
       this.store.addLog({
         taskId: null,
         taskName: null,
         at: Date.now(),
         ok: false,
         level: "error",
-        message: `调度出错：${errorMessage(error)}`,
+        message: `调度出错：${failure}`,
         source: "system",
         detail: logs.join("\n") || null,
       });
       // 连不上 / 会话过期会导致整批任务都跑不了，单独推一条
-      await this.notifyConnectionProblem(null, errorMessage(error));
+      await this.notifyConnectionProblem(null, failure);
     }
 
     await this.scheduleNextAlarm();
@@ -1258,14 +1467,18 @@ export class TgAgent implements DurableObject {
     return { apiId: Number(creds.apiId), apiHash: creds.apiHash, session: this.session() };
   }
 
-  /** 一次操作一个连接：连上 → 干活 → 保存 session → 断开 */
   /**
    * 一次操作用一个连接；如果上一个操作刚结束不久（CLIENT_IDLE_REUSE_MS 内），
    * 直接复用仍然活着的 client，省掉一次重连 + 实体缓存回灌。
    *
-   * 复用失败（socket 被 CM 掐断、DO 侧被驱逐前的半死状态）时自动重连重试一次。
+   * 复用连接失败（socket 被 CM 掐断、DO 侧被驱逐前的半死状态）时**默认只丢弃连接、不重放 fn**：
+   * fn 里可能已经发出消息 / 点了按钮，整段重放会把副作用再做一遍（约束 10）。
+   * 只有明确无副作用的只读操作才可以传 `{ replay: true }` 在丢弃连接后重跑一次。
    */
-  private async withClient<T>(fn: (client: TelegramClient) => Promise<T>): Promise<T> {
+  private async withClient<T>(
+    fn: (client: TelegramClient) => Promise<T>,
+    options: { replay?: boolean } = {},
+  ): Promise<T> {
     const creds = this.requireCredentials();
     if (!creds.session) throw new Error("还没登录 Telegram");
 
@@ -1278,11 +1491,11 @@ export class TgAgent implements DurableObject {
           this.afterUse(reusable);
           return result;
         } catch (error) {
-          // 复用的连接可能已经半死：丢掉它，重连一次再试。
-          // 业务错误（目标不存在 / 参数不合法）不重试 —— 否则会把副作用重放一遍。
           if (!isConnectionError(error)) throw error;
+          // 复用的连接可能已经半死：丢掉它；只有只读操作才重连重跑
           this.store.setKv(KV_LAST_ERROR, errorMessage(error));
           await this.dropClient();
+          if (!options.replay) throw error;
           return await this.runWithFreshClient(creds, fn);
         }
       }
@@ -1334,9 +1547,14 @@ export class TgAgent implements DurableObject {
     this.persistSession(client);
     this.store.deleteKv(KV_LAST_ERROR);
     this.cachedClientTouchedAt = Date.now();
+    // 复用路径的操作结束时重排空闲计时器（timer 在并发操作期间触发时会直接 return 不重排）
+    if (CLIENT_IDLE_REUSE_MS > 0 && (this.cachedClient === client || this.cachedClient === null)) {
+      this.keepWarm(client);
+    }
   }
 
   private keepWarm(client: TelegramClient): void {
+    if (!client.connected) return;
     this.cachedClient = client;
     this.cachedClientKey = this.credentialsKey();
     this.cachedClientTouchedAt = Date.now();
@@ -1577,7 +1795,10 @@ export class TgAgent implements DurableObject {
     this.store.deleteKv(KV_LAST_ERROR);
     this.resetTriggerCursor();
     await this.scheduleNextAlarm();
-    return { ok: true as const, me: outcome.me };
+    return {
+      ok: true as const,
+      me: { ...outcome.me, id: maskValue(outcome.me.id, 3) },
+    };
   }
 
   /**
@@ -1600,7 +1821,7 @@ export class TgAgent implements DurableObject {
       at: Date.now(),
       ok: true,
       level: "info",
-      message: `管理员 ID 已设为当前账号（${meId}）`,
+      message: `管理员 ID 已设为当前账号（${maskValue(meId, 3)}）`,
       source: "system",
       detail: "只有这个账号发出的消息指令会生效；可在设置里修改。",
     });
@@ -1640,10 +1861,15 @@ export class TgAgent implements DurableObject {
   private async resolvePeer(query: string) {
     const raw = query.trim();
     if (!raw) throw new Error("目标为空");
-    return this.withClient(async (client) => {
-      const entity = await resolveEntity(client, raw);
-      return { peer: await this.toTarget(client, entity, raw) };
-    });
+    return this.serialize(() =>
+      this.withClient(
+        async (client) => {
+          const entity = await resolveEntity(client, raw);
+          return { peer: await this.toTarget(client, entity, raw) };
+        },
+        { replay: true },
+      ),
+    );
   }
 
   // ---------------------------------------------------------------- 触发消息
@@ -1656,9 +1882,148 @@ export class TgAgent implements DurableObject {
     return stored.target;
   }
 
-  private resetTriggerCursor(): void {
-    const settings = this.store.getSettings();
-    this.store.deleteKv(`trigger:cursor:${settings.controlChat || "self"}`);
+  private resetTriggerCursor(controlRefs?: string | string[]): void {
+    const current = this.store.getSettings().controlChat || "self";
+    const requested = controlRefs === undefined ? [current] : Array.isArray(controlRefs) ? controlRefs : [controlRefs];
+    const refs = new Set<string>(requested.map((item) => item || "self").concat(current));
+    for (const ref of refs) {
+      this.store.deleteKv(`trigger:cursor:${ref}`);
+      // 保留键存在（空集合）以区别于「升级前无键」：避免退回旧的首字符启发式误跳过有效笔记
+      this.store.setJson(this.ownMsgKey(ref), []);
+      this.store.deleteKv(this.ownPendingKey(ref));
+    }
+  }
+
+  /** 控制会话标识（触发游标 / 自身消息登记共用同一个 key 后缀） */
+  private controlRef(): string {
+    return this.store.getSettings().controlChat || "self";
+  }
+
+  private ownMsgKey(controlRef: string): string {
+    return `trigger:ownMsgs:${controlRef}`;
+  }
+
+  private ownPendingKey(controlRef: string): string {
+    return `trigger:ownPending:${controlRef}`;
+  }
+
+  /** 读「自己发出的消息 id」区间登记；present=false 表示还没有登记（升级前的历史消息） */
+  private readOwnRanges(controlRef: string): { present: boolean; ranges: OwnRange[] } {
+    const raw = this.store.getKv(this.ownMsgKey(controlRef));
+    if (raw === null) return { present: false, ranges: [] };
+    const parsed = this.store.getJson<OwnRange[]>(this.ownMsgKey(controlRef), []);
+    return { present: true, ranges: Array.isArray(parsed) ? parsed : [] };
+  }
+
+  private recordOwnMessages(controlRef: string, ids: number[]): void {
+    if (!ids.length) return;
+    const { ranges } = this.readOwnRanges(controlRef);
+    const cursorKey = `trigger:cursor:${controlRef}`;
+    const cursor = Number(this.store.getKv(cursorKey) ?? 0) || 0;
+    const combined = addOwnIds(ranges, ids);
+    const capped = capOwnRanges(combined, cursor, MAX_OWN_MESSAGES);
+    const cursorAdvanced = capped.cursor > cursor;
+    if (capped.truncated) {
+      this.noteOwnOverflow(controlRef, countOwnIds(capped.ranges), "已达到上限并保留最新登记", cursorAdvanced);
+    }
+    if (cursorAdvanced) this.store.setKv(cursorKey, String(capped.cursor));
+    this.store.setJson(this.ownMsgKey(controlRef), capped.ranges);
+  }
+
+  /** 游标推进后清理已轮询过的登记（游标之后的消息完整保留，不按容量硬淘汰） */
+  private pruneOwnMessages(controlRef: string, cursor: number): void {
+    if (this.store.getKv(this.ownMsgKey(controlRef)) === null) return;
+    const { ranges } = this.readOwnRanges(controlRef);
+    this.store.setJson(this.ownMsgKey(controlRef), pruneOwnRanges(ranges, cursor));
+  }
+
+  private recordPendingOwn(controlRef: string, text: string): void {
+    const key = this.ownPendingKey(controlRef);
+    const list = this.store.getJson<PendingOwnMessage[]>(key, []);
+    this.store.setJson(key, addPendingOwn(Array.isArray(list) ? list : [], text, Date.now()));
+  }
+
+  private noteOwnOverflow(
+    controlRef: string,
+    count: number,
+    detail: string,
+    cursorAdvanced = false,
+  ): void {
+    const now = Date.now();
+    const lastWarnAt = Number(this.store.getKv("trigger:ownOverflowAt") ?? 0);
+    if (now - lastWarnAt <= 6 * 3600_000) return;
+    this.store.setKv("trigger:ownOverflowAt", String(now));
+    this.store.addLog({
+      taskId: null,
+      taskName: null,
+      at: now,
+      ok: false,
+      level: "warn",
+      message: `自身消息登记${detail}（当前 ${count} 条）`,
+      detail: cursorAdvanced
+        ? `控制会话 ${controlRef}；较早的自身消息区间已通过推进轮询游标跳过，区间内夹带的普通消息也可能被跳过。`
+        : `控制会话 ${controlRef}；首次轮询基线尚未建立，或仅删除了较早登记而未推进游标。`,
+      source: "system",
+    });
+  }
+
+  /** 发送登记与任务目标匹配共用的控制会话身份判断 */
+  private isControlChat(chat: "me" | EntityLike | Target): boolean {
+    const me = this.store.getJson<AccountInfo["me"]>(KV_ME, null);
+    if (chat === "me") return isControlChatTarget(this.controlRef(), "me", me);
+    const value = chat as { id?: unknown; username?: string | null; kind?: "user" | "chat" | "channel"; className?: string };
+    const inferredKind =
+      value.kind ??
+      (/Channel/i.test(value.className ?? "")
+        ? "channel"
+        : /Chat/i.test(value.className ?? "")
+          ? "chat"
+          : "user");
+    return isControlChatTarget(
+      this.controlRef(),
+      { id: value.id, username: value.username, kind: inferredKind },
+      me,
+    );
+  }
+
+  /**
+   * 往控制会话发消息并把消息 id 登记为「自己发的」（防止下一轮轮询把它当用户指令解析）。
+   * `me` 与控制会话显式配置成当前账号 ID/用户名时也属于同一收藏夹。
+   */
+  private async sendControlMessage(client: TelegramClient, chat: "me" | EntityLike, text: string): Promise<void> {
+    const controlRef = this.controlRef();
+    // 显式传实体只用于控制会话本身；"me" 才需要判断控制会话是否配置成收藏夹/当前账号。
+    const isControlTarget = chat !== "me" || this.isControlChat("me");
+    try {
+      const sent = (await client.sendMessage(chat as never, { message: text, parseMode: false })) as { id?: number };
+      if (sent?.id && isControlTarget) this.recordOwnMessages(controlRef, [sent.id]);
+    } catch (error) {
+      // 发送抛错拿不到 id，但消息可能已经到达：留下待核对记录，下次拉取时按文本+时间窗补登记
+      if (isControlTarget) this.recordPendingOwn(controlRef, text);
+      throw error;
+    }
+  }
+
+  /** 用新拉到的 out 消息核对待核对记录（发送抛错但消息其实已到达的场景） */
+  private reconcilePendingOwnMessages(controlRef: string, messages: Api.Message[]): void {
+    const key = this.ownPendingKey(controlRef);
+    const pending = this.store.getJson<PendingOwnMessage[]>(key, []);
+    if (!Array.isArray(pending) || !pending.length) return;
+    const outMessages = messages
+      .filter((item) => item.out)
+      .map((item) => ({
+        id: item.id,
+        text: String(item.message ?? ""),
+        at: typeof item.date === "number" ? item.date * 1000 : undefined,
+      }));
+    const { matchedIds, remaining } = reconcilePendingOwn(pending, outMessages, Date.now());
+    if (matchedIds.length) this.recordOwnMessages(controlRef, matchedIds);
+    this.store.setJson(key, remaining);
+  }
+
+  /** 任务目标是否就是当前控制会话（任务发给控制会话的消息也要登记为「自己发的」） */
+  private matchesControlChat(target: Target): boolean {
+    return this.isControlChat(target);
   }
 
   private async pollTriggers(client: TelegramClient, logs: string[]): Promise<void> {
@@ -1667,6 +2032,12 @@ export class TgAgent implements DurableObject {
     const entity = await resolveEntity(client, controlRef);
     const cursorKey = `trigger:cursor:${controlRef}`;
     const cursor = Number(this.store.getKv(cursorKey) ?? 0);
+
+    // 旧版本可能留下超过当前上限的登记；保留限频告警，新写入路径会立即压缩恢复。
+    const ownCount = countOwnIds(this.readOwnRanges(controlRef).ranges);
+    if (ownCount > MAX_OWN_MESSAGES) {
+      this.noteOwnOverflow(controlRef, ownCount, "超过上限");
+    }
 
     // 一次只取最近 20 条会在「短时间内发很多指令」时静默丢消息：
     // 游标直接跳到最高 id，中间那些没被看到的就再也不会被处理了。
@@ -1686,12 +2057,18 @@ export class TgAgent implements DurableObject {
       offsetId = lowest;
     }
     const messages = dedupeById(collected);
-    if (!messages.length) return;
+    if (!messages.length) {
+      // 没有消息也按 TTL 清理待核对记录，避免长期无消息时 pending kv 永不过期
+      this.reconcilePendingOwnMessages(controlRef, []);
+      return;
+    }
     const highest = Math.max(cursor, ...messages.map((message) => message.id));
 
     if (!cursor) {
       // 首次只记录游标，避免把历史消息全解析一遍
       this.store.setKv(cursorKey, String(highest));
+      this.pruneOwnMessages(controlRef, highest);
+      this.reconcilePendingOwnMessages(controlRef, []);
       // 把这件事写进日志：否则"发了配置却没反应"会让人以为是坏了
       this.store.addLog({
         taskId: null,
@@ -1706,14 +2083,16 @@ export class TgAgent implements DurableObject {
       const greetKey = `trigger:greeted:${controlRef}`;
       if (!this.store.getKv(greetKey)) {
         this.store.setKv(greetKey, "1");
-        await client
-          .sendMessage(entity as never, { message: welcomeText(settings.triggerPrefix ?? ""), parseMode: false })
-          .catch(() => undefined);
+        await this.sendControlMessage(client, entity as never, welcomeText(settings.triggerPrefix ?? "")).catch(
+          () => undefined,
+        );
       }
       return;
     }
 
     const fresh = messages.filter((message) => message.id > cursor).sort((a, b) => a.id - b.id);
+    // 上次发送抛错没拿到 id 的消息可能其实已到达：按文本+时间窗补登记为「自己发的」
+    this.reconcilePendingOwnMessages(controlRef, fresh);
     if (fresh.length) {
       logs.push(`本轮轮询：${fresh.length} 条新消息（cursor=${cursor} → ${highest}）`);
       this.store.addLog({
@@ -1743,7 +2122,13 @@ export class TgAgent implements DurableObject {
         });
       }
     }
-    this.store.setKv(cursorKey, String(highest));
+    const nextCursor = Math.max(
+      cursor,
+      Number(this.store.getKv(cursorKey) ?? 0) || 0,
+      highest,
+    );
+    this.store.setKv(cursorKey, String(nextCursor));
+    this.pruneOwnMessages(controlRef, nextCursor);
   }
 
   private async handleTriggerMessage(
@@ -1763,11 +2148,12 @@ export class TgAgent implements DurableObject {
       `out=${String(message.out)} senderId=${String(message.senderId ?? "—")} 控制会话=${settings.controlChat || "self"}`,
     ];
     const record = (ok: boolean, summary: string, extra?: { taskId?: number; taskName?: string }) => {
+      const detailText = scrubSensitiveText(trace.join("\n")) ?? "";
       this.store.setJson("trigger:lastEvent", {
         at: Date.now(),
         ok,
         message: summary,
-        detail: trace.join("\n"),
+        detail: detailText,
       });
       this.store.addLog({
         source: "trigger",
@@ -1777,14 +2163,27 @@ export class TgAgent implements DurableObject {
         ok,
         level: ok ? "info" : "warn",
         message: summary,
-        detail: trace.join("\n"),
+        detail: detailText,
       });
     };
 
-    if (!text || isOwnReply(text)) return;
+    if (!text) return;
+    if (message.out) {
+      // out=true 的消息要区分「系统自己发的」与「用户笔记」：
+      // 系统消息按发送时登记的 id 精确跳过；ownMsgs 键还不存在（升级前历史）时退回首字符兜底
+      const own = this.readOwnRanges(settings.controlChat || "self");
+      const action = decideTriggerMessage({
+        out: true,
+        id: message.id,
+        ownKeyPresent: own.present,
+        ranges: own.ranges,
+        isOwnReplyMarker: isOwnReply(text),
+      });
+      if (action !== "parse") return;
+    }
 
     if (settings.adminUserId && String(message.senderId ?? "") && String(message.senderId) !== settings.adminUserId) {
-      trace.push(`忽略：发送者不是配置的 adminUserId（${settings.adminUserId}）`);
+      trace.push(`忽略：发送者不是配置的 adminUserId（${maskValue(settings.adminUserId, 3)}）`);
       record(false, "忽略触发消息：发送者不是管理员");
       return;
     }
@@ -1799,7 +2198,7 @@ export class TgAgent implements DurableObject {
     }
 
     const reply = async (body: string) => {
-      await client.sendMessage(entity as never, { message: body, parseMode: false });
+      await this.sendControlMessage(client, entity as never, body);
     };
 
     // 机器人自己发来的消息不当作配置（控制会话设成机器人的聊天时，别把欢迎语当指令）
@@ -1828,7 +2227,7 @@ export class TgAgent implements DurableObject {
         const hinted = await this.inferTarget(client, entity, message);
         if (hinted) {
           this.store.setJson(KV_TRIGGER_TARGET, { target: hinted, at: Date.now() });
-          trace.push(`未带前缀，但有可识别来源 → 登记目标：${JSON.stringify(hinted)}`);
+          trace.push(`未带前缀，但有可识别来源 → 登记目标：${JSON.stringify(redactTarget(hinted))}`);
           record(true, `登记目标（无前缀）：${hinted.title || (hinted.username ? `@${hinted.username}` : hinted.id)}`);
         } else if (findTimeToken(tokenize(text))) {
           trace.push(`看起来像配置但缺少前缀「${prefix}」→ 忽略`);
@@ -1837,12 +2236,11 @@ export class TgAgent implements DurableObject {
           const lastHint = Number(this.store.getKv("trigger:prefixHintAt") ?? 0);
           if (Date.now() - lastHint > 10 * 60_000) {
             this.store.setKv("trigger:prefixHintAt", String(Date.now()));
-            await client
-              .sendMessage(entity as never, {
-                message: `需要在开头加「${prefix}」，例如：\n${prefix} ${text.slice(0, 120)}`,
-                parseMode: false,
-              })
-              .catch(() => undefined);
+            await this.sendControlMessage(
+              client,
+              entity as never,
+              `需要在开头加「${prefix}」，例如：\n${prefix} ${text.slice(0, 120)}`,
+            ).catch(() => undefined);
           }
         }
         return;
@@ -1861,7 +2259,7 @@ export class TgAgent implements DurableObject {
       if (hint) {
         this.store.setJson(KV_TRIGGER_TARGET, { target: hint, at: Date.now() });
         logs.push(`登记目标：${hint.username ?? hint.title ?? hint.id}`);
-        trace.push(`没有时间表达式 → 只登记目标：${JSON.stringify(hint)}`);
+        trace.push(`没有时间表达式 → 只登记目标：${JSON.stringify(redactTarget(hint))}`);
         record(true, `登记目标：${hint.title || (hint.username ? `@${hint.username}` : hint.id)}`);
         return;
       }
@@ -1878,7 +2276,7 @@ export class TgAgent implements DurableObject {
     };
 
     trace.push(
-      `上下文：推断目标=${hint ? JSON.stringify(hint) : "无"} 记住的目标=${this.rememberedTarget() ? "有" : "无"} 默认目标=${settings.defaultTarget || "无"}`,
+      `上下文：推断目标=${hint ? JSON.stringify(redactTarget(hint)) : "无"} 记住的目标=${this.rememberedTarget() ? "有" : "无"} 默认目标=${settings.defaultTarget || "无"}`,
     );
 
     const parsed = parseTrigger(messageText, ctx);
@@ -1923,7 +2321,7 @@ export class TgAgent implements DurableObject {
         );
         // 自动生成的名字要用「补全后的目标」重新算，否则会留下旧标签（@username）
         if (result.autoName) {
-          const regenerated = defaultName(enriched.target, "", enriched.steps ?? []);
+          const regenerated = defaultName(enriched.target, enriched.steps ?? []);
           if (regenerated !== enriched.name) {
             trace.push(`任务名按最终目标生成：${regenerated}（原：${enriched.name}）`);
             enriched.name = regenerated;
@@ -1932,7 +2330,7 @@ export class TgAgent implements DurableObject {
         } else {
           enriched.nameAuto = false;
         }
-        trace.push(`目标最终：${JSON.stringify(enriched.target)}`);
+        trace.push(`目标最终：${JSON.stringify(redactTarget(enriched.target))}`);
         trace.push(`调度：${JSON.stringify(enriched.schedule)}`);
         trace.push(`动作：${(enriched.steps ?? []).map((step) => step.type).join(" → ")}`);
 
@@ -1962,6 +2360,7 @@ export class TgAgent implements DurableObject {
           trace.push(`命令：删除任务 #${found.id}`);
           record(true, `触发器命令：删除 #${found.id}`, { taskId: found.id, taskName: found.name });
           this.store.deleteTask(found.id);
+          this.liveRuns.delete(found.id);
           await this.scheduleNextAlarm();
           await reply(`🗑️ 已删除任务 #${found.id}「${found.name}」`);
           return;
@@ -2111,6 +2510,45 @@ export class TgAgent implements DurableObject {
     };
   }
 
+  /** 只从 /resolve 已落地的实体缓存补元信息，不等待 Telegram 连接或串行队列。 */
+  private hydratePrivateTarget(target: Target): Target {
+    if (!target?.id || target.username || target.accessHash) return target;
+    const rows = this.store.getJson<Array<[string, string, string | null, string | null, string | null]>>(
+      KV_ENTITIES,
+      [],
+    );
+    const ids = new Set([String(target.id)]);
+    if (/^\d+$/.test(String(target.id))) {
+      if (target.kind === "channel") ids.add(`-100${target.id}`);
+      if (target.kind === "chat") ids.add(`-${target.id}`);
+    }
+    const cached = rows.find((row) => Array.isArray(row) && ids.has(String(row[0])));
+    if (!cached) return target;
+    const accessHash = String(cached[1] ?? "").trim();
+    const username = cached[2] ? String(cached[2]).trim() || undefined : undefined;
+    return {
+      ...target,
+      ...(username ? { username } : {}),
+      ...(accessHash ? { accessHash } : {}),
+    };
+  }
+
+  private hydratePrivateTargets(input: TaskInput): TaskInput {
+    const hasPrimary = isObjectRecord(input.target);
+    // 主目标只解析/合并一次，同一结果同时写回 target 与 targets[0]
+    const target = hasPrimary
+      ? this.hydratePrivateTarget(input.target as unknown as Target)
+      : input.target;
+    const targets = Array.isArray(input.targets)
+      ? input.targets.map((item, index) => {
+          if (index === 0 && hasPrimary) return item;
+          return isObjectRecord(item) ? this.hydratePrivateTarget(item as unknown as Target) : item;
+        })
+      : input.targets;
+    const hydrated = { ...input, target, ...(targets ? { targets } : {}) };
+    return hasPrimary ? syncPrimaryTarget(hydrated, target as Target) : hydrated;
+  }
+
   private renderTaskList(): string {
     const tasks = this.store.listTasks();
     if (!tasks.length) return "📋 还没有任务。在收藏夹发一条 `9.30 签到` 试试，或发「帮助」看写法。";
@@ -2139,7 +2577,7 @@ export class TgAgent implements DurableObject {
     const label = input.target.username ? `@${input.target.username}` : input.target.id;
     if (input.target.title && input.target.accessHash && input.target.peerKind) {
       trace?.push(`目标已带显示名：${input.target.title}（${label}，${input.target.peerKind}）`);
-      return input;
+      return syncPrimaryTarget(input, input.target);
     }
     try {
       trace?.push(`解析目标 ${label} …`);
@@ -2149,7 +2587,7 @@ export class TgAgent implements DurableObject {
         `解析成功：kind=${target.kind} id=${target.id} title=${target.title ?? "（无）"} ` +
           `username=${target.username ? `@${target.username}` : "（无）"} access_hash=${target.accessHash ? "有" : "无"}`,
       );
-      const merged: Target = { ...target, id: target.id || input.target.id };
+      const merged = mergeResolvedTarget(input.target, target);
       const autoRename = shouldAutoRename({
         name: input.name,
         nameAuto: input.nameAuto,
@@ -2158,7 +2596,7 @@ export class TgAgent implements DurableObject {
       });
       const name = autoRename ? renameForTarget(input.name, input.target, merged) : input.name;
       if (name !== input.name) trace?.push(`任务名同步：${input.name} → ${name}（原名由系统生成）`);
-      return { ...input, name, target: merged };
+      return syncPrimaryTarget({ ...input, name }, merged);
     } catch (error) {
       // 不再静默丢弃：把原因写进日志
       trace?.push(`解析失败：${errorMessage(error)}`);
@@ -2234,6 +2672,18 @@ export class TgAgent implements DurableObject {
     }
   }
 
+  /** 实时执行日志同样可能带历史目标文本：对外输出前统一擦除 */
+  private redactLiveRun(run: LiveRun): LiveRun {
+    return {
+      ...run,
+      message: run.message === null ? null : scrubSensitiveText(run.message),
+      events: run.events.map((event) => ({
+        ...event,
+        message: scrubSensitiveText(event.message) ?? "",
+      })),
+    };
+  }
+
   /** 当前任务的实时进度；结束超过保留期或实例被回收的执行会被清理 */
   private liveOf(taskId: number): LiveRun | null {
     const inMemory = this.liveRuns.get(taskId);
@@ -2279,12 +2729,21 @@ export class TgAgent implements DurableObject {
   }
 
   private appendLive(taskId: number, level: LiveEvent["level"], message: string): void {
+    if (!this.store.getTask(taskId)) {
+      this.dropLive(taskId);
+      return;
+    }
     const run = this.liveRuns.get(taskId) ?? this.store.getJson<LiveRun | null>(this.liveKey(taskId), null);
     if (!run || !run.running) return;
     run.events.push({ at: Date.now(), level, message });
     if (run.events.length > LIVE_MAX_EVENTS) run.events.splice(0, run.events.length - LIVE_MAX_EVENTS);
     this.liveRuns.set(taskId, run);
     this.persistLive(taskId, run);
+  }
+
+  private dropLive(taskId: number): void {
+    this.liveRuns.delete(taskId);
+    this.store.deleteKv(this.liveKey(taskId));
   }
 
   private finishLive(taskId: number, ok: boolean, message: string): void {
@@ -2324,9 +2783,25 @@ export class TgAgent implements DurableObject {
     } catch (error) {
       // 连接 / 凭证级失败：也落日志，让界面看得到，而不是只回一个 500
       const message = errorMessage(error);
+      const stillExists = tasks.filter((task) => this.store.getTask(task.id) !== null);
       // 这时还没进到 runSingleTask，通知得在这里发，否则「手动执行失败」永远不通知
-      await this.notifyConnectionProblem(null, message);
+      if (stillExists.length) await this.notifyConnectionProblem(null, message);
       return tasks.map((task) => {
+        const source: LogSource = options.manual ? "manual" : "auto";
+        if (!this.store.getTask(task.id)) {
+          this.dropLive(task.id);
+          return {
+            id: 0,
+            taskId: task.id,
+            taskName: task.name,
+            at: Date.now(),
+            ok: true,
+            level: "info",
+            message: "任务已删除，跳过执行",
+            detail: null,
+            source,
+          };
+        }
         // 连接级失败没有进入 runSingleTask，这里补一条实时状态，前端能看到失败原因
         this.startLive(task);
         this.appendLive(task.id, "error", message);
@@ -2339,39 +2814,56 @@ export class TgAgent implements DurableObject {
           level: "error",
           message,
           detail: null,
-          source: options.manual ? "manual" : "auto",
+          source,
         });
       });
     }
   }
 
-  /** 单次 run-all 最多跑几个任务（前端会分批调用） */
+  /**
+   * 单次 run-all 最多跑几个任务（前端会分批调用）。
+   *
+   * 续跑游标是「已执行到的任务 id」（按 id 升序的稳定 keyset）：任务被删不会让后面跳项，
+   * 新增任务 id 更大排在最后，不会重跑已执行过的任务。
+   */
   private async runAllTasksBatch(
-    offset: number,
+    afterId: number,
     limit: number,
     group = "",
-  ): Promise<{ ok: boolean; logs: LogEntry[]; processed: number; remaining: number; nextOffset: number }> {
+  ): Promise<{
+    ok: boolean;
+    logs: LogEntry[];
+    processed: number;
+    remaining: number;
+    nextCursor: number;
+    /** 兼容旧字段：现在等于 nextCursor（任务 id 游标，不再是数组下标） */
+    nextOffset: number;
+  }> {
     const inGroup = (task: Task) => {
       if (!group) return true;
       const name = (task.group ?? "").trim();
       return group === "__ungrouped" ? !name : name === group;
     };
-    const tasks = this.store.listTasks().filter((task) => task.enabled && inGroup(task));
+    const tasks = this.store
+      .listTasks()
+      .filter((task) => task.enabled && inGroup(task) && task.id > afterId)
+      .sort((a, b) => a.id - b.id);
     const startedAt = Date.now();
     // 单批按时间封顶，剩余任务交给下一轮；每轮至少执行一个任务。
     const batch: Task[] = [];
-    for (const task of tasks.slice(offset, offset + limit)) {
+    for (const task of tasks.slice(0, limit)) {
       if (batch.length > 0 && Date.now() - startedAt > RUN_ALL_BATCH_BUDGET_MS) break;
       batch.push(task);
     }
     const logs = batch.length ? await this.runTasks(batch, undefined, { manual: true }) : [];
-    const nextOffset = offset + batch.length;
+    const nextCursor = batch.length ? batch[batch.length - 1].id : afterId;
     return {
       ok: logs.every((log) => log.ok),
       logs,
       processed: logs.length,
-      remaining: Math.max(0, tasks.length - nextOffset),
-      nextOffset,
+      remaining: Math.max(0, tasks.length - batch.length),
+      nextCursor,
+      nextOffset: nextCursor,
     };
   }
 
@@ -2436,6 +2928,10 @@ export class TgAgent implements DurableObject {
 
     // 只写目标信息，绝不改名（要不要改名只由建任务时的 nameAuto 决定）
     const updated = this.store.updateTask(task.id, applyTargetPatch(task, index, patch), Date.now());
+    if (!updated) {
+      // 任务在解析目标期间被删除：不再写孤儿日志
+      return { entity, task, target: patch };
+    }
     this.store.addLog({
       taskId: task.id,
       taskName: task.name,
@@ -2446,7 +2942,7 @@ export class TgAgent implements DurableObject {
       detail: "只是记下用户名 / access_hash / 类型，方便下次直接解析；任务名不会被改动。",
       source: "system",
     });
-    return { entity, task: updated ?? task, target: patch };
+    return { entity, task: updated, target: patch };
   }
 
   private async runSingleTask(
@@ -2456,10 +2952,25 @@ export class TgAgent implements DurableObject {
   ): Promise<LogEntry> {
     const settings = this.store.getSettings();
     const sentKey = `task:${task.id}:sent`;
+    const triggerSource: LogSource = options.manual ? "manual" : "auto";
+    const skippedDeletedLog = (message = "任务已删除，跳过执行"): LogEntry => ({
+      id: 0,
+      taskId: task.id,
+      taskName: task.name,
+      at: Date.now(),
+      ok: true,
+      level: "info",
+      message,
+      detail: null,
+      source: triggerSource,
+    });
+    // 任务可能在等待执行期间被删除：跳过执行，不写日志（避免留下孤儿记录、run-all 不计失败）
+    if (!this.store.getTask(task.id)) {
+      this.dropLive(task.id);
+      return skippedDeletedLog();
+    }
     this.startLive(task);
     const hooks: ExecHooks = { log: (level, message) => this.appendLive(task.id, level, message) };
-
-    const triggerSource: LogSource = options.manual ? "manual" : "auto";
     const startedAt = Date.now();
     /** 跑之前的连续失败次数：判断这次是不是「恢复」 */
     const streakBefore = this.store.failStreakOf(task.id);
@@ -2474,8 +2985,20 @@ export class TgAgent implements DurableObject {
       for (const [index, target] of targets.entries()) {
         const prepared = await this.ensureTarget(client, task, index);
         const effective = prepared.target;
-        const targetKey = (effective.username || effective.id || target.username || target.id || "").toLowerCase();
-        const previousForTarget = this.store.getJson<number[]>(`${sentKey}:${targetKey}`, []);
+        // sent 记录按「目标身份 + 生效话题」隔离；仅生效话题为空时迁移旧版无后缀 key，带话题的新 key 不消费旧桶
+        const effectiveThreadId = effective.threadId ?? task.threadId;
+        const targetKey = targetIdentityKey(effective, task.threadId) || targetIdentityKey(target, task.threadId);
+        const legacyKey = (effective.username || effective.id || target.username || target.id || "").toLowerCase();
+        const legacyUsed = shouldMigrateLegacySentKey({
+          hasNewKey: this.store.getKv(`${sentKey}:${targetKey}`) !== null,
+          effectiveThreadId,
+          targetKey,
+          legacyKey,
+        });
+        const previousForTarget = this.store.getJson<number[]>(
+          `${sentKey}:${legacyUsed ? legacyKey : targetKey}`,
+          [],
+        );
         this.appendLive(
           task.id,
           "info",
@@ -2494,9 +3017,20 @@ export class TgAgent implements DurableObject {
             entity: prepared.entity,
             pollIntervalMs: (settings.stepPollSeconds ?? 3) * 1000,
             stepWaitMs: (settings.stepWaitSeconds ?? 30) * 1000,
+            // 执行中被删除：每个会产生副作用的步骤前复查，已删则停止后续动作
+            isCancelled: () => this.store.getTask(task.id) === null,
           },
         );
+        // 每个目标完成就登记，后续目标失败也不能漏掉已经发到控制会话的消息。
+        if (outcome.sent.length && this.matchesControlChat(effective)) {
+          this.recordOwnMessages(this.controlRef(), outcome.sent);
+        }
+        if (outcome.cancelled || !this.store.getTask(task.id)) {
+          this.dropLive(task.id);
+          return skippedDeletedLog("任务已删除，停止执行");
+        }
         this.store.setJson(`${sentKey}:${targetKey}`, outcome.sent);
+        if (legacyUsed) this.store.deleteKv(`${sentKey}:${legacyKey}`);
         if (task.deleteAfterSeconds > 0 && outcome.sent.length) {
           this.store.addDeletion(
             outcome.chatId ?? effective.id,
@@ -2577,6 +3111,10 @@ export class TgAgent implements DurableObject {
         durationMs: Date.now() - startedAt,
       });
     } catch (error) {
+      if (!this.store.getTask(task.id)) {
+        this.dropLive(task.id);
+        return skippedDeletedLog("任务已删除，停止执行");
+      }
       const message = errorMessage(error);
       this.store.recordRun(task.id, "fail", message, null, Date.now(), options.manual ? "manual" : "auto");
       log = this.store.addLog({
@@ -2691,30 +3229,35 @@ export class TgAgent implements DurableObject {
     if (!selected.includes(type)) return;
 
     const throttleKey = `notify:${type}:${payload.task?.id ?? "global"}:at`;
-    // force 跳过窗口检查但仍刷新节流戳：同任务的下次失败从这条通知重新起算
+    // force 跳过窗口检查：同任务的下次失败从这条通知重新起算
     if (isThrottledEvent(type) && !options.force) {
       const last = Number(this.store.getKv(throttleKey) ?? 0);
       if (Date.now() - last < throttleWindowMs(type)) return;
     }
-    this.store.setKv(throttleKey, String(Date.now()));
 
     const text = `${payload.title}\n${payload.text}\n时间：${formatInTimezone(Date.now(), settings.timezone)}`;
 
+    let delivered = false;
     if (settings.notifyOnFailure !== false && client) {
       try {
-        await client.sendMessage("me" as never, { message: text, parseMode: false });
+        await this.sendControlMessage(client, "me", text);
+        delivered = true;
       } catch {
         /* 自己给自己发也可能失败（被限流等），不影响主流程 */
       }
     }
 
-    await this.sendWebhook(settings, {
+    const webhook = await this.sendWebhook(settings, {
       taskId: payload.task?.id ?? null,
       taskName: payload.task?.name ?? null,
       title: payload.title,
       text: payload.text,
       ok: !isFailureEvent(type),
     });
+    if (webhook.ok) delivered = true;
+
+    // 节流戳只在至少一个通道送达后提交：都没发出去时不占窗口，下一次事件还能重试
+    if (delivered) this.store.setKv(throttleKey, String(Date.now()));
   }
 
   /** 连不上 / 会话过期：这两类要区分开，处理方式不一样 */
@@ -2821,27 +3364,51 @@ export class TgAgent implements DurableObject {
 
   private async processDeletions(
     client: TelegramClient,
-    deletions: Array<{ id: number; chat: string; msgIds: number[] }>,
+    deletions: Array<{ id: number; chat: string; msgIds: number[]; attempts?: number }>,
   ): Promise<void> {
     for (const deletion of deletions) {
       try {
         const entity = await resolveEntity(client, deletion.chat);
         await client.deleteMessages(entity as never, deletion.msgIds, { revoke: true });
+        this.store.deleteDeletion(deletion.id);
       } catch (error) {
-        // 删除失败写入日志，保留聊天与消息 id。
-        this.store.addLog({
-          taskId: null,
-          taskName: null,
-          at: Date.now(),
-          ok: false,
-          level: "warn",
-          message: `延迟删除失败：${errorMessage(error)}`,
-          detail: `聊天 ${deletion.chat} · 消息 ${deletion.msgIds.join(", ")}`,
-          source: "system",
-        });
+        this.noteDeletionFailure(deletion, errorMessage(error));
       }
-      this.store.deleteDeletion(deletion.id);
     }
+  }
+
+  /** 删除失败（包括拿不到 Telegram client）：保留记录、累计次数并顺延 1 小时。 */
+  private noteDeletionFailure(
+    deletion: { id: number; chat: string; msgIds: number[] },
+    reason: string,
+  ): void {
+    const attempts = this.store.postponeDeletion(deletion.id, Date.now() + DELETE_RETRY_MS);
+    if (attempts <= 0) return;
+    const detail = `聊天 ${deletion.chat} · 消息 ${deletion.msgIds.join(", ")}`;
+    if (attempts >= MAX_DELETE_ATTEMPTS) {
+      this.store.deleteDeletion(deletion.id);
+      this.store.addLog({
+        taskId: null,
+        taskName: null,
+        at: Date.now(),
+        ok: false,
+        level: "error",
+        message: `延迟删除放弃（已失败 ${attempts} 次）：${reason}`,
+        detail,
+        source: "system",
+      });
+      return;
+    }
+    this.store.addLog({
+      taskId: null,
+      taskName: null,
+      at: Date.now(),
+      ok: false,
+      level: "warn",
+      message: `延迟删除失败（第 ${attempts} 次，1 小时后重试）：${reason}`,
+      detail,
+      source: "system",
+    });
   }
 
   // ---------------------------------------------------------------- 状态

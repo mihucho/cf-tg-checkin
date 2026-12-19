@@ -200,8 +200,8 @@ test("renameForTarget：补全显示名后只改自动生成的名字", () => {
 
 test("defaultName：用最终目标生成", () => {
   const steps = [{ type: "text" as const, text: "/sign" }];
-  assert.equal(defaultName(bot, "", steps), "@example_bot /sign");
-  assert.equal(defaultName({ ...bot, title: "签到小助手" }, "", steps), "签到小助手 /sign");
+  assert.equal(defaultName(bot, steps), "@example_bot /sign");
+  assert.equal(defaultName({ ...bot, title: "签到小助手" }, steps), "签到小助手 /sign");
 });
 
 // ---------------------------------------------------------------- 命令

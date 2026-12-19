@@ -21,6 +21,8 @@ export type PeerKind = "bot" | "user" | "group" | "channel";
 
 export interface ExecuteOutcome {
   ok: boolean;
+  /** 任务在执行期间被删除；调用方应丢弃任务级落库和通知 */
+  cancelled?: boolean;
   message: string;
   detail: string;
   sent: number[];
@@ -411,17 +413,55 @@ export function buttonSignature(buttons: ButtonInfo[]): string {
   return buttons.map((button) => `${button.row},${button.column}:${button.kind}:${button.text}`).join("|");
 }
 
-async function fetchRecent(client: TelegramClient, entity: EntityLike, limit = 12): Promise<Api.Message[]> {
-  const messages = (await client.getMessages(entity as never, { limit })) as Api.Message[];
+/**
+ * 拉最近的消息（按 id 升序）。
+ *
+ * threadId 存在时传 teleproto 的 `topMsgId`（1.232.0 里它走 messages.Search 分支并按话题过滤）。
+ * 话题读取失败**不回退读全群**：回退会把其他话题的回复 / 按钮当成本话题的回执，比明确失败更危险。
+ */
+async function fetchRecent(
+  client: TelegramClient,
+  entity: EntityLike,
+  limit = 12,
+  threadId?: number | null,
+): Promise<Api.Message[]> {
+  const params = threadId ? { limit, topMsgId: threadId } : { limit };
+  const messages = (await client.getMessages(entity as never, params as never)) as Api.Message[];
   return messages.slice().sort((a, b) => a.id - b.id);
 }
 
-async function latestMessageId(client: TelegramClient, entity: EntityLike): Promise<number> {
+async function latestMessageId(
+  client: TelegramClient,
+  entity: EntityLike,
+  threadId?: number | null,
+): Promise<number | null> {
   try {
-    const messages = await fetchRecent(client, entity, 1);
+    const messages = await fetchRecent(client, entity, 1, threadId);
     return messages.length ? messages[messages.length - 1].id : 0;
   } catch {
-    return 0;
+    // 区分「话题/会话为空」和「读取失败」：失败时返回 null，调用方不得把它当成 0 继续放宽边界
+    return null;
+  }
+}
+
+/**
+ * 点击后被机器人原地编辑（不产生新 id、按钮可能已移除）的消息：按 id 重读当前文本。
+ * 只检查「本次（最后一次）点击」锚定的那条消息；只有重读成功、且文本确实与点击前不同
+ * 才作为「动作之后的回复」参与关键词判定；重读失败按未编辑处理，不用点击前的旧文本冒充新回复。
+ */
+async function editedClickReply(
+  client: TelegramClient,
+  entity: EntityLike,
+  pre: { msgId: number; text: string } | null,
+): Promise<string[]> {
+  if (!pre) return [];
+  try {
+    const [fresh] = (await client.getMessages(entity as never, { ids: [pre.msgId] })) as Api.Message[];
+    if (!fresh || fresh.id !== pre.msgId) return [];
+    const text = String(fresh.message ?? "").trim();
+    return text && text !== pre.text.trim() ? [text] : [];
+  } catch {
+    return [];
   }
 }
 
@@ -447,15 +487,22 @@ async function waitForInteractive(
   afterId: number,
   deadline: number,
   hooks: ExecHooks,
-  options: { pollIntervalMs: number; skip?: InteractiveSkip },
+  options: {
+    pollIntervalMs: number;
+    skip?: InteractiveSkip;
+    threadId?: number | null;
+    isCancelled?: () => boolean;
+  },
 ): Promise<InteractiveMessage | null> {
   while (Date.now() < deadline) {
+    if (options.isCancelled?.()) return null;
     let messages: Api.Message[] = [];
     try {
-      messages = await fetchRecent(client, entity);
+      messages = await fetchRecent(client, entity, 12, options.threadId);
     } catch (error) {
       hooks.log("warn", `拉取消息失败：${errorMessage(error)}`);
     }
+    if (options.isCancelled?.()) return null;
     const candidates = messages.filter((message) => message.id >= afterId);
     for (const message of candidates.slice().reverse()) {
       const buttons = flattenButtons(message);
@@ -484,15 +531,21 @@ async function waitForPeerReply(
   afterId: number,
   deadline: number,
   hooks: ExecHooks,
-  options: { pollIntervalMs: number },
+  options: {
+    pollIntervalMs: number;
+    threadId?: number | null;
+    isCancelled?: () => boolean;
+  },
 ): Promise<{ id: number; text: string } | null> {
   while (Date.now() < deadline) {
+    if (options.isCancelled?.()) return null;
     let messages: Api.Message[] = [];
     try {
-      messages = await fetchRecent(client, entity);
+      messages = await fetchRecent(client, entity, 12, options.threadId);
     } catch (error) {
       hooks.log("warn", `拉取消息失败：${errorMessage(error)}`);
     }
+    if (options.isCancelled?.()) return null;
     const reply = pickFirstPeerReply(messages, afterId);
     if (reply) return { id: reply.id, text: (reply.message ?? "").trim() };
     await sleep(options.pollIntervalMs);
@@ -505,11 +558,26 @@ interface ClickOutcome {
   note: string;
   /** 机器人通过 callback 弹窗给出的文本（用于最终回复与关键词判定） */
   callbackText: string | null;
+  /** 仅真正点击失败（含按钮类型不支持点击）时设置；成功 / 已执行的分支不设 */
+  failed?: string;
+  /** 键盘 / 兜底分支真实发出的消息 id（callback 点击没有消息 id） */
+  sentMessageId?: number;
+  /** 真正产生副作用前发现任务已删除 */
+  cancelled?: boolean;
+}
+
+/**
+ * 服务端明确拒绝（确定没有执行点击）的 400 参数类错误——只有这些才允许改用 teleproto 助手再点一次。
+ * 超时 / 断线 / 连接类错误时请求可能已经到达，重放会重复触发按钮（约束 10）。
+ */
+function isDefiniteCallbackRejection(message: string): boolean {
+  return /BUTTON_DATA_INVALID|MESSAGE_ID_INVALID|DATA_INVALID|BUTTON_NOT_FOUND|MESSAGE_EMPTY/i.test(message);
 }
 
 async function clickWithTeleprotoHelper(
   message: Api.Message,
   button: ButtonInfo,
+  isCancelled?: () => boolean,
 ): Promise<ClickOutcome | null> {
   const grid = (message as unknown as { buttons?: Array<Array<{ text?: string; click?: () => Promise<unknown> }>> }).buttons;
   if (!Array.isArray(grid) || !grid.length) return null;
@@ -521,13 +589,15 @@ async function clickWithTeleprotoHelper(
     (wanted ? flat.find((item) => normalizeButtonText(String(item?.text ?? "")).includes(wanted)) : undefined);
   const target = match ?? grid[button.row]?.[button.column];
   if (!target || typeof target.click !== "function") return null;
+  if (isCancelled?.()) return { note: "", callbackText: null, cancelled: true };
 
   try {
     const result = (await target.click()) as { message?: string } | undefined;
     const text = result && typeof result === "object" && result.message ? String(result.message) : "";
     return { note: text ? `机器人回应：${text}` : "", callbackText: text || null };
   } catch (error) {
-    return { note: `teleproto 点击失败：${errorMessage(error)}`, callbackText: null };
+    const reason = errorMessage(error);
+    return { note: `teleproto 点击失败：${reason}`, callbackText: null, failed: `teleproto 点击失败：${reason}` };
   }
 }
 
@@ -536,10 +606,13 @@ async function clickButton(
   entity: EntityLike,
   message: Api.Message,
   button: ButtonInfo,
+  topicId?: number,
+  isCancelled?: () => boolean,
 ): Promise<ClickOutcome> {
   if (button.kind === "callback") {
     try {
       const peer = await client.getInputEntity(entity as never);
+      if (isCancelled?.()) return { note: "", callbackText: null, cancelled: true };
       const answer = (await client.invoke(
         new Api.messages.GetBotCallbackAnswer({
           peer: peer as Api.TypeEntityLike,
@@ -550,11 +623,19 @@ async function clickButton(
       const text = answer?.message ? String(answer.message) : "";
       return { note: text ? `机器人回应：${text}` : "", callbackText: text || null };
     } catch (error) {
-      const fallback = await clickWithTeleprotoHelper(message, button);
+      const reason = errorMessage(error);
+      // 超时 / 断线等「不确定是否已执行」的错误不重放，按点击失败上报
+      if (!isDefiniteCallbackRejection(reason)) {
+        return { note: `点击失败：${reason}`, callbackText: null, failed: reason };
+      }
+      if (isCancelled?.()) return { note: "", callbackText: null, cancelled: true };
+      const fallback = await clickWithTeleprotoHelper(message, button, isCancelled);
       if (fallback !== null) {
         return {
-          note: `直接调用失败（${errorMessage(error)}），改用 teleproto 助手：${fallback.note || "已点击"}`,
+          note: `直接调用失败（${reason}），改用 teleproto 助手：${fallback.note || "已点击"}`,
           callbackText: fallback.callbackText,
+          ...(fallback.cancelled ? { cancelled: true } : {}),
+          ...(fallback.failed ? { failed: fallback.failed } : {}),
         };
       }
       throw error;
@@ -562,23 +643,65 @@ async function clickButton(
   }
   if (button.kind === "text") {
     // reply keyboard：点它的等价操作就是把按钮文本（含 emoji 前缀）发出去
-    await client.sendMessage(entity as never, { message: button.text, parseMode: false });
-    return { note: `已按键盘按钮发送「${button.text}」`, callbackText: null };
+    if (isCancelled?.()) return { note: "", callbackText: null, cancelled: true };
+    const sent = (await client.sendMessage(entity as never, {
+      message: button.text,
+      parseMode: false,
+      replyTo: topicId,
+    })) as Api.Message;
+    return {
+      note: `已按键盘按钮发送「${button.text}」`,
+      callbackText: null,
+      ...(sent?.id ? { sentMessageId: sent.id } : {}),
+    };
   }
-  if (button.kind === "url") return { note: `「${button.text}」是链接按钮，跳过：${button.url ?? ""}`, callbackText: null };
-  if (button.kind === "webview") return { note: `「${button.text}」是 webview 按钮，跳过`, callbackText: null };
-  if (button.kind === "switch") return { note: `「${button.text}」是 switch_inline 按钮，跳过`, callbackText: null };
-  const fallback = await clickWithTeleprotoHelper(message, button);
+  if (button.kind === "url") {
+    return {
+      note: `「${button.text}」是链接按钮，无法点击：${button.url ?? ""}`,
+      callbackText: null,
+      failed: `「${button.text}」是链接按钮，无法点击`,
+    };
+  }
+  if (button.kind === "webview") {
+    return {
+      note: `「${button.text}」是 webview 按钮，无法点击`,
+      callbackText: null,
+      failed: `「${button.text}」是 webview 按钮，无法点击`,
+    };
+  }
+  if (button.kind === "switch") {
+    return {
+      note: `「${button.text}」是 switch_inline 按钮，无法点击`,
+      callbackText: null,
+      failed: `「${button.text}」是 switch_inline 按钮，无法点击`,
+    };
+  }
+  if (isCancelled?.()) return { note: "", callbackText: null, cancelled: true };
+  const fallback = await clickWithTeleprotoHelper(message, button, isCancelled);
   if (fallback !== null) {
-    return { note: `类型未识别，改用 teleproto 助手：${fallback.note || "已点击"}`, callbackText: fallback.callbackText };
+    return {
+      note: `类型未识别，改用 teleproto 助手：${fallback.note || "已点击"}`,
+      callbackText: fallback.callbackText,
+      ...(fallback.cancelled ? { cancelled: true } : {}),
+      ...(fallback.failed ? { failed: fallback.failed } : {}),
+    };
   }
 
   // 最后兜底：当成普通键盘按钮，把文本发出去（多数机器人靠文本匹配）
   if (button.text) {
-    await client.sendMessage(entity as never, { message: button.text, parseMode: false });
-    return { note: `类型未识别（${button.typeClassName ?? button.className}），已按键盘按钮发送「${button.text}」`, callbackText: null };
+    if (isCancelled?.()) return { note: "", callbackText: null, cancelled: true };
+    const sent = (await client.sendMessage(entity as never, {
+      message: button.text,
+      parseMode: false,
+      replyTo: topicId,
+    })) as Api.Message;
+    return {
+      note: `类型未识别（${button.typeClassName ?? button.className}），已按键盘按钮发送「${button.text}」`,
+      callbackText: null,
+      ...(sent?.id ? { sentMessageId: sent.id } : {}),
+    };
   }
-  return { note: `「${button.text}」类型不支持点击`, callbackText: null };
+  return { note: `「${button.text}」类型不支持点击`, callbackText: null, failed: `「${button.text}」类型不支持点击` };
 }
 
 function pickRandom(options: string[]): string {
@@ -626,6 +749,8 @@ export interface ExecuteOptions {
   pollIntervalMs?: number;
   /** 单次最多等待多久（毫秒，默认 30000） */
   stepWaitMs?: number;
+  /** 任务是否已被删除（每个会产生副作用的步骤前复查，已删除则停止后续动作） */
+  isCancelled?: () => boolean;
 }
 
 export async function executeTask(
@@ -665,8 +790,8 @@ export async function executeTask(
   const stepWaitDeadline = () => Date.now() + Math.max(pollIntervalMs, Math.min(300_000, options.stepWaitMs ?? 30_000));
   const stepDelayMs = Math.max(0, Math.min(60, task.stepDelaySeconds ?? 3)) * 1000;
   const sent: number[] = [];
-  /** 机器人通过 callback 弹窗给出的文本（最后一步没有新消息时作为回复） */
-  const callbackReplies: string[] = [];
+  /** 最后一次点击的 callback 文本；后续文本动作会清空 */
+  let lastCallbackText: string | null = null;
   /**
    * 整任务时间预算：一次 tick/alarm 的可用时间有限，多目标 × 多步骤很容易超。
    * 超出预算就停止后续步骤并如实记账，而不是跑到被驱逐。
@@ -697,6 +822,21 @@ export async function executeTask(
     };
   }
 
+  const cancelledOutcome = (): ExecuteOutcome => ({
+    ok: false,
+    cancelled: true,
+    message: "任务已删除，停止执行",
+    detail: detail.join("\n"),
+    sent,
+    chatId,
+    peerKind,
+    replyText: null,
+    replyId: null,
+    replyFullText: null,
+  });
+
+  if (options.isCancelled?.()) return cancelledOutcome();
+
   if (task.cleanupPrevious && options.previousSent?.length) {
     try {
       await client.deleteMessages(entity as never, options.previousSent, { revoke: true });
@@ -708,12 +848,48 @@ export async function executeTask(
 
   note("info", `目标类型：${peerLabel}`);
 
-  const baseline = await latestMessageId(client, entity);
+  /** 任务话题：目标自己的 threadId 优先于任务级 threadId（发送与读取共用同一话题） */
+  const topicId = task.target.threadId ?? task.threadId ?? undefined;
+  const isCancelled = () => Boolean(options.isCancelled?.());
+  let baselineRaw = await latestMessageId(client, entity, topicId);
+  if (isCancelled()) return cancelledOutcome();
+  if (baselineRaw === null) {
+    // 复用连接/瞬时抖动：重试一次；仍失败则明确失败，不能退化成 0 放宽动作边界
+    baselineRaw = await latestMessageId(client, entity, topicId);
+    if (isCancelled()) return cancelledOutcome();
+  }
+  if (baselineRaw === null) {
+    const message = "读取最新消息失败，无法建立执行基线";
+    note("warn", message);
+    return {
+      ok: false,
+      message,
+      detail: detail.join("\n"),
+      sent,
+      chatId,
+      peerKind,
+      replyText: null,
+      replyId: null,
+      replyFullText: null,
+    };
+  }
+  const baseline = baselineRaw;
   let interactive: InteractiveMessage | null = null;
   let cursorId = baseline;
+  /**
+   * 「最后一个动作」的消息边界：文本发送以返回的发送消息 id 为准；点击动作在 RPC 之前
+   * 读取一次当前最新消息 id（callback 不返回动作消息 id）。关键词判定只看这个边界之后的回复，
+   * 避免把动作之前的消息（例如欢迎语）当成动作的回执。
+   */
+  let actionFloor = baseline;
+  /** 本次（最后一次）点击前被锚定消息的文本：判定时按 id 重读，仅在确实被原地编辑时纳入 */
+  let preClickEdit: { msgId: number; text: string } | null = null;
+  /** 点击失败后停止后续步骤，不空等新菜单也不再产生副作用 */
+  let stopSteps = false;
 
   for (const [index, step] of task.steps.entries()) {
     const stepNo = index + 1;
+    if (options.isCancelled?.()) return cancelledOutcome();
     if (Date.now() >= deadline) {
       budgetExceeded = true;
       note("warn", `时间预算 ${Math.round(budgetMs / 1000)}s 用完，剩余 ${task.steps.length - index} 步未执行`);
@@ -737,11 +913,17 @@ export async function executeTask(
           const sentMessage = (await client.sendMessage(entity as never, {
             message: text,
             parseMode: false,
+            // teleproto 1.232.0 的 _toReplyObject 把数字 replyTo 转成 InputReplyToMessage{replyToMsgId}，
+            // 与「只给 topMsgId」生成的结构相同（论坛话题的根消息 id 即 topic id），发送语义保持不变
             replyTo: task.target.threadId ?? task.threadId ?? undefined,
           })) as Api.Message;
+          // 文本类动作成为新的“最后一个动作”，之前的点击回执全部失效。
+          preClickEdit = null;
+          lastCallbackText = null;
           if (sentMessage?.id) {
             sent.push(sentMessage.id);
             cursorId = Math.max(cursorId, sentMessage.id);
+            actionFloor = Math.max(actionFloor, sentMessage.id);
           }
           note("info", `步骤${stepNo} 发送「${text}」`);
           break;
@@ -772,8 +954,9 @@ export async function executeTask(
               cursorId,
               Math.min(interactiveDeadline(), stepWaitDeadline(), deadline),
               hooks,
-              { pollIntervalMs },
+              { pollIntervalMs, threadId: topicId, isCancelled: options.isCancelled },
             ));
+          if (isCancelled()) return cancelledOutcome();
           if (!candidate) {
             fail(`步骤${stepNo} 没有等到带按钮的消息`, "warn");
             break;
@@ -789,7 +972,7 @@ export async function executeTask(
           // reply keyboard 的菜单常常"沿用旧消息"（机器人只发一条新文本，键盘不变），
           // 所以锚定消息里找不到时，再往更早的历史里捞一次。
           if (!button && step.text) {
-            const history = await fetchRecent(client, entity, 15).catch(() => [] as Api.Message[]);
+            const history = await fetchRecent(client, entity, 15, topicId).catch(() => [] as Api.Message[]);
             for (const older of history.slice().reverse()) {
               if (older.id === candidate.message.id) continue;
               const buttons = flattenButtons(older);
@@ -805,15 +988,48 @@ export async function executeTask(
           }
 
           if (!button) {
+            if (isCancelled()) return cancelledOutcome();
             fail(`步骤${stepNo} 没找到按钮「${step.text ?? `${step.row},${step.column}`}」`, "warn");
             note("warn", `原始 markup：${describeRawMarkup(candidate.message)}`);
             break;
           }
-          const click = await clickButton(client, entity, buttonMessage, button);
+          // 点击前记录：①当前最新消息 id 作为动作边界（callback 没有动作消息 id）；
+          // ②被锚定消息的文本，判定时按 id 重读以识别「原地编辑」的新回复
+          if (isCancelled()) return cancelledOutcome();
+          const preClickMax = await latestMessageId(client, entity, topicId);
+          if (isCancelled()) return cancelledOutcome();
+          if (preClickMax === null) {
+            fail(`步骤${stepNo} 读取点击前最新消息失败，未执行点击`, "warn");
+            preClickEdit = null;
+            stopSteps = true;
+            break;
+          }
+          const clickedMessageBefore = {
+            msgId: buttonMessage.id,
+            text: buttonMessage.message ?? "",
+          };
+          const click = await clickButton(client, entity, buttonMessage, button, topicId, options.isCancelled);
+          if (click.cancelled) return cancelledOutcome();
           note("info", `步骤${stepNo} 点击「${button.text}」`);
           if (click.note) note("info", `步骤${stepNo} ${click.note}`);
-          if (click.callbackText) callbackReplies.push(click.callbackText);
-          cursorId = Math.max(cursorId, buttonMessage.id, candidate.message.id);
+          if (click.failed) {
+            fail(`步骤${stepNo} 点击失败：${click.failed}`, "warn");
+            preClickEdit = null;
+            stopSteps = true;
+            break;
+          }
+          lastCallbackText = click.callbackText;
+          cursorId = Math.max(cursorId, buttonMessage.id, candidate.message.id, preClickMax);
+          actionFloor = Math.max(actionFloor, cursorId);
+          if (click.sentMessageId) {
+            sent.push(click.sentMessageId);
+            cursorId = Math.max(cursorId, click.sentMessageId);
+            actionFloor = Math.max(actionFloor, click.sentMessageId);
+            preClickEdit = null;
+          } else {
+            // 每次新点击覆盖旧记录：只保留「本次点击」锚定消息的编辑结果
+            preClickEdit = clickedMessageBefore;
+          }
 
           // 点完之后机器人通常是「新发一条消息」或「原地编辑同一条消息」。
           // 还有下一步时才需要等新菜单；最后一步只短暂补抓，避免白等一整轮。
@@ -831,9 +1047,12 @@ export async function executeTask(
             hooks,
             {
               pollIntervalMs,
+              threadId: topicId,
+              isCancelled: options.isCancelled,
               skip: { msgId: candidate.message.id, signature: buttonSignature(candidate.buttons) },
             },
           );
+          if (isCancelled()) return cancelledOutcome();
           if (!next && hasNextStep) {
             note("warn", `步骤${stepNo} 点击后 ${waitSeconds}s 内没有等到新的按钮菜单`);
           }
@@ -847,6 +1066,8 @@ export async function executeTask(
       fail(`步骤${stepNo} 失败：${errorMessage(error)}`);
     }
 
+    if (stopSteps) break;
+
     // 步骤之间默认停一会儿，给机器人留出响应时间（wait 步骤本身就是等待，不叠加）
     const isLastStep = index === task.steps.length - 1;
     if (!isLastStep && step.type !== "wait" && stepDelayMs > 0) {
@@ -855,6 +1076,22 @@ export async function executeTask(
     }
   }
 
+  if (isCancelled()) return cancelledOutcome();
+  if (stopSteps) {
+    const message = `执行失败：${stepFailures} 个步骤出错（${lastStepError || "见步骤日志"}）`;
+    note("warn", message);
+    return {
+      ok: false,
+      message,
+      detail: detail.join("\n"),
+      sent,
+      chatId,
+      peerKind,
+      replyText: null,
+      replyId: null,
+      replyFullText: null,
+    };
+  }
   if (budgetExceeded) {
     return {
       ok: false,
@@ -885,7 +1122,7 @@ export async function executeTask(
   // ① 交互消息里已经有对方的文本（点击后机器人发来的新菜单/结果）
   //    条件里用 cursorId 而不是 baseline：点击失败时 interactive 还停在被点的那条菜单上，
   //    那不是"最后一步之后的回复"。
-  if (interactive && interactive.message.id > Math.max(baseline, cursorId)) {
+  if (interactive && interactive.message.id > Math.max(baseline, cursorId, actionFloor)) {
     const text = (interactive.message.message ?? "").trim();
     if (text) {
       replyId = interactive.message.id;
@@ -901,7 +1138,15 @@ export async function executeTask(
     const shortDeadline = Math.min(fullDeadline, Date.now() + Math.min(3_000, stepDelayMs + 2_000));
     const replyDeadline = textLikeLastStep || wantsKeyword ? fullDeadline : shortDeadline;
 
-    const found = await waitForPeerReply(client, entity, cursorId, replyDeadline, hooks, { pollIntervalMs });
+    const found = await waitForPeerReply(
+      client,
+      entity,
+      Math.max(cursorId, actionFloor),
+      replyDeadline,
+      hooks,
+      { pollIntervalMs, threadId: topicId, isCancelled: options.isCancelled },
+    );
+    if (isCancelled()) return cancelledOutcome();
     if (found) {
       // 摘要用一行；详情里保留原始换行（formatReply 会统一换行并截断）
       replyText = oneLine(found.text) || "（无文本内容）";
@@ -914,22 +1159,32 @@ export async function executeTask(
   }
 
   // callback 弹窗也是机器人的回应：没有新消息时用它作为最终回复
-  if (!replyText && callbackReplies.length) {
-    const callbackText = callbackReplies[callbackReplies.length - 1];
-    replyText = oneLine(callbackText);
-    replyFullText = callbackText;
+  if (!replyText && lastCallbackText) {
+    replyText = oneLine(lastCallbackText);
+    replyFullText = lastCallbackText;
   }
 
   // ---------- 判定成功 ----------
   let ok = true;
   let message = "执行完成";
-  if (task.successKeywords?.length) {
-    // 用「最后一步之后的全部回复」判定（回复可能分好几条）
-    const messages = await fetchRecent(client, entity).catch(() => [] as Api.Message[]);
-    const fresh = messages.filter((item) => item.id > Math.min(baseline, cursorId) && !item.out);
+  if (stepFailures > 0) {
+    // 步骤失败优先：任一步骤出错即任务失败 —— 关键词/回复命中不能掩盖失败的动作
+    ok = false;
+    message = `执行失败：${stepFailures} 个步骤出错（${lastStepError || "见步骤日志"}）`;
+    note("warn", message);
+  } else if (task.successKeywords?.length) {
+    // 用「最后一个动作之后」的回复判定（回复可能分好几条）：
+    // actionFloor 在文本发送 / 点击时推进，动作之前的历史消息不算
+    if (isCancelled()) return cancelledOutcome();
+    const messages = await fetchRecent(client, entity, 12, topicId).catch(() => [] as Api.Message[]);
+    if (isCancelled()) return cancelledOutcome();
+    const edited = await editedClickReply(client, entity, preClickEdit);
+    if (isCancelled()) return cancelledOutcome();
+    const fresh = messages.filter((item) => item.id > actionFloor && !item.out);
     const texts = [
       ...fresh.map((item) => (item.message ?? "").trim()),
-      ...callbackReplies.map((text) => oneLine(text)),
+      ...edited,
+      ...(lastCallbackText ? [oneLine(lastCallbackText)] : []),
     ].filter(Boolean);
     const hit = task.successKeywords.find((keyword) => texts.some((text) => text.includes(keyword)));
     if (hit) {
@@ -941,11 +1196,6 @@ export async function executeTask(
       const preview = texts.slice(-2).join(" | ");
       note("warn", preview ? `${message}；最近回复：${preview.slice(0, 300)}` : message);
     }
-  } else if (stepFailures > 0) {
-    // 没有关键词时，任一步骤出错即视为任务失败。
-    ok = false;
-    message = `执行失败：${stepFailures} 个步骤出错（${lastStepError || "见步骤日志"}）`;
-    note("warn", message);
   } else if (replyText) {
     message = `执行完成 · 收到回复「${oneLine(replyText, 40)}」`;
   }

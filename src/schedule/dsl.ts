@@ -10,6 +10,7 @@
  */
 import type { Schedule, Step, Target, TaskInput } from "../types";
 import { formatTimeOfDay, parseTimeOfDay } from "./time";
+import { usernameFromLink } from "../telegram/targets";
 
 export type CommandKind = "create" | "list" | "run" | "enable" | "disable" | "delete" | "help";
 
@@ -175,6 +176,17 @@ export function findTimeToken(tokens: string[]): { index: number; time: TimeToke
   return null;
 }
 
+/**
+ * 目标身份 key（去重 / sent 记录 / 前端横幅统一用）：`(username || id).toLowerCase()#<生效话题 id>`。
+ * 话题取「目标自己的 threadId，否则继承任务级 threadId」——同一账号的不同话题是不同目标。
+ */
+export function targetIdentityKey(target: Target | null | undefined, inheritedThreadId?: number | null): string {
+  if (!target) return "";
+  const handle = String(target.username || target.id || "").toLowerCase();
+  const threadId = target.threadId ?? inheritedThreadId ?? "";
+  return `${handle}#${threadId}`;
+}
+
 /** rand: 的选项只用 `|` 分隔（选项本身可能含逗号，比如「早上好，今天也要开心」） */
 function splitOptions(value: string): string[] {
   return value
@@ -188,12 +200,6 @@ function splitList(value: string): string[] {
     .split(/[|,，、]/)
     .map((part) => part.trim())
     .filter(Boolean);
-}
-
-/** 从 `https://t.me/xxx` / `t.me/xxx` / `telegram.me/xxx` 里取 username */
-export function usernameFromLink(value: string): string | null {
-  const match = /^(?:https?:\/\/)?(?:t|telegram)\.me\/([A-Za-z0-9_]{3,})(?:\?.*)?$/i.exec(value.trim());
-  return match ? match[1] : null;
 }
 
 /**
@@ -451,7 +457,7 @@ export function parseTrigger(raw: string, ctx: TriggerContext = {}): ParseResult
       case "timeout":
       case "超时": {
         flushText();
-        timeoutSeconds = Math.max(5, Math.min(120, Number(value) || 30));
+        timeoutSeconds = Math.max(5, Math.min(90, Number(value) || 30));
         break;
       }
       case "thread":
@@ -523,15 +529,17 @@ export function parseTrigger(raw: string, ctx: TriggerContext = {}): ParseResult
   if (onlyOnce) schedule.kind = "once";
   schedule.jitterSeconds = jitterSeconds;
 
-  const label = nameOverride || defaultName(resolvedTarget, scheduleLabel, steps);
+  const label = nameOverride || defaultName(resolvedTarget, steps);
 
-  const allTargets = [resolvedTarget, ...extraTargets].filter(
-    (item, index, list) =>
-      item &&
-      list.findIndex(
-        (other) => other && (other.username || other.id).toLowerCase() === (item.username || item.id).toLowerCase(),
-      ) === index,
-  );
+  // 去重 key 含生效话题（约束 20）：同账号不同话题是不同目标
+  const seenTargetKeys = new Set<string>();
+  const allTargets = [resolvedTarget, ...extraTargets].filter((item) => {
+    if (!item) return false;
+    const key = targetIdentityKey(item, threadId);
+    if (seenTargetKeys.has(key)) return false;
+    seenTargetKeys.add(key);
+    return true;
+  });
 
   const task: TaskInput = {
     name: label,
@@ -572,7 +580,7 @@ export function renameForTarget(name: string, oldTarget: Target, newTarget: Targ
   return `${newLabel}${name.slice(oldLabel.length)}`;
 }
 
-export function defaultName(target: Target, scheduleLabel: string, steps: Step[]): string {
+export function defaultName(target: Target, steps: Step[]): string {
   // 优先用群名 / 机器人显示名，其次 @username，最后才是数字 id
   const targetLabel = target.title || (target.username ? `@${target.username}` : target.id);
   const firstText = steps.find((step) => step.type === "text")?.text;

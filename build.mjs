@@ -77,14 +77,11 @@ const nodeCompatPlugin = {
       const stub = stubs[args.path];
       if (stub) return { path: path.resolve(cwd(), stub) };
 
-      const bare = args.path.startsWith("node:") ? args.path.slice(5) : args.path;
       const isNodeModule = args.path.startsWith("node:") || nodeBuiltins.has(args.path);
       if (!isNodeModule) return undefined;
 
-      const spec = `node:${bare.split("/")[0]}${args.path.includes("/") && !args.path.startsWith("node:") ? "" : ""}`;
       // 子路径（node:timers/promises）原样保留
       const finalSpec = args.path.startsWith("node:") ? args.path : `node:${args.path}`;
-      void spec;
       if (args.pluginData === "node-shim") {
         return { path: finalSpec, external: true };
       }

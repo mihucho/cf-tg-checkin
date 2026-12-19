@@ -283,7 +283,7 @@ export function describeSchedule(schedule) {
     case "daily":
       return `每天 ${s.time || "—"}${jitter}`;
     case "window":
-      return `${s.time || "—"} – ${s.windowEnd || "—"} 内一次${jitter}`;
+      return `${s.time || "—"} – ${s.windowEnd || "—"} 内一次`;
     case "interval":
       return `每 ${s.intervalMinutes || "—"} 分钟${jitter}`;
     case "once":

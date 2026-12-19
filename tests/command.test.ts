@@ -53,7 +53,8 @@ test("taskToCommand：窗口 / 间隔 / once", () => {
   assert.match(window.command, /08:30-10:00/);
   assert.equal(window.task.schedule.kind, "window");
   assert.equal(window.task.schedule.windowEnd, "10:00");
-  assert.equal(window.task.schedule.jitterSeconds, 60);
+  // window 的随机时刻已经在窗口内铺开，指令不再携带 #jitter
+  assert.equal(window.task.schedule.jitterSeconds, 0);
 
   const interval = roundTrip(makeTask({ schedule: { kind: "interval", intervalMinutes: 120 } }));
   assert.match(interval.command, /每2小时/);

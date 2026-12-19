@@ -133,7 +133,7 @@ export function taskToCommand(task: CommandSource, prefix = "tg"): string {
   const keywords = (task.successKeywords ?? []).filter(Boolean);
   if (keywords.length) parts.push(`#kw:${keywords.map((item) => quoteIfNeeded(String(item))).join("|")}`);
 
-  const jitter = Math.max(0, Math.min(3600, Number(task.schedule.jitterSeconds ?? 0)));
+  const jitter = task.schedule.kind === "window" ? 0 : Math.max(0, Math.min(3600, Number(task.schedule.jitterSeconds ?? 0)));
   if (jitter > 0) parts.push(`#jitter:${jitter}`);
 
   const delay = Number(task.stepDelaySeconds ?? 3);
@@ -149,7 +149,7 @@ export function taskToCommand(task: CommandSource, prefix = "tg"): string {
   if (task.threadId) parts.push(`#thread:${task.threadId}`);
   if (task.cleanupPrevious === false) parts.push("#keep");
 
-  const autoName = defaultName(task.target, "", task.steps ?? []);
+  const autoName = defaultName(task.target, task.steps ?? []);
   const name = (task.name ?? "").trim();
   if (name && name !== autoName) parts.push(`#name:${quoteIfNeeded(name)}`);
 

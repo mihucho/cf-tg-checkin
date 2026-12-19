@@ -5,7 +5,7 @@
  * 避免超长字符串、非法类型、越界数字进数据库或进调度。
  */
 import type { Schedule, Step, Target, Task, TaskInput } from "./types";
-import { defaultName } from "./schedule/dsl";
+import { defaultName, targetIdentityKey } from "./schedule/dsl";
 
 const MAX_NAME = 80;
 const MAX_HANDLE = 80;
@@ -32,13 +32,13 @@ function clampNumber(value: unknown, min: number, max: number, fallback: number)
   return Math.max(min, Math.min(max, parsed));
 }
 
-/** 目标去重（按 username / id）并限制数量 */
-function dedupeTargets(targets: Target[]): Target[] {
+/** 目标去重（username / id + 生效话题）并限制数量 */
+function dedupeTargets(targets: Target[], inheritedThreadId?: number | null): Target[] {
   const seen = new Set<string>();
   const result: Target[] = [];
   for (const target of targets) {
     if (!target || (!target.id && !target.username)) continue;
-    const key = `${(target.username || target.id).toLowerCase()}#${target.threadId ?? ""}`;
+    const key = targetIdentityKey(target, inheritedThreadId);
     if (seen.has(key)) continue;
     seen.add(key);
     result.push(target);
@@ -68,14 +68,18 @@ function normalizeTarget(input: TaskInput | Task): Target {
 
 export function normalizeTaskInput(input: TaskInput | Task): TaskInput {
   const schedule = { ...input.schedule };
+  // 未知 kind（导入/旧数据）先收敛成 daily，后面才能拿到默认时间
+  if (!["daily", "window", "interval", "once"].includes(String(schedule.kind))) schedule.kind = "daily";
   if (schedule.kind === "daily" || schedule.kind === "window" || schedule.kind === "once") {
     schedule.time = schedule.time || "09:00";
   }
   if (schedule.kind === "window" && !schedule.windowEnd) schedule.windowEnd = schedule.time ?? "10:00";
   if (schedule.kind === "interval") {
-    schedule.intervalMinutes = clampNumber(schedule.intervalMinutes, 1, MAX_INTERVAL_MINUTES, 60);
+    // 取整：指令往返（每N分 / 每N小时）只接受整数分钟
+    schedule.intervalMinutes = Math.round(clampNumber(schedule.intervalMinutes, 1, MAX_INTERVAL_MINUTES, 60));
   }
-  schedule.jitterSeconds = clampNumber(schedule.jitterSeconds, 0, 3600, 0);
+  // window 的随机时刻已经在窗口内铺开，jitter 不叠加（归一化层清掉，避免指令往返/展示带出无效值）
+  schedule.jitterSeconds = schedule.kind === "window" ? 0 : clampNumber(schedule.jitterSeconds, 0, 3600, 0);
 
   const steps = (Array.isArray(input.steps) ? input.steps : [])
     .slice(0, 20)
@@ -91,7 +95,7 @@ export function normalizeTaskInput(input: TaskInput | Task): TaskInput {
       }
       if (step.type === "click") {
         return {
-          ...step,
+          type: "click" as const,
           text: clampText(step.text, MAX_STEP_TEXT),
           row: Number.isFinite(Number(step.row)) ? Math.max(0, Math.min(50, Number(step.row))) : undefined,
           column: Number.isFinite(Number(step.column)) ? Math.max(0, Math.min(50, Number(step.column))) : undefined,
@@ -108,13 +112,17 @@ export function normalizeTaskInput(input: TaskInput | Task): TaskInput {
     });
 
   const threadId = Number(input.threadId);
+  const effectiveThreadId = Number.isFinite(threadId) && threadId > 0 ? threadId : null;
 
-  const targets = dedupeTargets([
-    normalizeTarget(input),
-    ...((Array.isArray(input.targets) ? input.targets : []).map((target) =>
-      normalizeTarget({ ...input, target } as TaskInput),
-    )),
-  ]);
+  const targets = dedupeTargets(
+    [
+      normalizeTarget(input),
+      ...((Array.isArray(input.targets) ? input.targets : []).map((target) =>
+        normalizeTarget({ ...input, target } as TaskInput),
+      )),
+    ],
+    effectiveThreadId,
+  );
 
   return {
     name: clampText(input.name, MAX_NAME).trim() || "未命名任务",
@@ -122,7 +130,7 @@ export function normalizeTaskInput(input: TaskInput | Task): TaskInput {
     enabled: input.enabled !== false,
     target: targets[0] ?? normalizeTarget(input),
     targets: targets.length > 1 ? targets : undefined,
-    threadId: Number.isFinite(threadId) && threadId > 0 ? threadId : null,
+    threadId: effectiveThreadId,
     schedule,
     steps,
     successKeywords: (Array.isArray(input.successKeywords) ? input.successKeywords : [])
@@ -182,7 +190,36 @@ export function applyTargetPatch(
  */
 export function shouldAutoRename(task: Pick<Task, "name" | "nameAuto" | "target" | "steps">): boolean {
   if (typeof task.nameAuto === "boolean") return task.nameAuto;
-  return task.name === defaultName(task.target, "", task.steps ?? []);
+  return task.name === defaultName(task.target, task.steps ?? []);
+}
+
+/**
+ * 把解析结果合并回原目标：解析结果负责补全 id / username / title / accessHash / peerKind，
+ * 原目标上的目标级话题（threadId）必须保留，否则 `@group#12` 这类目标会在补全后丢掉话题。
+ */
+export function mergeResolvedTarget(current: Target, resolved: Target): Target {
+  const accessHash = resolved.accessHash ?? current.accessHash;
+  const peerKind = resolved.peerKind ?? current.peerKind;
+  return {
+    ...resolved,
+    id: resolved.id || current.id,
+    username: resolved.username ?? current.username,
+    title: resolved.title ?? current.title,
+    ...(accessHash ? { accessHash } : {}),
+    ...(peerKind ? { peerKind } : {}),
+    ...(current.threadId ? { threadId: current.threadId } : {}),
+  };
+}
+
+/**
+ * 主目标补全后同步写回 `target` 与 `targets[0]`：多目标任务第一项必须与主目标保持同一身份，
+ * 否则规范化时会因新旧 username/id 不同把同一账号当成两个目标重复执行；附加目标保持原样。
+ */
+export function syncPrimaryTarget(input: TaskInput, primary: Target): TaskInput {
+  if (!Array.isArray(input.targets) || !input.targets.length) {
+    return { ...input, target: primary };
+  }
+  return { ...input, target: primary, targets: [primary, ...input.targets.slice(1)] };
 }
 
 /**
@@ -234,6 +271,21 @@ export function shouldCleanupPrevious(
 }
 
 /**
+ * 是否需要把旧版不含话题的 sent key 迁到新 key。
+ *
+ * 旧 key 无法判断消息属于哪个话题；只要当前有效话题非空，就不能消费它，
+ * 否则第一次在新话题执行时可能清理到另一个话题里的历史消息。
+ */
+export function shouldMigrateLegacySentKey(input: {
+  hasNewKey: boolean;
+  effectiveThreadId?: number | null;
+  targetKey: string;
+  legacyKey: string;
+}): boolean {
+  return !input.hasNewKey && !input.effectiveThreadId && input.legacyKey !== input.targetKey;
+}
+
+/**
  * 判定"是不是同一个任务"用的指纹（不含 name，name 单独比较）。
  * 故意不含 autoRetry：触发配置重发、导入等场景必须稳定命中已有任务防连发，
  * 开关被去重吞掉时 createTask 会记 warn 日志并返回 existing，用户可见可纠正。
@@ -245,15 +297,14 @@ export function taskFingerprint(input: {
   steps?: Step[] | null;
   threadId?: number | null;
 }): string {
-  const keyOf = (target: Target | null | undefined) =>
-    `${(target?.username || target?.id || "").toString().toLowerCase()}#${target?.threadId ?? ""}`;
   // 多目标任务要连附加目标一起算，否则「主目标相同、附加目标不同」会被误判成重复
-  const targetsKey = (input.targets ?? []).map(keyOf).join(",");
+  const targetsKey = (input.targets ?? [])
+    .map((target) => targetIdentityKey(target, input.threadId))
+    .join(",");
   return [
-    keyOf(input.target),
+    targetIdentityKey(input.target, input.threadId),
     targetsKey,
     JSON.stringify(input.schedule ?? {}),
     JSON.stringify(input.steps ?? []),
-    String(input.threadId ?? ""),
   ].join("|");
 }

@@ -149,3 +149,21 @@ test("computeNextRun：interval 支持到 7 天（与编辑器上限一致）", 
     now + 7 * 24 * 60 * 60_000,
   );
 });
+
+test("computeNextRun：window 忽略 jitter（随机时刻已在窗口内铺开）", () => {
+  const now = local(2026, 10, 24, 8, 30);
+  const atEnd = computeNextRun(
+    { kind: "window", time: "08:00", windowEnd: "09:00", jitterSeconds: 600 },
+    now,
+    TZ,
+    { random: (_min, max) => max },
+  );
+  assert.equal(atEnd, local(2026, 10, 24, 9, 0), "不再叠加 jitter，不会越过窗口");
+  const atStart = computeNextRun(
+    { kind: "window", time: "08:00", windowEnd: "09:00", jitterSeconds: 600 },
+    now,
+    TZ,
+    { random: () => 0 },
+  );
+  assert.equal(atStart, now + 5_000, "窗口已开始时从 now+5s 起算");
+});

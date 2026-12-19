@@ -865,14 +865,23 @@ function renderTasks() {
     },
   });
 
-  // 检出重复任务（同目标 + 同调度 + 同动作）：它们会同时触发，看起来像"连发好几次"
+  // 检出重复任务：口径与后端 taskFingerprint + findDuplicateTask 一致
+  // （目标含附加 targets 与各自话题、任务级 threadId、调度、动作、任务名都要相同才算重复）
+  const targetKeyOf = (target, inheritedThreadId) =>
+    target
+      ? `${String(target.username || target.id || "").toLowerCase()}#${target.threadId ?? inheritedThreadId ?? ""}`
+      : "";
+  const fingerprintOf = (task) =>
+    [
+      targetKeyOf(task.target, task.threadId),
+      (task.targets ?? []).map((target) => targetKeyOf(target, task.threadId)).join(","),
+      JSON.stringify(task.schedule ?? {}),
+      JSON.stringify(task.steps ?? []),
+      task.name ?? "",
+    ].join("|");
   const buckets = new Map();
   for (const task of tasks) {
-    const key = [
-      task.target && (task.target.username || task.target.id),
-      JSON.stringify(task.schedule || {}),
-      JSON.stringify(task.steps || []),
-    ].join("|");
+    const key = fingerprintOf(task);
     if (!buckets.has(key)) buckets.set(key, []);
     buckets.get(key).push(task);
   }
@@ -2326,6 +2335,29 @@ async function deleteTask(task) {
   }
 }
 
+const RUN_ALL_CURSOR_KEY = "cf-tg.runAllCursor";
+
+/** run-all 续跑游标：{ group, after }（按分组记在 sessionStorage，刷新页面后从上次位置继续） */
+function readRunAllCursor(group) {
+  try {
+    const raw = sessionStorage.getItem(RUN_ALL_CURSOR_KEY);
+    if (!raw) return 0;
+    const saved = JSON.parse(raw);
+    return saved && saved.group === group && Number(saved.after) > 0 ? Number(saved.after) : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function writeRunAllCursor(group, after) {
+  try {
+    if (after > 0) sessionStorage.setItem(RUN_ALL_CURSOR_KEY, JSON.stringify({ group, after }));
+    else sessionStorage.removeItem(RUN_ALL_CURSOR_KEY);
+  } catch {
+    /* 隐私模式忽略 */
+  }
+}
+
 async function runAll(button, group = "", label = "全部") {
   const inGroup = (task) => {
     if (!group) return true;
@@ -2334,11 +2366,14 @@ async function runAll(button, group = "", label = "全部") {
   };
   const enabledCount = ((state.data && state.data.tasks) || []).filter((task) => task.enabled && inGroup(task)).length;
   const scope = group ? `「${label}」里` : "";
+  const resumeAfter = readRunAllCursor(group);
   const confirmed = await confirmDialog({
     title: group ? `执行「${label}」的任务？` : "执行全部任务？",
-    message: enabledCount
-      ? `会依次真实执行${scope} ${enabledCount} 个已启用的任务（发消息、点按钮都会真的发生），可能要几分钟，期间别关页面。`
-      : `当前${scope || ""}没有已启用的任务。`,
+    message: resumeAfter
+      ? `上次还没执行完：会从上次中断的位置继续执行${scope}剩下的已启用任务（发消息、点按钮都会真的发生），期间别关页面。`
+      : enabledCount
+        ? `会依次真实执行${scope} ${enabledCount} 个已启用的任务（发消息、点按钮都会真的发生），可能要几分钟，期间别关页面。`
+        : `当前${scope || ""}没有已启用的任务。`,
     confirmLabel: "开始执行",
   });
   if (!confirmed) return;
@@ -2347,16 +2382,17 @@ async function runAll(button, group = "", label = "全部") {
     try {
       let done = 0;
       let failed = 0;
-      let offset = 0;
+      let after = resumeAfter;
       const scopeQuery = group ? `&group=${encodeURIComponent(group)}` : "";
-      // 服务端每次只跑一批（避免网关超时），按 offset 推进直到跑完
+      // 服务端每次只跑一批（避免网关超时），按「已执行到的任务 id」游标推进直到跑完
       for (let round = 0; round < 30; round += 1) {
-        const res = await api(`/api/tasks/run-all?offset=${offset}${scopeQuery}`, { method: "POST" });
+        const res = await api(`/api/tasks/run-all?after=${after}${scopeQuery}`, { method: "POST" });
         const logs = Array.isArray(res && res.logs) ? res.logs : [];
         done += logs.length;
         failed += logs.filter((log) => !log.ok).length;
-        offset = Number(res && res.nextOffset) || offset + logs.length;
+        after = Number(res && res.nextCursor) || after;
         const remaining = Number(res && res.remaining) || 0;
+        writeRunAllCursor(group, remaining ? after : 0);
         if (!remaining) {
           toast(
             done
@@ -2366,11 +2402,22 @@ async function runAll(button, group = "", label = "全部") {
           );
           break;
         }
+        if (round === 29) {
+          // 30 轮还没跑完（任务很多）：记下游标，再次点击从当前位置继续，不会重跑已执行的任务
+          toast(
+            `已执行${scope} ${done} 个任务${failed ? `，${failed} 个失败` : ""}，还剩 ${remaining} 个未执行；再次点击继续`,
+            { kind: failed ? "error" : "ok" },
+          );
+        }
       }
       await refreshState({ silent: true });
     } catch (error) {
-      if (isGatewayTimeout(error)) toastGatewayTimeout();
-      else toast(error.message || "执行失败", { kind: "error" });
+      if (isGatewayTimeout(error)) {
+        toast(
+          "本批请求超时，后台可能已执行；游标只保留到上一批成功位置。请先到「日志」确认本批结果，再决定是否继续，避免重复执行。",
+          { kind: "info", duration: 8000 },
+        );
+      } else toast(error.message || "执行失败", { kind: "error" });
       await refreshState({ silent: true });
     }
   });
