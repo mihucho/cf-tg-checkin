@@ -120,6 +120,17 @@ export function TasksPage() {
   const searchTimerRef = useRef<number | null>(null);
   const moreBtnRef = useRef<HTMLButtonElement>(null);
 
+  /** 定位到任务区域顶部（筛选栏吸顶时按其在文档流中的原始位置计算） */
+  const scrollToTasksTop = () => {
+    const head = document.querySelector<HTMLElement>(".page-head");
+    if (!head) return;
+    const navHeight =
+      document.querySelector<HTMLElement>(".nav-wrap")?.getBoundingClientRect().height ?? 0;
+    const naturalTop = window.scrollY + head.getBoundingClientRect().bottom;
+    const target = Math.max(0, naturalTop - navHeight - 8);
+    if (target < window.scrollY) window.scrollTo({ top: target, behavior: "auto" });
+  };
+
   useEffect(() => {
     const sync = () => setGroupKey(activeTaskGroup());
     window.addEventListener(TASK_GROUP_EVENT, sync);
@@ -147,6 +158,7 @@ export function TasksPage() {
       window.clearTimeout(searchTimerRef.current);
       searchTimerRef.current = null;
     }
+    scrollToTasksTop();
     setAppliedSearch(getState().taskSearch);
   };
 
@@ -155,6 +167,7 @@ export function TasksPage() {
     if (searchTimerRef.current !== null) window.clearTimeout(searchTimerRef.current);
     searchTimerRef.current = window.setTimeout(() => {
       searchTimerRef.current = null;
+      scrollToTasksTop();
       setAppliedSearch(value);
     }, 200);
   };
@@ -164,6 +177,7 @@ export function TasksPage() {
       window.clearTimeout(searchTimerRef.current);
       searchTimerRef.current = null;
     }
+    scrollToTasksTop();
     setState({ taskSearch: "" });
     setAppliedSearch("");
   };
@@ -337,6 +351,7 @@ export function TasksPage() {
           groups={groups.items}
           activeKey={activeKey}
           onSelect={(key) => {
+            scrollToTasksTop();
             setActiveTaskGroup(key);
             setGroupKey(key);
           }}
@@ -371,6 +386,7 @@ export function TasksPage() {
 
       {visible.length ? (
         <motion.div
+          key={`${activeKey}|${query}`}
           className="tk-grid"
           role="list"
           initial="hidden"
