@@ -2793,15 +2793,11 @@ input[type="radio"] {
 .account-layout {
   display: grid;
   gap: 20px;
-  align-items: start;
+  align-items: stretch;
 }
 
 .account-auth-layout {
   grid-template-columns: minmax(0, 1.55fr) minmax(280px, 0.85fr);
-}
-
-.account-profile-layout {
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
 }
 
 .wizard {
@@ -2914,13 +2910,20 @@ input[type="radio"] {
   font-size: inherit;
 }
 
+.account-help-card {
+  display: flex;
+  flex-direction: column;
+}
+
 .account-help-card .card-head {
   padding-bottom: 8px;
   border-bottom: 0;
 }
 
 .account-help-body {
-  display: grid;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
   gap: 16px;
   padding-top: 8px;
 }
@@ -2964,39 +2967,56 @@ input[type="radio"] {
 }
 
 .account-help-note {
+  margin-top: auto;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
   color: var(--text-3);
   font-size: 0.75rem;
   line-height: 1.55;
 }
 
 .account-help-body .btn {
-  justify-self: start;
+  align-self: flex-start;
 }
 
 .account-profile-card {
   display: grid;
-  gap: 20px;
-  padding: 22px;
-  background: linear-gradient(135deg, var(--accent-soft), transparent 46%), var(--panel);
+  gap: 22px;
+  padding: 24px;
+  background: linear-gradient(135deg, var(--accent-soft), transparent 42%), var(--panel);
+}
+
+.account-profile-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px 16px;
 }
 
 .account-profile-main {
   display: flex;
+  flex: 1 1 160px;
   align-items: flex-start;
   gap: 16px;
+}
+
+.account-profile-logout {
+  flex: none;
+  margin-left: auto;
 }
 
 .profile-avatar {
   display: grid;
   flex: none;
   place-items: center;
-  width: 64px;
-  height: 64px;
-  border-radius: 20px;
+  width: 72px;
+  height: 72px;
+  border-radius: 22px;
   background: var(--accent-fill);
   box-shadow: 0 8px 20px var(--accent-soft);
   color: var(--accent-on);
-  font-size: 1.5rem;
+  font-size: 1.625rem;
   font-weight: 600;
 }
 
@@ -3059,62 +3079,48 @@ input[type="radio"] {
   color: var(--text-2);
 }
 
-.account-profile-foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
-  padding-top: 16px;
-  border-top: 1px solid var(--line);
-}
-
 .account-profile-note {
   color: var(--text-3);
   font-size: 0.75rem;
   line-height: 1.55;
 }
 
-.account-info-card .card-body {
-  padding-top: 4px;
-}
-
-.account-info-list {
+.account-facts {
   display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   margin: 0;
-  padding: 0 14px;
+  overflow: hidden;
   border-radius: var(--radius);
   background: var(--panel-2);
 }
 
-.account-info-row {
+.account-fact {
   display: grid;
-  grid-template-columns: 88px minmax(0, 1fr);
-  align-items: baseline;
-  gap: 12px;
-  padding: 12px 0;
-  border-bottom: 1px solid var(--line);
-  font-size: 0.8125rem;
+  gap: 4px;
+  min-width: 0;
+  padding: 14px 16px;
 }
 
-.account-info-row:last-child {
-  border-bottom: 0;
+.account-fact + .account-fact {
+  border-left: 1px solid var(--line);
 }
 
-.account-info-row dt {
+.account-fact dt {
   color: var(--text-2);
+  font-size: 0.75rem;
 }
 
-.account-info-row dd {
+.account-fact dd {
   margin: 0;
   color: var(--text);
-  text-align: right;
+  font-size: 0.9375rem;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
 }
 
 @media (max-width: 959px) {
-  .account-auth-layout,
-  .account-profile-layout {
+  .account-auth-layout {
     grid-template-columns: minmax(0, 1fr);
   }
 }
@@ -4670,8 +4676,7 @@ input[type="radio"] {
   .card-desc,
   .dialog-text,
   .field-label,
-  .profile-handle,
-  .account-info-row {
+  .profile-handle {
     font-size: 0.875rem;
   }
 
@@ -5021,14 +5026,19 @@ input[type="radio"] {
   }
 
   .profile-avatar {
-    width: 56px;
-    height: 56px;
+    width: 60px;
+    height: 60px;
     border-radius: 18px;
-    font-size: 1.3125rem;
+    font-size: 1.375rem;
   }
 
-  .account-info-row {
-    grid-template-columns: 76px minmax(0, 1fr);
+  .account-facts {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .account-fact + .account-fact {
+    border-top: 1px solid var(--line);
+    border-left: 0;
   }
 
   /* 任务页：分组栏变成横向一条，两栏都不再固定高度 */

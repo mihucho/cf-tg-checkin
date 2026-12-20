@@ -1,20 +1,10 @@
-import type { ReactNode } from "react";
 import { Icon } from "@/app/icons";
 import { formatRelative } from "@/app/format";
 import type { AccountInfo } from "@/app/types";
 import { Button } from "@/components/ui/button";
 import { logoutAccount } from "./actions";
 
-function InfoRow({ label, value }: { label: string; value: ReactNode }) {
-  return (
-    <div className="account-info-row">
-      <dt>{label}</dt>
-      <dd>{value}</dd>
-    </div>
-  );
-}
-
-/** 已登录账号：身份与连接状态卡 + 账号信息分组列表 */
+/** 已登录账号：身份与连接状态 + 账号信息 + 退出入口 */
 export function ProfileCard({ account }: { account: AccountInfo }) {
   const me = account.me || { id: "" };
   const initial = String(me.firstName || me.username || "T").trim().slice(0, 1).toUpperCase();
@@ -26,8 +16,8 @@ export function ProfileCard({ account }: { account: AccountInfo }) {
       : "需要时自动连接，比如下次执行任务";
 
   return (
-    <div className="account-layout account-profile-layout">
-      <section className="card account-profile-card">
+    <section className="card account-profile-card">
+      <div className="account-profile-top">
         <div className="account-profile-main">
           <div className="profile-avatar" aria-hidden="true">
             {initial}
@@ -48,35 +38,33 @@ export function ProfileCard({ account }: { account: AccountInfo }) {
             <p className="profile-status-note">{statusNote}</p>
           </div>
         </div>
-        <div className="account-profile-foot">
-          <p className="account-profile-note">退出后，定时任务在重新登录前不会执行。</p>
-          <Button
-            variant="ghost"
-            className="is-danger"
-            type="button"
-            onClick={() => void logoutAccount()}
-          >
-            <Icon name="logout" size={15} />
-            <span>退出登录</span>
-          </Button>
-        </div>
-      </section>
+        <Button
+          variant="ghost"
+          className="is-danger account-profile-logout"
+          type="button"
+          onClick={() => void logoutAccount()}
+        >
+          <Icon name="logout" size={15} />
+          <span>退出登录</span>
+        </Button>
+      </div>
 
-      <section className="card account-info-card">
-        <header className="card-head">
-          <div className="card-head-text">
-            <h2 className="card-title">账号信息</h2>
-            <p className="card-desc">当前登录账号的基础信息。</p>
-          </div>
-        </header>
-        <div className="card-body">
-          <dl className="account-info-list">
-            <InfoRow label="用户 ID" value={String(me.id ?? "—")} />
-            <InfoRow label="手机号" value={account.phone || "—"} />
-            <InfoRow label="应用 ID" value={account.apiId ? String(account.apiId) : "—"} />
-          </dl>
+      <dl className="account-facts">
+        <div className="account-fact">
+          <dt>用户 ID</dt>
+          <dd>{String(me.id ?? "—")}</dd>
         </div>
-      </section>
-    </div>
+        <div className="account-fact">
+          <dt>手机号</dt>
+          <dd>{account.phone || "—"}</dd>
+        </div>
+        <div className="account-fact">
+          <dt>应用 ID</dt>
+          <dd>{account.apiId ? String(account.apiId) : "—"}</dd>
+        </div>
+      </dl>
+
+      <p className="account-profile-note">退出后，定时任务在重新登录前不会执行。</p>
+    </section>
   );
 }
