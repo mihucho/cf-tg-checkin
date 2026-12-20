@@ -3764,11 +3764,15 @@ a.ov-status-card:hover {
   }
 
   #app-view .page {
-    padding: 12px 16px 100px;
+    padding: 12px 16px 16px;
   }
 
   #app-view .footer {
-    padding-bottom: 96px;
+    padding-bottom: calc(20px + env(safe-area-inset-bottom));
+  }
+
+  html:not(.nav-hidden) #app-view .footer {
+    padding-bottom: calc(96px + env(safe-area-inset-bottom));
   }
 
   .tk-toolbar {
@@ -4178,17 +4182,35 @@ a.ov-status-card:hover {
     padding: 0;
   }
 
-  #app-view .footer.has-log-pager {
+  #app-view .footer.has-log-pager,
+  html:not(.nav-hidden) #app-view .footer.has-log-pager {
     padding-bottom: calc(160px + env(safe-area-inset-bottom));
+  }
+
+  .nav,
+  .tk-toolbar,
+  .st-tabs,
+  .dock {
+    background: var(--panel);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+
+  .ov-badge {
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
   }
 
   .nav-wrap,
   .dock,
   .tk-toolbar,
   .lg-toolbar,
-  .lg-pager,
   .st-actions {
-    transition: transform 0.24s ease, top 0.24s ease, bottom 0.24s ease;
+    transition: transform 0.24s ease;
+  }
+
+  .lg-pager {
+    transition: transform 0.24s ease;
   }
 
   html.nav-hidden .nav-wrap {
@@ -4203,12 +4225,15 @@ a.ov-status-card:hover {
 
   html.nav-hidden .tk-toolbar,
   html.nav-hidden .lg-toolbar {
-    top: calc(8px + env(safe-area-inset-top));
+    transform: translateY(-68px);
   }
 
-  html.nav-hidden .lg-pager,
   html.nav-hidden .st-actions {
-    bottom: calc(16px + env(safe-area-inset-bottom));
+    transform: translateY(70px);
+  }
+
+  html.nav-hidden .lg-pager {
+    transform: translate(-50%, 70px);
   }
 
   .ov-qs-step {

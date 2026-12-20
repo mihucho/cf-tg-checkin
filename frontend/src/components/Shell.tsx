@@ -293,9 +293,16 @@ export function AppShell({
         lastY = window.scrollY;
         return;
       }
-      const y = Math.max(0, window.scrollY);
+      const rawY = window.scrollY;
+      const maxY = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+      const y = Math.min(Math.max(0, rawY), maxY);
       if (y <= 72) {
         setNavHidden(false);
+        lastY = y;
+        return;
+      }
+      // 底部越界回弹时忽略向上的位移，避免弹性回弹误显示导航
+      if (rawY >= maxY - 1) {
         lastY = y;
         return;
       }

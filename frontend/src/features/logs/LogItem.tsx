@@ -112,11 +112,9 @@ export function LogItem({ log, now, timezone }: LogItemProps) {
 
   return (
     <motion.li
-      layout
       className="lg-item"
       variants={ITEM_VARIANTS}
       exit={{ opacity: 0, scale: 0.98, transition: { duration: 0.14 } }}
-      transition={{ layout: { type: "spring", stiffness: 420, damping: 36 } }}
     >
       {expandable ? (
         <Button

@@ -81,14 +81,12 @@ export function TaskCard({
 
   return (
     <motion.article
-      layout
       className={cardClass}
       data-id={String(task.id)}
       role="listitem"
       variants={CARD_VARIANTS}
       exit={{ opacity: 0, scale: 0.95, transition: { duration: 0.16 } }}
       whileHover={{ y: -3, transition: { type: "spring", stiffness: 420, damping: 30 } }}
-      transition={{ layout: { type: "spring", stiffness: 420, damping: 36 } }}
       onClick={(event) => {
         if (!event.currentTarget.contains(event.target as Node) || isInteractiveClick(event)) return;
         onRowClick();
