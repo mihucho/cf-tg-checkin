@@ -60,7 +60,7 @@ function AccountHelpCard() {
 function ConnectionCard({ account }: { account: AccountInfo }) {
   const connected = Boolean(account.connected);
   return (
-    <aside className="card">
+    <aside className="card ac-conn">
       <header className="card-head">
         <div>
           <h2 className="card-title">连接信息</h2>

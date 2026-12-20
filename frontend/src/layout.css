@@ -2642,12 +2642,6 @@ a.ov-status-card:hover {
   color: var(--text-2);
 }
 
-.ac-note {
-  margin-top: 18px;
-  color: var(--text-2);
-  font-size: 13px;
-}
-
 .ac-facts {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -2696,9 +2690,13 @@ a.ov-status-card:hover {
   font-size: 12.5px;
 }
 
+.ac-conn .card-head {
+  padding-bottom: 14px;
+}
+
 .ac-kv-list {
   display: grid;
-  padding: 0 20px 10px;
+  padding: 6px 20px 10px;
   margin: 0;
 }
 

@@ -1,5 +1,4 @@
 import { Icon } from "@/app/icons";
-import { formatRelative } from "@/app/format";
 import type { AccountInfo } from "@/app/types";
 import { Button } from "@/components/ui/button";
 import { logoutAccount } from "./actions";
@@ -9,11 +8,6 @@ export function ProfileCard({ account }: { account: AccountInfo }) {
   const me = account.me || { id: "" };
   const initial = String(me.firstName || me.username || "T").trim().slice(0, 1).toUpperCase();
   const online = Boolean(account.connected);
-  const statusNote = online
-    ? "正在与 Telegram 通信"
-    : account.lastConnectedAt
-      ? `按需连接，上次成功连接 ${formatRelative(account.lastConnectedAt)}`
-      : "需要时自动连接，比如下次执行任务";
 
   return (
     <section className="card ac-profile">
@@ -30,8 +24,6 @@ export function ProfileCard({ account }: { account: AccountInfo }) {
           </span>
         </div>
       </div>
-
-      <p className="ac-note">{statusNote}</p>
 
       <dl className="ac-facts">
         <div className="ac-fact">
