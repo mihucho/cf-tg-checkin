@@ -6,6 +6,7 @@ import { setThemeChoice, themeLabel } from "@/app/theme";
 import { useAppState, type ThemeChoice, type View } from "@/app/store";
 import type { AccountInfo, AppData, BuildInfo } from "@/app/types";
 import { Brand } from "@/components/Brand";
+import { SlidingTabs } from "@/components/SlidingTabs";
 import { Button } from "@/components/ui/button";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
 import {
@@ -34,7 +35,7 @@ const THEME_OPTIONS: Array<{ value: ThemeChoice; label: string }> = [
 
 function NavIcon({ view }: { view: View }) {
   const common = {
-    className: "tab-icon",
+    className: "nav-ico",
     viewBox: "0 0 24 24",
     width: 20,
     height: 20,
@@ -164,6 +165,18 @@ function accountLabel(account: AccountInfo | null | undefined): string {
   return account.me.username ? `${name} @${account.me.username}` : String(name);
 }
 
+function accountInitial(account: AccountInfo | null | undefined): string {
+  if (!account?.signedIn || !account.me) return "?";
+  const name = String(account.me.firstName || account.me.username || account.me.id || "T").trim();
+  return name.slice(0, 1).toUpperCase();
+}
+
+function accountHandle(account: AccountInfo | null | undefined): string {
+  if (!account?.signedIn || !account.me) return "未登录";
+  if (account.me.username) return `@${account.me.username}`;
+  return String(account.me.firstName || account.me.id);
+}
+
 /** 触屏设备没有 hover：账号区改为点击展开菜单，避免退出入口不可达 */
 function useHoverNone(): boolean {
   const [hoverNone, setHoverNone] = useState(
@@ -183,15 +196,16 @@ function AccountArea({ account }: { account?: AccountInfo }) {
   const hoverNone = useHoverNone();
   const dot = account?.signedIn ? (account.connected ? "ok" : "warn") : "fail";
   const title = account?.signedIn
-    ? "查看 Telegram 账号"
+    ? `查看 Telegram 账号（${accountLabel(account)}）`
     : "还没有登录 Telegram，点击前往账号页";
   const trigger = (
     <Button
       variant="bare"
-      className="account-chip"
+      className="nav-avatar"
       id="account-chip"
       type="button"
       title={title}
+      aria-label={title}
       onClick={
         hoverNone
           ? undefined
@@ -200,8 +214,9 @@ function AccountArea({ account }: { account?: AccountInfo }) {
             }
       }
     >
+      <span className="avatar-dot">{accountInitial(account)}</span>
+      <span className="nav-avatar-name">{accountHandle(account)}</span>
       <span className={`dot ${dot}`} />
-      <span>{accountLabel(account)}</span>
     </Button>
   );
 
@@ -263,45 +278,65 @@ export function AppShell({
   children: ReactNode;
 }) {
   const timezone = timezoneOffset(data?.settings);
+  const taskCount = Number(data?.stats?.totalTasks) || 0;
+  const clock = formatClock(now || serverNow(), timezone);
+  const navItems = NAV_ITEMS.map((item) => ({
+    key: item.view,
+    label: item.label,
+    icon: <NavIcon view={item.view} />,
+    href: `#/${item.view}`,
+    badge:
+      item.view === "tasks" && taskCount > 0 ? (
+        <span className="nav-count">{taskCount}</span>
+      ) : undefined,
+  }));
+  const dockItems = NAV_ITEMS.map((item) => ({
+    key: item.view,
+    label: item.label,
+    icon: <NavIcon view={item.view} />,
+    href: `#/${item.view}`,
+  }));
+
   return (
-    <div id="app-view">
-      <header className="topbar">
-        <Brand />
-        <nav className="tabs" id="tabs" aria-label="主导航">
-          {NAV_ITEMS.map((item) => {
-            const active = item.view === view;
-            return (
-              <a
-                key={item.view}
-                className={`tab${active ? " is-active" : ""}`}
-                href={`#/${item.view}`}
-                data-view={item.view}
-                aria-current={active ? "page" : undefined}
-              >
-                <NavIcon view={item.view} />
-                <span>{item.label}</span>
-              </a>
-            );
-          })}
-        </nav>
-        <div className="topbar-right">
-          <span className="clock" id="clock" title="已按服务端时间校正">
-            {formatClock(now || serverNow(), timezone)}
-          </span>
-          <ThemeMenu />
-          <AccountArea account={data?.account} />
+    <div id="app-view" className="shell">
+      <div className="aurora" aria-hidden="true" />
+      <header className="nav-wrap">
+        <div className="nav">
+          <Brand />
+          <SlidingTabs
+            as="nav"
+            id="tabs"
+            className="nav-links"
+            indicatorClassName="nav-indicator"
+            itemClassName="nav-link"
+            activeItemClassName="is-active"
+            ariaLabel="主导航"
+            activeKey={view}
+            items={navItems}
+          />
+          <div className="nav-right">
+            <span className="nav-clock" id="clock" title="已按服务端时间校正">
+              {clock}
+            </span>
+            <ThemeMenu />
+            <AccountArea account={data?.account} />
+          </div>
         </div>
       </header>
-      <main className="main" id="main">
+
+      <main className="page" id="main">
         <div id="view-root" tabIndex={-1}>
-          {children}
+          <div key={view} className="view-enter">
+            {children}
+          </div>
         </div>
       </main>
-      <footer className="app-footer">
+
+      <footer className="footer">
         <span className="footer-version" id="footer-version">
           {build ? `版本 ${formatBuild(build)}` : "版本读取中…"}
         </span>
-        <span className="footer-dot" aria-hidden="true">·</span>
+        <span aria-hidden="true">·</span>
         <a
           className="footer-link"
           href="https://github.com/mihucho/cf-tg-checkin"
@@ -311,6 +346,17 @@ export function AppShell({
           cf-tg-checkin
         </a>
       </footer>
+
+      <SlidingTabs
+        as="nav"
+        className="dock"
+        indicatorClassName="dock-indicator"
+        itemClassName="dock-item"
+        activeItemClassName="is-active"
+        ariaLabel="主导航"
+        activeKey={view}
+        items={dockItems}
+      />
     </div>
   );
 }

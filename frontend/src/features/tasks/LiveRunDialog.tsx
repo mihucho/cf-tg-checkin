@@ -4,6 +4,7 @@ import { confirmDialog, closeModal, openModal, toast } from "@/app/feedback";
 import { formatClock, serverNow, timezoneOffset } from "@/app/format";
 import { getState } from "@/app/store";
 import type { Task } from "@/app/types";
+import { Icon } from "@/app/icons";
 import { Button } from "@/components/ui/button";
 import { refreshState } from "./data";
 import { isGatewayTimeout, toastGatewayTimeout } from "./util";
@@ -281,6 +282,7 @@ export function openLiveRun(task: Task): void {
           href: "#/logs",
           onClick: () => closeModal(),
         },
+        createElement(Icon, { name: "list", size: 15 }),
         "查看全部日志",
       ),
       createElement(
@@ -296,6 +298,7 @@ export function openLiveRun(task: Task): void {
             closeModal();
           },
         },
+        createElement(Icon, { name: "x", size: 15 }),
         "关闭",
       ),
     ),

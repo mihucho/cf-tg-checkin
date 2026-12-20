@@ -88,14 +88,16 @@ function ParseResult({ creating, onCreatingChange }: { creating: boolean; onCrea
           loading={creating}
           onClick={() => void handleCreate()}
         >
-          用这条指令建任务
+          <Icon name="plus" size={15} />
+          <span>用这条指令建任务</span>
         </Button>
         <Button
           size="sm"
           type="button"
           onClick={() => void copyText(getState().testText || "", "指令已复制")}
         >
-          复制指令
+          <Icon name="copy" size={15} />
+          <span>复制指令</span>
         </Button>
       </div>
     </div>
@@ -168,7 +170,8 @@ export function TesterCard() {
                 void runParse();
               }}
             >
-              {text}
+              <Icon name="terminal" size={12} />
+              <span>{text}</span>
             </Button>
           ))}
         </div>

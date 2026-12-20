@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState, type ChangeEvent, type ReactNode } from "react";
 import { timezoneOffset } from "@/app/format";
-import { Icon } from "@/app/icons";
+import { Icon, type IconName } from "@/app/icons";
 import { getState, setState, useAppState } from "@/app/store";
 import type { LogEntry } from "@/app/types";
 import { EmptyState, PageHead } from "@/components/PagePrimitives";
+import { SlidingTabs } from "@/components/SlidingTabs";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -19,12 +20,12 @@ import {
 import { useServerTick } from "@/hooks/useServerTick";
 import { clearLogs, loadLogs, reloadLogsFromFirstPage } from "@/features/logs/actions";
 import { LogItem } from "@/features/logs/LogItem";
-import { filterSummary, logAtMillis, logDayKey, logDayLabel, pageNumbers } from "@/features/logs/helpers";
+import { logAtMillis, logDayKey, logDayLabel, pageNumbers } from "@/features/logs/helpers";
 
-const LEVEL_CHIPS: Array<["" | "ok" | "fail", string]> = [
-  ["", "全部"],
-  ["ok", "成功"],
-  ["fail", "失败"],
+const LEVEL_CHIPS: Array<["" | "ok" | "fail", string, IconName]> = [
+  ["", "全部", "list"],
+  ["ok", "成功", "check"],
+  ["fail", "失败", "x"],
 ];
 
 const TIME_OPTIONS: Array<[string, string]> = [
@@ -46,7 +47,6 @@ export function LogsPage() {
   const state = useAppState();
   const [searchText, setSearchText] = useState(() => getState().logQuery);
   const [refreshing, setRefreshing] = useState(false);
-  const [chipLoading, setChipLoading] = useState<string | null>(null);
   const searchTimer = useRef<number | undefined>(undefined);
 
   const logs = Array.isArray(state.logs) ? state.logs : [];
@@ -85,32 +85,25 @@ export function LogsPage() {
   };
 
   const selectLevel = async (value: "" | "ok" | "fail") => {
-    setChipLoading(value);
     setState({ logLevel: value });
-    try {
-      await reloadLogsFromFirstPage();
-    } finally {
-      setChipLoading(null);
-    }
+    await reloadLogsFromFirstPage();
   };
 
   const goPage = (page: number) => {
     if (page === getState().logPage) return;
     setState({ logPage: page });
     void loadLogs();
+    window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
   const tasksForFilter = Array.isArray(state.data?.tasks) ? state.data.tasks : [];
-  const hasTotal = state.logsTotal !== undefined && state.logsTotal !== null && state.logsTotal > 0;
+  const totalKnown = state.logsTotal !== undefined && state.logsTotal !== null;
 
   const header = (
     <PageHead
+      eyebrow="记录"
       title="日志"
-      description={
-        hasTotal
-          ? `共 ${state.logsTotal} 条${filterSummary()}，点击行可展开细节。服务端只保留最近 2000 条。`
-          : "任务执行记录与错误细节。"
-      }
+      description="任务执行记录与错误细节。点击行可展开细节，服务端只保留最近 2000 条。"
       actions={[
         <Button key="refresh" variant="ghost" loading={refreshing} onClick={() => void handleRefresh()}>
           <Icon name="refresh" size={15} />
@@ -125,9 +118,10 @@ export function LogsPage() {
   );
 
   const filters = (
-    <div className="log-filters">
+    <div className="card lg-toolbar">
       <Input
-        className="log-search"
+        icon={<Icon name="search" size={15} />}
+        wrapClassName="lg-search"
         id="log-search"
         type="search"
         placeholder="搜索日志内容…"
@@ -135,21 +129,21 @@ export function LogsPage() {
         value={searchText}
         onChange={handleSearchChange}
       />
-      {LEVEL_CHIPS.map(([value, label]) => {
-        const loading = chipLoading === value;
-        return (
-          <Button
-            key={value || "all"}
-            variant="bare"
-            className={`chip${state.logLevel === value ? " is-active" : ""}`}
-            type="button"
-            loading={loading}
-            onClick={() => void selectLevel(value)}
-          >
-            {label}
-          </Button>
-        );
-      })}
+      <SlidingTabs
+        className="lg-seg"
+        indicatorClassName="lg-seg-indicator"
+        itemClassName="lg-seg-btn"
+        activeItemClassName="is-active"
+        role="group"
+        ariaLabel="按结果筛选"
+        activeKey={state.logLevel || "all"}
+        items={LEVEL_CHIPS.map(([value, label, icon]) => ({
+          key: value || "all",
+          label,
+          icon: <Icon name={icon} size={13} />,
+        }))}
+        onChange={(key) => void selectLevel(key === "all" ? "" : (key as "ok" | "fail"))}
+      />
       <Select
         value={toSelectValue(state.logTaskId || "")}
         onValueChange={(next) => {
@@ -157,7 +151,7 @@ export function LogsPage() {
           void reloadLogsFromFirstPage();
         }}
       >
-        <SelectTrigger className="log-task-select" aria-label="按任务筛选">
+        <SelectTrigger className="lg-select-trigger" aria-label="按任务筛选">
           <SelectValue />
         </SelectTrigger>
         <SelectContent>
@@ -176,7 +170,7 @@ export function LogsPage() {
           void reloadLogsFromFirstPage();
         }}
       >
-        <SelectTrigger className="log-time-select" aria-label="按时间范围筛选">
+        <SelectTrigger className="lg-select-trigger" aria-label="按时间范围筛选">
           <SelectValue />
         </SelectTrigger>
         <SelectContent>
@@ -187,6 +181,9 @@ export function LogsPage() {
           ))}
         </SelectContent>
       </Select>
+      <span className="lg-total num" id="log-total">
+        {totalKnown ? `共 ${state.logsTotal} 条` : "共 — 条"}
+      </span>
     </div>
   );
 
@@ -222,19 +219,42 @@ export function LogsPage() {
       </>
     );
   } else if (!logs.length) {
+    const filtered = Boolean(state.logLevel || state.logTaskId || state.logQuery || state.logSinceHours);
+    const resetFilters = () => {
+      setSearchText("");
+      setState({ logLevel: "", logTaskId: "", logQuery: "", logSinceHours: 0, logPage: 1 });
+      void loadLogs({ silent: true });
+    };
     body = (
       <>
         {header}
+        {filters}
         <div className="card card-pad">
           <EmptyState
             iconName="list"
-            title="还没有执行记录"
-            text="运行任务、或发一条消息指令之后，结果会出现在这里。"
-            actions={[
-              <Button key="back" asChild>
-                <a href="#/tasks">回到任务</a>
-              </Button>,
-            ]}
+            title={filtered ? "没有符合条件的日志" : "还没有执行记录"}
+            text={
+              filtered
+                ? "换个筛选条件再试试，或清空筛选查看全部日志。"
+                : "运行任务、或发一条消息指令之后，结果会出现在这里。"
+            }
+            actions={
+              filtered
+                ? [
+                    <Button key="clear" type="button" onClick={resetFilters}>
+                      <Icon name="x" size={15} />
+                      <span>清空筛选</span>
+                    </Button>,
+                  ]
+                : [
+                    <Button key="back" asChild>
+                      <a href="#/tasks">
+                        <Icon name="arrowLeft" size={15} />
+                        <span>回到任务</span>
+                      </a>
+                    </Button>,
+                  ]
+            }
           />
         </div>
       </>
@@ -256,18 +276,20 @@ export function LogsPage() {
     let pager: ReactNode = null;
     if (state.logPages > 1) {
       pager = (
-        <div className="pager">
-          <div className="pager-info">
+        <div className="card lg-pager">
+          <div className="lg-pager-info">
             {`第 ${state.logPage} / ${state.logPages} 页 · 共 ${state.logsTotal ?? logs.length} 条`}
           </div>
-          <div className="pager-actions">
+          <div className="lg-pager-actions">
             <Button
               size="sm"
+              className="lg-pager-btn"
               type="button"
               disabled={state.logPage <= 1}
               onClick={() => goPage(state.logPage - 1)}
             >
-              上一页
+              <Icon name="arrowLeft" size={14} />
+              <span>上一页</span>
             </Button>
             {pageNumbers(state.logPage, state.logPages).map((item, index) =>
               item === "…" ? (
@@ -278,7 +300,7 @@ export function LogsPage() {
                 <Button
                   key={item}
                   size="sm"
-                  className={`pager-num${item === state.logPage ? " is-current" : ""}`}
+                  className={`lg-pager-btn lg-pager-num${item === state.logPage ? " is-current" : ""}`}
                   type="button"
                   aria-current={item === state.logPage ? "page" : undefined}
                   onClick={() => goPage(item)}
@@ -289,11 +311,13 @@ export function LogsPage() {
             )}
             <Button
               size="sm"
+              className="lg-pager-btn"
               type="button"
               disabled={state.logPage >= state.logPages}
               onClick={() => goPage(state.logPage + 1)}
             >
-              下一页
+              <span>下一页</span>
+              <Icon name="arrowRight" size={14} />
             </Button>
             <Select
               value={String(state.logPageSize)}
@@ -302,7 +326,7 @@ export function LogsPage() {
                 void reloadLogsFromFirstPage();
               }}
             >
-              <SelectTrigger className="pager-size" aria-label="每页条数">
+              <SelectTrigger className="lg-select-trigger lg-pager-size" aria-label="每页条数">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -318,8 +342,8 @@ export function LogsPage() {
       );
     } else if (state.logsTotal && state.logsTotal > 0) {
       pager = (
-        <div className="pager pager-single">
-          <div className="pager-info">{`共 ${state.logsTotal} 条`}</div>
+        <div className="card lg-pager">
+          <div className="lg-pager-info">{`共 ${state.logsTotal} 条`}</div>
         </div>
       );
     }
@@ -328,24 +352,33 @@ export function LogsPage() {
       <>
         {header}
         {filters}
-        {days.map((day) => (
-          <section className="log-day" key={day.key}>
-            <h2 className="log-day-title">
-              <span>{day.label}</span>
-              <span className="log-day-count">{`${day.logs.length} 条`}</span>
-            </h2>
-            <div className="card log-card">
-              <ul className="log-list">
-                {day.logs.map((log) => (
-                  <LogItem key={log.id} log={log} now={now} timezone={timezone} />
-                ))}
-              </ul>
-            </div>
-          </section>
-        ))}
-        {pager ? (
-          <div className={state.logPages > 1 ? "card log-pager-card" : "log-pager-plain"}>{pager}</div>
-        ) : null}
+        <div className="lg-timeline">
+          {days.map((day) => {
+            const parts = day.key.split("-");
+            const dayNum = String(Number(parts[2]) || parts[2]);
+            const shortDate = `${parts[1]}/${parts[2]}`;
+            const isRelative = day.label === "今天" || day.label === "昨天";
+            const railLabel = isRelative ? day.label : day.label.replace(/\d+日$/, "");
+            const daySub = isRelative ? `${shortDate} · ${day.logs.length} 条` : `${day.logs.length} 条`;
+            return (
+              <section className="lg-day" key={day.key}>
+                <div className="lg-day-rail">
+                  <div className="lg-day-num num">{dayNum}</div>
+                  <div className="lg-day-label">{railLabel}</div>
+                  <div className="lg-day-sub num">{daySub}</div>
+                </div>
+                <div className="card lg-card">
+                  <ul>
+                    {day.logs.map((log) => (
+                      <LogItem key={log.id} log={log} now={now} timezone={timezone} />
+                    ))}
+                  </ul>
+                </div>
+              </section>
+            );
+          })}
+        </div>
+        {pager ? <div style={{ marginTop: 18 }}>{pager}</div> : null}
       </>
     );
   }

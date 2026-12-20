@@ -6,11 +6,13 @@ import {
   type ReactNode,
 } from "react";
 import { toast } from "@/app/feedback";
+import { Icon, type IconName } from "@/app/icons";
 import { getState, useAppState } from "@/app/store";
 import type { AccountInfo, NotifyCatalogItem, Settings } from "@/app/types";
 import { PageHead } from "@/components/PagePrimitives";
+import { SlidingTabs } from "@/components/SlidingTabs";
 import { Button } from "@/components/ui/button";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Tabs, TabsContent } from "@/components/ui/tabs";
 import { AboutPanel } from "./AboutPanel";
 import { SchedulePanel } from "./SchedulePanel";
 import { SecurityPanel } from "./SecurityPanel";
@@ -18,6 +20,13 @@ import { TriggerPanel } from "./TriggerPanel";
 import { saveSettings, storeSettingsTab, storedSettingsTab } from "./actions";
 import { SETTINGS_TABS } from "./constants";
 import { buildFormState, validateAndBuildPayload, type SettingsFormState } from "./form";
+
+const SETTINGS_TAB_ICONS: Record<string, IconName> = {
+  schedule: "clock",
+  trigger: "terminal",
+  security: "target",
+  about: "info",
+};
 
 function SettingsPanel({
   id,
@@ -33,7 +42,7 @@ function SettingsPanel({
       value={id}
       forceMount
       hidden={!active}
-      className="settings-panel"
+      className="st-panel"
       id={`settings-panel-${id}`}
       aria-labelledby={`settings-tab-${id}`}
       data-panel={id}
@@ -106,22 +115,25 @@ export function SettingsView() {
   };
 
   return (
-    <Tabs value={activeTab} onValueChange={activate} className="page-narrow page-settings">
-      <PageHead title="设置" description="执行时间、消息指令与登录安全。保存后立即生效。" />
-      <TabsList className="tabbar" aria-label="设置分组">
-        {SETTINGS_TABS.map((tab) => (
-          <TabsTrigger
-            key={tab.id}
-            value={tab.id}
-            className={`tab${activeTab === tab.id ? " is-active" : ""}`}
-            id={`settings-tab-${tab.id}`}
-            data-tab={tab.id}
-          >
-            {tab.title}
-          </TabsTrigger>
-        ))}
-      </TabsList>
-      <div className="card settings-card">
+    <Tabs value={activeTab} onValueChange={activate} className="page-settings">
+      <PageHead eyebrow="系统" title="设置" description="执行时间、消息指令与登录安全。保存后立即生效。" />
+      <SlidingTabs
+        className="st-tabs"
+        indicatorClassName="st-tab-indicator"
+        itemClassName="st-tab"
+        activeItemClassName="is-active"
+        role="tablist"
+        ariaLabel="设置分组"
+        activeKey={activeTab}
+        items={SETTINGS_TABS.map((tab) => ({
+          key: tab.id,
+          id: `settings-tab-${tab.id}`,
+          label: tab.title,
+          icon: <Icon name={SETTINGS_TAB_ICONS[tab.id] || "info"} size={15} />,
+        }))}
+        onChange={activate}
+      />
+      <div className="card st-card">
         <form className="settings-form" id="settings-form" noValidate onSubmit={handleSubmit}>
           <div className="settings-panels">
             <SettingsPanel id="schedule" active={activeTab === "schedule"}>
@@ -143,12 +155,14 @@ export function SettingsView() {
               <AboutPanel />
             </SettingsPanel>
           </div>
-          <div className="form-actions form-actions-sticky">
+          <div className="st-actions">
             <Button type="button" onClick={handleReset}>
-              撤销更改
+              <Icon name="refresh" size={15} />
+              <span>撤销更改</span>
             </Button>
             <Button variant="primary" type="submit" loading={saving}>
-              保存设置
+              <Icon name="check" size={15} />
+              <span>保存设置</span>
             </Button>
           </div>
         </form>

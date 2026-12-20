@@ -4,7 +4,7 @@ import { describeSteps, serverNow, timezoneOffset } from "@/app/format";
 import { Icon } from "@/app/icons";
 import { getState, setState, useAppState } from "@/app/store";
 import type { Target, Task } from "@/app/types";
-import { Banner, EmptyState, PageHead, SectionCard } from "@/components/PagePrimitives";
+import { EmptyState, PageHead } from "@/components/PagePrimitives";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -72,26 +72,32 @@ function SelectionBar({ visible }: { visible: Task[] }) {
       <span className="selection-count">{count ? `已选 ${count} 个` : "勾选要删除的任务"}</span>
       <div className="selection-actions">
         <Button size="sm" type="button" onClick={toggleAll}>
-          {allSelected ? "取消全选" : `全选本页 ${visible.length} 个`}
+          <Icon name={allSelected ? "x" : "check"} size={14} />
+          <span>{allSelected ? "取消全选" : `全选本页 ${visible.length} 个`}</span>
         </Button>
         <Button size="sm" type="button" disabled={!count} onClick={() => openBatchGroupDialog()}>
-          设为分组…
+          <Icon name="list" size={14} />
+          <span>设为分组…</span>
         </Button>
         <Button size="sm" type="button" disabled={!count} onClick={() => void batchToggleEnabled(true)}>
-          全部启用
+          <Icon name="power" size={14} />
+          <span>全部启用</span>
         </Button>
         <Button size="sm" type="button" disabled={!count} onClick={() => void batchToggleEnabled(false)}>
-          全部停用
+          <Icon name="power" size={14} />
+          <span>全部停用</span>
         </Button>
         <Button size="sm" variant="danger" type="button" disabled={!count} onClick={() => void deleteSelectedTasks()}>
-          {count ? `删除所选（${count}）` : "删除所选"}
+          <Icon name="trash" size={14} />
+          <span>{count ? `删除所选（${count}）` : "删除所选"}</span>
         </Button>
         <Button
           size="sm"
           type="button"
           onClick={() => setState({ taskSelectMode: false, taskSelection: new Set<number>() })}
         >
-          退出选择
+          <Icon name="x" size={14} />
+          <span>退出选择</span>
         </Button>
       </div>
     </div>
@@ -219,58 +225,39 @@ export function TasksPage() {
   })();
 
   const header = (
-    <div className="page-head">
-      <div className="page-head-text">
-        <h1 className="page-title">任务</h1>
-        <p className="page-desc">{description}</p>
-      </div>
-      <div className="page-actions">
-        <div className="task-search-group" role="search">
-          <Input
-            className="task-search"
-            id="task-search"
-            type="search"
-            placeholder="搜索任务"
-            aria-label="搜索任务"
-            value={taskSearch}
-            onChange={(event) => onSearchChange(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key !== "Enter") return;
-              event.preventDefault();
-              applySearchNow();
-            }}
-          />
-          <Button variant="ghost" type="button" className="task-search-btn" onClick={applySearchNow}>
-            <Icon name="search" size={15} />
-            <span>查询</span>
-          </Button>
-        </div>
-        {tasks.length ? (
-          <>
-            <Button
-              variant="ghost"
-              type="button"
-              onClick={(event) => void runAll(event.currentTarget, activeKey, activeLabel)}
-            >
-              <Icon name="bolt" size={15} />
-              <span>{activeKey ? `执行「${activeLabel}」` : "执行全部"}</span>
-            </Button>
-            <Button
-              variant="ghost"
-              type="button"
-              onClick={() =>
-                setState((current) => ({
-                  taskSelectMode: !current.taskSelectMode,
-                  taskSelection: current.taskSelectMode ? new Set<number>() : current.taskSelection,
-                }))
-              }
-            >
-              <Icon name={selectMode ? "x" : "list"} size={15} />
-              <span>{selectMode ? "退出选择" : "批量操作"}</span>
-            </Button>
-          </>
-        ) : null}
-        <DropdownMenu>
+    <PageHead
+      eyebrow="自动化"
+      title="任务"
+      description={description}
+      actions={[
+        ...(tasks.length
+          ? [
+              <Button
+                key="run-all"
+                variant="ghost"
+                type="button"
+                onClick={(event) => void runAll(event.currentTarget, activeKey, activeLabel)}
+              >
+                <Icon name="bolt" size={15} />
+                <span>{activeKey ? `执行「${activeLabel}」` : "执行全部"}</span>
+              </Button>,
+              <Button
+                key="select"
+                variant="ghost"
+                type="button"
+                onClick={() =>
+                  setState((current) => ({
+                    taskSelectMode: !current.taskSelectMode,
+                    taskSelection: current.taskSelectMode ? new Set<number>() : current.taskSelection,
+                  }))
+                }
+              >
+                <Icon name={selectMode ? "x" : "list"} size={15} />
+                <span>{selectMode ? "退出选择" : "批量操作"}</span>
+              </Button>,
+            ]
+          : []),
+        <DropdownMenu key="more">
           <DropdownMenuTrigger asChild>
             <Button ref={moreBtnRef} variant="ghost" type="button" aria-label="更多操作">
               <Icon name="more" size={16} strokeWidth={2.2} />
@@ -293,13 +280,13 @@ export function TasksPage() {
               </DropdownMenuItem>
             ) : null}
           </DropdownMenuContent>
-        </DropdownMenu>
-        <Button variant="primary" type="button" onClick={() => openEditor(null)}>
+        </DropdownMenu>,
+        <Button key="new" variant="primary" type="button" onClick={() => openEditor(null)}>
           <Icon name="plus" size={15} />
           <span>新建任务</span>
-        </Button>
-      </div>
-    </div>
+        </Button>,
+      ]}
+    />
   );
 
   if (!tasks.length) {
@@ -317,7 +304,10 @@ export function TasksPage() {
                 <span>新建任务</span>
               </Button>,
               <Button key="guide" variant="subtle" asChild>
-                <a href="#/settings">看看指令怎么写</a>
+                <a href="#/settings">
+                  <Icon name="arrowRight" size={15} />
+                  <span>看看指令怎么写</span>
+                </a>
               </Button>,
             ]}
           />
@@ -333,12 +323,16 @@ export function TasksPage() {
     <>
       {header}
       {duplicates.length ? (
-        <Banner kind="warn">
-          <strong>{`有 ${duplicates.length} 组任务的设置一模一样`}</strong>
-          <p>{`${duplicates.map((group) => `#${group.map((task) => task.id).join(" / #")}`).join("；")} 会同时触发、重复发送，建议只保留一个。`}</p>
-        </Banner>
+        <div className="banner">
+          <Icon name="alert" size={15} />
+          <div>
+            <strong>{`有 ${duplicates.length} 组任务的设置一模一样`}</strong>
+            <p>{`${duplicates.map((group) => `#${group.map((task) => task.id).join(" / #")}`).join("；")} 会同时触发、重复发送，建议只保留一个。`}</p>
+          </div>
+        </div>
       ) : null}
-      <div className="tasks-layout">
+
+      <div className="tk-toolbar">
         <TaskGroupRail
           groups={groups.items}
           activeKey={activeKey}
@@ -348,57 +342,72 @@ export function TasksPage() {
           }}
           onRename={(item) => openGroupRename(item)}
         />
-        <div className="tasks-main">
-          <div className="card table-card">
-            <div className="table-wrap">
-              {visible.length ? (
-                <div className="task-cards" role="list">
-                  {visible.map((task) => (
-                    <TaskCard
-                      key={task.id}
-                      task={task}
-                      selecting={selectMode}
-                      selected={selectMode && selection.has(task.id)}
-                      tz={tz}
-                      now={now}
-                      onRowClick={() => {
-                        if (selectMode) toggleSelected(task.id);
-                        else void openTaskDetail(task);
-                      }}
-                      onToggleSelect={(checked) => toggleSelected(task.id, checked)}
-                    />
-                  ))}
-                </div>
-              ) : (
-                <EmptyState
-                  iconName="list"
-                  title={appliedSearch.trim() ? "没有匹配的任务" : "这个分组还没有任务"}
-                  text={
-                    appliedSearch.trim()
-                      ? `试试别的关键字，或者把「${appliedSearch.trim()}」清掉。`
-                      : "在编辑器里给任务填上分组名，它就会出现在这里。"
-                  }
-                  actions={
-                    appliedSearch.trim()
-                      ? [
-                          <Button key="clear" variant="subtle" type="button" onClick={clearSearch}>
-                            <span>清空搜索</span>
-                          </Button>,
-                        ]
-                      : [
-                          <Button key="new" variant="primary" type="button" onClick={() => openEditor(null)}>
-                            <Icon name="plus" size={15} />
-                            <span>新建任务</span>
-                          </Button>,
-                        ]
-                  }
-                />
-              )}
-            </div>
-          </div>
-          {selectMode ? <SelectionBar visible={visible} /> : null}
-        </div>
+        <Input
+          icon={<Icon name="search" size={15} />}
+          wrapClassName="tk-search"
+          id="task-search"
+          type="search"
+          placeholder="搜索任务名、目标或动作"
+          aria-label="搜索任务"
+          value={taskSearch}
+          onChange={(event) => onSearchChange(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key !== "Enter") return;
+            event.preventDefault();
+            applySearchNow();
+          }}
+        />
       </div>
+
+      {visible.length ? (
+        <div className="tk-grid" role="list">
+          {visible.map((task, index) => (
+            <TaskCard
+              key={task.id}
+              task={task}
+              selecting={selectMode}
+              selected={selectMode && selection.has(task.id)}
+              featured={index === 0 && visible.length > 1}
+              tz={tz}
+              now={now}
+              onRowClick={() => {
+                if (selectMode) toggleSelected(task.id);
+                else void openTaskDetail(task);
+              }}
+              onToggleSelect={(checked) => toggleSelected(task.id, checked)}
+            />
+          ))}
+        </div>
+      ) : (
+        <div className="card card-pad">
+          <EmptyState
+            iconName="list"
+            title={appliedSearch.trim() ? "没有匹配的任务" : "这个分组还没有任务"}
+            text={
+              appliedSearch.trim()
+                ? `试试别的关键字，或者把「${appliedSearch.trim()}」清掉。`
+                : "在编辑器里给任务填上分组名，它就会出现在这里。"
+            }
+            actions={
+              appliedSearch.trim()
+                ? [
+                    <Button key="clear" variant="subtle" type="button" onClick={clearSearch}>
+                      <Icon name="x" size={15} />
+                      <span>清空搜索</span>
+                    </Button>,
+                  ]
+                : [
+                    <Button key="new" variant="primary" type="button" onClick={() => openEditor(null)}>
+                      <Icon name="plus" size={15} />
+                      <span>新建任务</span>
+                    </Button>,
+                  ]
+            }
+          />
+        </div>
+      )}
+
+      {selectMode ? <SelectionBar visible={visible} /> : null}
     </>
   );
 }

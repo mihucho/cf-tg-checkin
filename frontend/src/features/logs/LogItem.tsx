@@ -2,7 +2,7 @@ import { useState } from "react";
 import { api } from "@/app/api";
 import { toast } from "@/app/feedback";
 import { formatFullTime, formatRelative, toMillis } from "@/app/format";
-import { Icon } from "@/app/icons";
+import { Icon, type IconName } from "@/app/icons";
 import { getState, setState, useAppState } from "@/app/store";
 import type { LogEntry } from "@/app/types";
 import { Button } from "@/components/ui/button";
@@ -16,7 +16,7 @@ interface LogItemProps {
   timezone: number;
 }
 
-/** 单条日志行：状态点 / 消息 / 元信息 / 可展开详情与修复动作 */
+/** 单条日志行：状态点 / 消息与元信息 / 时间 / 可展开详情与修复动作 */
 export function LogItem({ log, now, timezone }: LogItemProps) {
   const expandedLogs = useAppState((state) => state.expandedLogs);
   const [retrying, setRetrying] = useState(false);
@@ -35,6 +35,7 @@ export function LogItem({ log, now, timezone }: LogItemProps) {
         : `${log.durationMs}ms`
       : null;
   const fix = log.ok ? null : logFixAction(log);
+  const fixIcon: IconName = fix?.retry ? "refresh" : fix?.taskId ? "pencil" : "arrowRight";
   const detailId = `log-detail-${id}`;
   const expandable = Boolean(hasDetail || fix);
 
@@ -76,34 +77,35 @@ export function LogItem({ log, now, timezone }: LogItemProps) {
   const head = (
     <>
       <span className={`dot ${dotClass}`} title={levelText} />
-      <span className="log-msg">
-        {log.message || "（无消息）"}
-        {log.ok ? null : <span className="log-level">{levelText}</span>}
-      </span>
-      <span className="log-meta">
-        <span className="log-task">{log.taskName || "系统"}</span>
-        {sourceLabel ? <span className="log-src">{sourceLabel}</span> : null}
-        {duration ? <span className="log-dur num">{duration}</span> : null}
-        <span className="log-sep" aria-hidden="true">·</span>
-        <span className="num log-time" title={formatFullTime(at, timezone)} data-relative={at ? String(at) : ""}>
-          {at ? formatRelative(at, now) : "—"}
+      <span className="lg-main">
+        <span className="lg-msg">
+          <span className="lg-msg-text">{log.message || "（无消息）"}</span>
+          {log.ok ? null : <span className="lg-level">{levelText}</span>}
         </span>
-        <span className="log-chevron-slot" aria-hidden="true">
-          {expandable ? (
-            <Icon name="chevron" size={14} className={`log-chevron${expanded ? " is-open" : ""}`} />
-          ) : null}
+        <span className="lg-sub">
+          <span>{log.taskName || "系统"}</span>
+          {sourceLabel ? <span className="tag">{sourceLabel}</span> : null}
+          {duration ? <span className="num">{duration}</span> : null}
         </span>
       </span>
+      <span className="lg-time num" title={formatFullTime(at, timezone)} data-relative={at ? String(at) : ""}>
+        {at ? formatRelative(at, now) : "—"}
+      </span>
+      {expandable ? (
+        <Icon name="chevron" size={14} className={`lg-chev${expanded ? " is-open" : ""}`} />
+      ) : (
+        <span aria-hidden="true" />
+      )}
     </>
   );
 
   return (
-    <li className="log-item">
+    <li className="lg-item">
       {expandable ? (
         <Button
           variant="bare"
-          className="log-head is-expandable"
           type="button"
+          className="lg-row"
           aria-expanded={expanded}
           aria-controls={detailId}
           onClick={toggle}
@@ -111,16 +113,15 @@ export function LogItem({ log, now, timezone }: LogItemProps) {
           {head}
         </Button>
       ) : (
-        <div className="log-head">{head}</div>
+        <div className="lg-row is-static">{head}</div>
       )}
       {expandable ? (
-        <div className="log-detail-wrap" id={detailId} hidden={!expanded}>
-          {hasDetail ? <pre className="log-detail">{String(log.detail)}</pre> : null}
+        <div className="lg-detail" id={detailId} hidden={!expanded}>
+          {hasDetail ? <pre>{String(log.detail)}</pre> : null}
           {fix ? (
-            <div className="log-actions">
+            <div className="lg-fix-row">
               <Button
                 size="sm"
-                className="log-fix"
                 type="button"
                 loading={retrying}
                 onClick={(event) => {
@@ -128,7 +129,8 @@ export function LogItem({ log, now, timezone }: LogItemProps) {
                   void handleFix();
                 }}
               >
-                {fix.label}
+                <Icon name={fixIcon} size={14} />
+                <span>{fix.label}</span>
               </Button>
             </div>
           ) : null}

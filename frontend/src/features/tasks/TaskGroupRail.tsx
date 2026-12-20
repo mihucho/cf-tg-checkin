@@ -1,5 +1,6 @@
 import { Icon } from "@/app/icons";
 import { Button } from "@/components/ui/button";
+import { SlidingTabs } from "@/components/SlidingTabs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { TaskGroupItem } from "./group";
 
@@ -10,44 +11,56 @@ interface TaskGroupRailProps {
   onRename: (item: TaskGroupItem) => void;
 }
 
-/** 左侧分组栏：始终渲染（未分组常显，可以在这里改名） */
+/** 任务分组：横向胶囊筛选，未分组不可改名 */
 export function TaskGroupRail({ groups, activeKey, onSelect, onRename }: TaskGroupRailProps) {
   return (
-    <aside className="group-rail" aria-label="任务分组">
-      <div className="group-rail-title">分组</div>
-      {groups.map((item) => {
-        const isAll = item.key === "";
+    <SlidingTabs
+      activeKey={activeKey || "all"}
+      className="tk-groups"
+      indicatorClassName="tk-gpill-indicator"
+      role="tablist"
+      ariaLabel="任务分组"
+      items={groups.map((item) => ({
+        key: item.key || "all",
+        label: item.label,
+        icon: <Icon name="list" size={13} />,
+        badge: <span className="tk-gpill-count num">{String(item.count)}</span>,
+      }))}
+      renderItem={(item, { active, ref, hoverProps }) => {
+        const isAll = item.key === "all";
+        const group = groups.find((entry) => (entry.key || "all") === item.key);
         return (
-          <div key={item.key} className={`group-rail-row${activeKey === item.key ? " is-active" : ""}`}>
+          <span ref={ref} {...hoverProps} className={`tk-gpill-wrap${active ? " is-active" : ""}`}>
             <Button
               variant="bare"
-              className="group-rail-item"
               type="button"
-              aria-pressed={activeKey === item.key}
-              onClick={() => onSelect(item.key)}
+              className="tk-gpill-main"
+              aria-pressed={active}
+              onClick={() => onSelect(isAll ? "" : item.key)}
             >
-              <span className="group-rail-name cell-trunc">{item.label}</span>
-              <span className="group-rail-count num">{String(item.count)}</span>
+              {item.icon}
+              <span className="cell-trunc">{item.label}</span>
+              {item.badge}
             </Button>
-            {isAll ? null : (
+            {isAll || !group ? null : (
               <Tooltip>
                 <TooltipTrigger asChild>
                   <Button
-                    variant="icon"
-                    className="group-rail-rename"
+                    variant="bare"
                     type="button"
-                    aria-label={`重命名「${item.label}」`}
-                    onClick={() => onRename(item)}
+                    className="tk-gpill-rename"
+                    aria-label={`重命名「${group.label}」`}
+                    onClick={() => onRename(group)}
                   >
-                    <Icon name="pencil" size={13} />
+                    <Icon name="pencil" size={12} />
                   </Button>
                 </TooltipTrigger>
-                <TooltipContent>{`重命名「${item.label}」`}</TooltipContent>
+                <TooltipContent>{`重命名「${group.label}」`}</TooltipContent>
               </Tooltip>
             )}
-          </div>
+          </span>
         );
-      })}
-    </aside>
+      }}
+    />
   );
 }

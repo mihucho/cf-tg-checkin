@@ -587,7 +587,7 @@ export async function loadLogs({ silent = false }: { silent?: boolean } = {}): P
 }
 
 export async function reloadLogsFromFirstPage(): Promise<void> {
-  setState({ logPage: 1, logs: null });
+  setState({ logPage: 1 });
   await loadLogs({ silent: true });
 }
 

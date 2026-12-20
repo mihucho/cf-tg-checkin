@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Icon } from "@/app/icons";
 import type { NotifyCatalogItem, Settings } from "@/app/types";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -355,7 +356,8 @@ export function SecurityPanel({ form, update, settings, catalog }: SecurityPanel
       />
       <div className="notify-test">
         <Button size="sm" type="button" loading={testing} onClick={() => void handleTest()}>
-          发送测试通知
+          <Icon name="bolt" size={15} />
+          <span>发送测试通知</span>
         </Button>
         <span className="field-hint">
           直接用表单里当前填的值发一条（不用先保存），能立刻看出地址/加签/关键词对不对。

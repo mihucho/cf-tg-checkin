@@ -12,6 +12,7 @@ import {
   timezoneOffset,
   toMillis,
 } from "@/app/format";
+import { Icon } from "@/app/icons";
 import { setState, useAppState } from "@/app/store";
 import type { LogEntry, Task } from "@/app/types";
 import { Button } from "@/components/ui/button";
@@ -157,7 +158,8 @@ function TaskDetailFooter({ task }: { task: Task }) {
           });
         }}
       >
-        复制指令
+        <Icon name="copy" size={15} />
+        <span>复制指令</span>
       </Button>
       <Button
         type="button"
@@ -168,7 +170,8 @@ function TaskDetailFooter({ task }: { task: Task }) {
           void reloadLogsFromFirstPage();
         }}
       >
-        查看全部日志
+        <Icon name="list" size={15} />
+        <span>查看全部日志</span>
       </Button>
       <Button
         type="button"
@@ -177,10 +180,12 @@ function TaskDetailFooter({ task }: { task: Task }) {
           openEditor(task);
         }}
       >
-        编辑
+        <Icon name="pencil" size={15} />
+        <span>编辑</span>
       </Button>
       <Button type="button" variant="primary" onClick={() => openLiveRun(task)}>
-        立即执行
+        <Icon name="play" size={15} />
+        <span>立即执行</span>
       </Button>
     </div>
   );

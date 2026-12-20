@@ -982,7 +982,8 @@ function TaskEditorDialog({
                     title={template.desc}
                     onClick={apply}
                   >
-                    {template.name}
+                    <Icon name="terminal" size={12} />
+                    <span>{template.name}</span>
                   </Button>
                 );
               }
@@ -995,7 +996,8 @@ function TaskEditorDialog({
                     title={template.command}
                     onClick={apply}
                   >
-                    {template.name}
+                    <Icon name="terminal" size={12} />
+                    <span>{template.name}</span>
                   </Button>
                   <Button
                     variant="bare"
@@ -1006,7 +1008,7 @@ function TaskEditorDialog({
                       void removeTemplate(template.id).then(() => closeModal());
                     }}
                   >
-                    ×
+                    <Icon name="x" size={12} />
                   </Button>
                 </span>
               );
@@ -1186,7 +1188,8 @@ function TaskEditorDialog({
                   }))
                 }
               >
-                {`+ ${type.label}`}
+                <Icon name="plus" size={13} />
+                <span>{type.label}</span>
               </Button>
             ))}
           </div>
@@ -1290,7 +1293,8 @@ function TaskEditorDialog({
             if (text) await copyText(text, "指令已复制");
           }}
         >
-          复制
+          <Icon name="copy" size={14} />
+          <span>复制</span>
         </Button>
         <Button
           size="sm"
@@ -1299,7 +1303,8 @@ function TaskEditorDialog({
             void saveTemplateFromCommand(model.name.trim() || "我的模板", command);
           }}
         >
-          存为模板
+          <Icon name="plus" size={14} />
+          <span>存为模板</span>
         </Button>
       </div>
     </div>
@@ -1325,7 +1330,12 @@ export function openTaskEditor(options: TaskEditorOptions = {}): void {
     footer: createElement(
       "div",
       { className: "dialog-actions" },
-      createElement(Button, { type: "button", onClick: () => controller.cancel() }, "取消"),
+      createElement(
+        Button,
+        { type: "button", onClick: () => controller.cancel() },
+        createElement(Icon, { name: "x", size: 15 }),
+        "取消",
+      ),
       createElement(
         Button,
         {
@@ -1333,6 +1343,7 @@ export function openTaskEditor(options: TaskEditorOptions = {}): void {
           variant: "primary",
           onClick: (event: React.MouseEvent<HTMLButtonElement>) => controller.save(event.currentTarget),
         },
+        createElement(Icon, { name: "check", size: 15 }),
         "保存任务",
       ),
     ),

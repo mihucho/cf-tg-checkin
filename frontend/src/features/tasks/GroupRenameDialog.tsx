@@ -1,6 +1,7 @@
 import { createElement, useEffect, useRef, useState } from "react";
 import { api } from "@/app/api";
 import { closeModal, openModal, toast, withLoading } from "@/app/feedback";
+import { Icon } from "@/app/icons";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -93,7 +94,12 @@ export function openGroupRename(item: TaskGroupItem): void {
     footer: createElement(
       "div",
       { className: "dialog-actions" },
-      createElement(Button, { type: "button", onClick: () => closeModal() }, "取消"),
+      createElement(
+        Button,
+        { type: "button", onClick: () => closeModal() },
+        createElement(Icon, { name: "x", size: 15 }),
+        "取消",
+      ),
       createElement(
         Button,
         {
@@ -104,6 +110,7 @@ export function openGroupRename(item: TaskGroupItem): void {
             void withLoading(button, () => controller.submit());
           },
         },
+        createElement(Icon, { name: "check", size: 15 }),
         isUngrouped ? "全部分到这个分组" : "重命名",
       ),
     ),

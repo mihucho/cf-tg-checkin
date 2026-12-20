@@ -1,4 +1,5 @@
 import { useAppState } from "@/app/store";
+import { Icon } from "@/app/icons";
 import type { TaskTemplate } from "@/app/types";
 import { withLoading } from "@/app/feedback";
 import { Button } from "@/components/ui/button";
@@ -29,7 +30,8 @@ export function TemplateChips() {
                 void withLoading(button, () => openTemplate(template));
               }}
             >
-              {template.name}
+              <Icon name="terminal" size={12} />
+              <span>{template.name}</span>
             </Button>
             <Button
               variant="bare"
@@ -40,7 +42,7 @@ export function TemplateChips() {
                 void removeTemplate(template.id);
               }}
             >
-              ×
+              <Icon name="x" size={12} />
             </Button>
           </span>
         ) : (
@@ -55,7 +57,8 @@ export function TemplateChips() {
               void withLoading(button, () => openTemplate(template));
             }}
           >
-            {template.name}
+            <Icon name="terminal" size={12} />
+            <span>{template.name}</span>
           </Button>
         ),
       )}

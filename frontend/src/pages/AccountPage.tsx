@@ -1,5 +1,6 @@
 import { useAppState } from "@/app/store";
 import type { AccountInfo } from "@/app/types";
+import { formatRelative } from "@/app/format";
 import { Icon } from "@/app/icons";
 import { Banner, PageHead } from "@/components/PagePrimitives";
 import { Button } from "@/components/ui/button";
@@ -11,12 +12,12 @@ function AccountHelpCard() {
   return (
     <aside className="card account-help-card">
       <header className="card-head">
-        <div className="card-head-text">
+        <div>
           <h2 className="card-title">登录前准备</h2>
           <p className="card-desc">只需要一个 Telegram 账号和 my.telegram.org 应用。</p>
         </div>
       </header>
-      <div className="card-body account-help-body">
+      <div className="card-body">
         <ol className="account-help-list">
           <li>
             <span className="account-help-index num">1</span>
@@ -42,7 +43,7 @@ function AccountHelpCard() {
             </div>
           </li>
         </ol>
-        <Button variant="ghost" size="sm" asChild>
+        <Button size="sm" asChild>
           <a href="https://my.telegram.org" target="_blank" rel="noopener noreferrer">
             <span>打开 my.telegram.org</span>
             <Icon name="arrowRight" size={14} />
@@ -56,6 +57,41 @@ function AccountHelpCard() {
   );
 }
 
+function ConnectionCard({ account }: { account: AccountInfo }) {
+  const connected = Boolean(account.connected);
+  return (
+    <aside className="card">
+      <header className="card-head">
+        <div>
+          <h2 className="card-title">连接信息</h2>
+          <p className="card-desc">Telegram 连接按需建立。</p>
+        </div>
+      </header>
+      <dl className="ac-kv-list">
+        <div className="ac-kv-row">
+          <dt>连接方式</dt>
+          <dd>按需连接，操作完成后断开</dd>
+        </div>
+        <div className="ac-kv-row">
+          <dt>数据中心</dt>
+          <dd className="num">{account.dc ? `DC ${account.dc}` : "—"}</dd>
+        </div>
+        <div className="ac-kv-row">
+          <dt>上次连接</dt>
+          <dd>{account.lastConnectedAt ? formatRelative(account.lastConnectedAt) : "还没连过"}</dd>
+        </div>
+        <div className="ac-kv-row">
+          <dt>当前状态</dt>
+          <dd>
+            <span className={`dot ${connected ? "ok" : "idle"}`} />
+            {connected ? "正在与 Telegram 通信" : "空闲（正常）"}
+          </dd>
+        </div>
+      </dl>
+    </aside>
+  );
+}
+
 export function AccountPage() {
   const account: AccountInfo = useAppState((state) => state.data?.account) || {};
   const accountStep = useAppState((state) => state.accountStep);
@@ -65,6 +101,7 @@ export function AccountPage() {
   const signedIn = Boolean(account.signedIn && account.me);
   const header = (
     <PageHead
+      eyebrow="Telegram"
       title="账号"
       description={
         signedIn
@@ -79,10 +116,13 @@ export function AccountPage() {
 
   if (signedIn) {
     return (
-      <div className="page-narrow page-account">
+      <div className="page-account">
         {header}
         {lastErrorBanner}
-        <ProfileCard account={account} />
+        <div className="ac-grid">
+          <ProfileCard account={account} />
+          <ConnectionCard account={account} />
+        </div>
       </div>
     );
   }
@@ -98,17 +138,18 @@ export function AccountPage() {
           type="button"
           onClick={() => continueLogin(pending.stage)}
         >
-          继续登录
+          <Icon name="arrowRight" size={14} />
+          <span>继续登录</span>
         </Button>
       </Banner>
     ) : null;
 
   return (
-    <div className="page-narrow page-account">
+    <div className="page-account">
       {header}
       {lastErrorBanner}
       {pendingBanner}
-      <div className="account-layout account-auth-layout">
+      <div className="ac-grid">
         <AccountWizard
           account={account}
           step={accountStep}

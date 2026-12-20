@@ -6,6 +6,7 @@ import {
   setupTurnstile,
 } from "@/app/actions";
 import { formatBuild } from "@/app/format";
+import { Icon } from "@/app/icons";
 import { setState, useAppState } from "@/app/store";
 import { Brand } from "@/components/Brand";
 import { Banner } from "@/components/PagePrimitives";
@@ -91,6 +92,7 @@ export function LoginPage() {
             disabled={disabled}
             aria-disabled={disabled}
           >
+            <Icon name="arrowRight" size={16} />
             <span>登录</span>
           </Button>
           <p className="form-error" id="login-error" role="alert" hidden={!loginError}>{loginError}</p>

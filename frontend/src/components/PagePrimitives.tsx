@@ -3,10 +3,12 @@ import { Icon, type IconName } from "@/app/icons";
 import { cn } from "@/lib/utils";
 
 export function PageHead({
+  eyebrow,
   title,
   description,
   actions,
 }: {
+  eyebrow?: ReactNode;
   title: ReactNode;
   description?: ReactNode;
   actions?: ReactNode[];
@@ -14,6 +16,7 @@ export function PageHead({
   return (
     <div className="page-head">
       <div className="page-head-text">
+        {eyebrow ? <span className="eyebrow">{eyebrow}</span> : null}
         <h1 className="page-title">{title}</h1>
         {description ? <p className="page-desc">{description}</p> : null}
       </div>

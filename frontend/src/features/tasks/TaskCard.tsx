@@ -22,9 +22,8 @@ import { cloneTask, deleteTask, openEditor, openTaskDetail, runTask, toggleTask 
  * 所以这里必须用 Element 判断。
  */
 function isInteractiveClick(event: MouseEvent): boolean {
-  const target = event.target;
-  if (!(target instanceof Element)) return false;
-  return Boolean(target.closest("button, a, input, select, textarea, label, [data-no-row-click]"));
+  if (!(event.target instanceof Element)) return false;
+  return Boolean(event.target.closest("button, a, input, select, textarea, label, [data-no-row-click]"));
 }
 
 interface TaskCardProps {
@@ -33,6 +32,7 @@ interface TaskCardProps {
   selected: boolean;
   tz: number;
   now: number;
+  featured?: boolean;
   onRowClick: () => void;
   onToggleSelect: (checked: boolean) => void;
 }
@@ -40,11 +40,11 @@ interface TaskCardProps {
 /**
  * 一个任务一张卡片。
  *
- * 一张卡片一行，字段按"重要 → 次要"排：
- * 第一行：状态点 + 任务名 + 徽章 + 操作按钮
- * 第二行：#编号 · 目标（带类型徽章）· 多目标
- * 第三行：调度 · 下次执行 · 最近结果
- * 第四行：动作摘要
+ * 字段按"重要 → 次要"排：
+ * 第一行：状态点 + 任务名 + 结果/来源徽章 + 操作按钮
+ * 第二行：目标（带类型徽章 / 附加目标 / 话题 / 编号）
+ * 第三行：动作摘要
+ * 第四行：调度 + 下次执行倒计时
  */
 export function TaskCard({
   task,
@@ -52,16 +52,21 @@ export function TaskCard({
   selected,
   tz,
   now,
+  featured = false,
   onRowClick,
   onToggleSelect,
 }: TaskCardProps) {
   const moreBtnRef = useRef<HTMLButtonElement>(null);
   const target = task.target || {};
   const nextRunAt = toMillis(task.nextRunAt);
-  const extraTargets = (task.targets?.length ?? 0) > 1 ? `${task.targets?.length ? task.targets.length - 1 : 0} 个附加目标` : "";
+  const extraTargets = (task.targets?.length ?? 0) > 1 ? `+${(task.targets?.length ?? 1) - 1}` : "";
   const peerLabel = peerKindLabel(target.peerKind);
+  const hasResult = Boolean(task.lastResult);
   const ok = task.lastResult === "ok";
-  const cardClass = `task-card${task.enabled ? "" : " is-disabled"}${selected ? " is-selected" : ""} is-clickable`;
+  const cardClass = `tk-card${featured ? " is-featured" : ""}${task.enabled ? "" : " is-disabled"}${selected ? " is-selected" : ""}`;
+  const resultTitle =
+    (task.lastMessage || "") +
+    (Number(task.failStreak) > 0 ? `（已连续失败 ${task.failStreak} 次）` : "");
 
   return (
     <article
@@ -73,7 +78,7 @@ export function TaskCard({
         onRowClick();
       }}
     >
-      <div className="task-card-head">
+      <header className="tk-card-head">
         {selecting ? (
           <label className="cell-select" data-no-row-click="">
             <Checkbox
@@ -85,29 +90,17 @@ export function TaskCard({
             />
           </label>
         ) : null}
-        <span className={`dot ${task.enabled ? "ok" : "idle"}`} title={task.enabled ? "已启用" : "已停用"}></span>
-        <span className="task-card-name">{task.name || `任务 #${task.id}`}</span>
+        <span className={`dot ${task.enabled ? "ok" : "idle"}`} title={task.enabled ? "已启用" : "已停用"} />
+        <h3 className="tk-name">{task.name || `任务 #${task.id}`}</h3>
+        {hasResult ? (
+          <span className={`tag ${ok ? "tag-ok" : "tag-fail"}`} title={resultTitle || undefined}>
+            {ok ? "成功" : "失败"}
+          </span>
+        ) : null}
         {task.source === "trigger" ? <span className="tag">指令创建</span> : null}
-        {peerLabel ? <span className={`tag tag-peer is-${target.peerKind}`}>{peerLabel}</span> : null}
-        <span className="task-card-result">
-          {!task.lastResult ? (
-            <span className="muted">还没执行过</span>
-          ) : (
-            <div className="result-cell">
-              <span
-                className={`status ${ok ? "is-ok" : "is-fail"}`}
-                title={
-                  (task.lastMessage || "") +
-                  (Number(task.failStreak) > 0 ? `（已连续失败 ${task.failStreak} 次）` : "")
-                }
-              >
-                <span className={`dot ${ok ? "ok" : "fail"}`}></span>
-                <span>{ok ? "成功" : "失败"}</span>
-              </span>
-            </div>
-          )}
-        </span>
-        <div className="task-card-actions" data-no-row-click="">
+        {peerLabel ? <span className="tag tag-group">{peerLabel}</span> : null}
+        {!task.enabled ? <span className="tag">停用</span> : null}
+        <div className="tk-actions" data-no-row-click="">
           <Tooltip>
             <TooltipTrigger asChild>
               <Button
@@ -131,7 +124,7 @@ export function TaskCard({
                   <Button
                     ref={moreBtnRef}
                     variant="icon"
-                    className="task-card-more"
+                    className="tk-more"
                     type="button"
                     aria-label="更多操作"
                   >
@@ -179,40 +172,46 @@ export function TaskCard({
             </DropdownMenuContent>
           </DropdownMenu>
         </div>
-      </div>
-      <div className="task-card-meta">
-        <span className="task-card-id">#{task.id}</span>
-        <span className="task-card-target" title={targetLabel(target)}>
+      </header>
+
+      <div className="tk-target">
+        <span className="tk-target-main" title={targetLabel(target)}>
           {targetLabel(target)}
         </span>
-        {extraTargets ? <span className="tag">{`+${(task.targets?.length ?? 1) - 1}`}</span> : null}
-        {task.threadId ? <span className="task-card-thread">{`话题 ${task.threadId}`}</span> : null}
+        {extraTargets ? <span className="tag">{extraTargets}</span> : null}
+        {task.threadId ? <span className="tag">{`话题 ${task.threadId}`}</span> : null}
+        <span className="tk-id num">{`#${task.id}`}</span>
       </div>
-      <div className="task-card-foot">
-        <span className="task-card-schedule">{describeSchedule(task.schedule)}</span>
+
+      <div className="tk-steps" title={describeSteps(task.steps)}>
+        {describeSteps(task.steps)}
+      </div>
+
+      <footer className="tk-foot">
+        <span className="tk-sched">
+          <Icon name="clock" size={13} />
+          {describeSchedule(task.schedule)}
+        </span>
         {task.enabled ? (
           nextRunAt ? (
-            <span className="num" title={formatFullTime(nextRunAt, tz)}>
-              下次{" "}
+            <span className="tk-next num" title={formatFullTime(nextRunAt, tz)}>
               <span className={nextRunAt <= now ? "is-past" : undefined} data-countdown={String(nextRunAt)}>
                 {formatCountdown(nextRunAt - now)}
               </span>
             </span>
           ) : (
-            <span className="muted">未排期</span>
+            <span className="tk-next is-off">未排期</span>
           )
         ) : (
-          <span className="muted">已停用</span>
+          <span className="tk-next is-off">已停用</span>
         )}
-      </div>
-      <div className="task-card-steps" title={describeSteps(task.steps)}>
-        {describeSteps(task.steps)}
-      </div>
+      </footer>
+
       {task.lastDetail ? (
-        <Collapsible className="task-card-log" data-no-row-click="">
+        <Collapsible className="tk-log" data-no-row-click="">
           <CollapsibleTrigger className="task-card-log-trigger">本次步骤日志</CollapsibleTrigger>
           <CollapsibleContent>
-            <pre className="task-card-log-body">{task.lastDetail}</pre>
+            <pre className="tk-log-body">{task.lastDetail}</pre>
           </CollapsibleContent>
         </Collapsible>
       ) : null}

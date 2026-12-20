@@ -1,6 +1,7 @@
 import { createElement, useEffect, useRef, useState } from "react";
 import { closeModal, openModal, toast, withLoading } from "@/app/feedback";
 import { getState } from "@/app/store";
+import { Icon } from "@/app/icons";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -100,7 +101,12 @@ export function openBatchGroupDialog(): void {
     footer: createElement(
       "div",
       { className: "dialog-actions" },
-      createElement(Button, { type: "button", onClick: () => closeModal() }, "取消"),
+      createElement(
+        Button,
+        { type: "button", onClick: () => closeModal() },
+        createElement(Icon, { name: "x", size: 15 }),
+        "取消",
+      ),
       createElement(
         Button,
         {
@@ -110,6 +116,7 @@ export function openBatchGroupDialog(): void {
             void controller.submit(event.currentTarget);
           },
         },
+        createElement(Icon, { name: "check", size: 15 }),
         "应用",
       ),
     ),

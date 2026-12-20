@@ -34,7 +34,7 @@ function UpdateNotice() {
       aria-busy={checking || undefined}
       onClick={() => void recheck()}
     >
-      {checking ? <span className="spinner" aria-hidden="true" /> : null}
+      {checking ? <span className="spinner" aria-hidden="true" /> : <Icon name="refresh" size={13} />}
       {label}
     </Button>
   );
@@ -63,7 +63,8 @@ function UpdateNotice() {
         <span>{`有新版本 ${info.latest}（当前 ${info.current}）`}</span>
         {url ? (
           <a className="link" href={url} target="_blank" rel="noopener noreferrer">
-            查看更新
+            <span>查看更新</span>
+            <Icon name="arrowRight" size={13} />
           </a>
         ) : null}
         {linkButton("重新检查")}
@@ -155,6 +156,49 @@ function AboutVersion() {
   );
 }
 
+const SPARK_W = 560;
+const SPARK_H = 140;
+const SPARK_PAD_X = 30;
+const SPARK_TOP = 16;
+const SPARK_BASE = 125;
+
+interface SparkPoint {
+  x: number;
+  y: number;
+  value: number;
+}
+
+/** 把每日次数映射到 560×140 的曲线坐标系（顶部留出标签空间） */
+function sparkPoints(values: number[]): SparkPoint[] {
+  const maxVal = Math.max(1, ...values);
+  const count = values.length;
+  const usableWidth = SPARK_W - SPARK_PAD_X * 2;
+  return values.map((value, index) => ({
+    x: count <= 1 ? SPARK_W / 2 : SPARK_PAD_X + (index / (count - 1)) * usableWidth,
+    y: SPARK_BASE - (value / maxVal) * (SPARK_BASE - SPARK_TOP),
+    value,
+  }));
+}
+
+/** Catmull-Rom 转三次贝塞尔，画平滑曲线 */
+function smoothPath(points: SparkPoint[]): string {
+  if (!points.length) return "";
+  if (points.length === 1) return `M${points[0].x.toFixed(1)} ${points[0].y.toFixed(1)}`;
+  let path = `M${points[0].x.toFixed(1)} ${points[0].y.toFixed(1)}`;
+  for (let index = 0; index < points.length - 1; index += 1) {
+    const p0 = points[index - 1] || points[index];
+    const p1 = points[index];
+    const p2 = points[index + 1];
+    const p3 = points[index + 2] || p2;
+    const c1x = p1.x + (p2.x - p0.x) / 6;
+    const c1y = p1.y + (p2.y - p0.y) / 6;
+    const c2x = p2.x - (p3.x - p1.x) / 6;
+    const c2y = p2.y - (p3.y - p1.y) / 6;
+    path += ` C${c1x.toFixed(1)} ${c1y.toFixed(1)} ${c2x.toFixed(1)} ${c2y.toFixed(1)} ${p2.x.toFixed(1)} ${p2.y.toFixed(1)}`;
+  }
+  return path;
+}
+
 /** 关于里的用量面板（只统计次数，不采集内容） */
 function UsagePanel() {
   const events = useAppState((state) => state.data?.events) || null;
@@ -179,31 +223,67 @@ function UsagePanel() {
     </div>
   );
 
-  const trend = Array.isArray(events.trend) ? events.trend : [];
-  const peak = Math.max(1, ...trend.map((point) => point.ok + point.fail));
+  const trend = (Array.isArray(events.trend) ? events.trend : []).slice(-7);
+  const totals = trend.map((point) => point.ok + point.fail);
+  const points = sparkPoints(totals);
+  const linePath = smoothPath(points);
+  const areaPath = points.length
+    ? `${linePath} L${points[points.length - 1].x.toFixed(1)} ${SPARK_BASE} L${points[0].x.toFixed(1)} ${SPARK_BASE} Z`
+    : "";
 
   const chart = trend.length ? (
-    <div className="usage-trend">
-      {trend.map((point) => (
-        <div
-          key={point.date}
-          className="usage-trend-col"
-          title={`${point.date}：成功 ${point.ok} · 失败 ${point.fail}`}
-        >
-          <div className="usage-trend-bar">
-            <span
-              className="usage-trend-ok"
-              style={{ height: `${Math.round((point.ok / peak) * 100)}%` }}
-            />
-            <span
-              className="usage-trend-fail"
-              style={{ height: `${Math.round((point.fail / peak) * 100)}%` }}
-            />
+    <>
+      <h3 className="settings-section-title">近 7 天用量</h3>
+      <div
+        className="usage-spark"
+        role="group"
+        aria-label={`近 ${trend.length} 天执行次数：${totals.join("、")}`}
+      >
+        <div className="usage-spark-wrap">
+          <svg viewBox={`0 0 ${SPARK_W} ${SPARK_H}`} preserveAspectRatio="none" aria-hidden="true">
+            <defs>
+              <linearGradient id="usageSparkFill" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stopColor="var(--accent)" stopOpacity="0.28" />
+                <stop offset="100%" stopColor="var(--accent)" stopOpacity="0" />
+              </linearGradient>
+            </defs>
+            <path className="usage-spark-area" d={areaPath} />
+            <path className="usage-spark-line" d={linePath} />
+          </svg>
+          <div className="usage-spark-grid" aria-hidden="true">
+            <i style={{ top: "10.7%" }} />
+            <i style={{ top: "50%" }} />
+            <i style={{ top: "89.3%" }} />
           </div>
-          <div className="usage-trend-label">{point.date}</div>
+          {points.map((point, index) => {
+            const source = trend[index];
+            const isToday = index === trend.length - 1;
+            return (
+              <Button
+                key={source.date}
+                variant="bare"
+                type="button"
+                className={`usage-spark-dot${isToday ? " is-today" : ""}`}
+                style={{
+                  left: `${((point.x / SPARK_W) * 100).toFixed(2)}%`,
+                  top: `${((point.y / SPARK_H) * 100).toFixed(2)}%`,
+                }}
+                data-tip={`${source.date.replace("-", "/")} · 成功 ${source.ok} · 失败 ${source.fail}`}
+                data-value={String(point.value)}
+                aria-label={`${source.date.replace("-", "/")}：执行 ${point.value} 次`}
+              />
+            );
+          })}
         </div>
-      ))}
-    </div>
+        <div className="usage-spark-x" aria-hidden="true">
+          {trend.map((point, index) => (
+            <span key={point.date} className={index === trend.length - 1 ? "is-today" : undefined}>
+              {index === trend.length - 1 ? "今天" : point.date.replace("-", "/")}
+            </span>
+          ))}
+        </div>
+      </div>
+    </>
   ) : null;
 
   const storageItem = (() => {
@@ -244,7 +324,8 @@ export function AboutPanel() {
       <UsagePanel />
       <div className="about-links">
         <a className="link" href={`${REPO_URL}#readme`} target="_blank" rel="noopener noreferrer">
-          使用说明
+          <Icon name="arrowRight" size={13} />
+          <span>使用说明</span>
         </a>
         <a
           className="link"
@@ -252,7 +333,8 @@ export function AboutPanel() {
           target="_blank"
           rel="noopener noreferrer"
         >
-          部署与排查
+          <Icon name="arrowRight" size={13} />
+          <span>部署与排查</span>
         </a>
         <a
           className="link"
@@ -260,7 +342,8 @@ export function AboutPanel() {
           target="_blank"
           rel="noopener noreferrer"
         >
-          安全说明
+          <Icon name="arrowRight" size={13} />
+          <span>安全说明</span>
         </a>
         <a
           className="link"
@@ -268,7 +351,8 @@ export function AboutPanel() {
           target="_blank"
           rel="noopener noreferrer"
         >
-          反馈问题
+          <Icon name="arrowRight" size={13} />
+          <span>反馈问题</span>
         </a>
       </div>
     </>

@@ -1,6 +1,7 @@
 import { createElement, useRef, useState } from "react";
 import { api } from "@/app/api";
 import { closeModal, openModal, toast, withLoading } from "@/app/feedback";
+import { Icon } from "@/app/icons";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -48,7 +49,8 @@ function ImportDialog({ controller }: { controller: ImportController }) {
       <p className="hint">支持本工具导出的 JSON（也接受单个任务的 JSON 数组）。导入时会自动跳过完全相同的任务。</p>
       <div className="input-row">
         <Button size="sm" type="button" onClick={() => fileInputRef.current?.click()}>
-          选择文件
+          <Icon name="upload" size={15} />
+          <span>选择文件</span>
         </Button>
         <Input
           ref={fileInputRef}
@@ -83,7 +85,12 @@ export function openImportDialog(): void {
     footer: createElement(
       "div",
       { className: "dialog-actions" },
-      createElement(Button, { type: "button", onClick: () => closeModal() }, "取消"),
+      createElement(
+        Button,
+        { type: "button", onClick: () => closeModal() },
+        createElement(Icon, { name: "x", size: 15 }),
+        "取消",
+      ),
       createElement(
         Button,
         {
@@ -93,6 +100,7 @@ export function openImportDialog(): void {
             void controller.submit(event.currentTarget);
           },
         },
+        createElement(Icon, { name: "check", size: 15 }),
         "开始导入",
       ),
     ),
