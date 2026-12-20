@@ -2418,9 +2418,17 @@ a.ov-status-card:hover {
 }
 
 .lg-day-sub {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 3px;
   margin-top: 2px;
   color: var(--text-3);
   font-size: 11.5px;
+  white-space: nowrap;
+}
+
+.lg-day-dot {
+  opacity: 0.55;
 }
 
 .lg-card {

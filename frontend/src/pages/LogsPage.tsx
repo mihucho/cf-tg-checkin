@@ -443,7 +443,6 @@ export function LogsPage() {
             const shortDate = `${parts[1]}/${parts[2]}`;
             const isRelative = day.label === "今天" || day.label === "昨天";
             const railLabel = isRelative ? day.label : day.label.replace(/\d+日$/, "");
-            const daySub = isRelative ? `${shortDate} · ${day.logs.length} 条` : `${day.logs.length} 条`;
             return (
               <motion.section
                 className="lg-day"
@@ -455,7 +454,17 @@ export function LogsPage() {
                 <div className="lg-day-rail">
                   <div className="lg-day-num num">{dayNum}</div>
                   <div className="lg-day-label">{railLabel}</div>
-                  <div className="lg-day-sub num">{daySub}</div>
+                  <div className="lg-day-sub num">
+                    {isRelative ? (
+                      <>
+                        <span>{shortDate}</span>
+                        <span className="lg-day-dot" aria-hidden="true">
+                          ·
+                        </span>
+                      </>
+                    ) : null}
+                    <span>{`${day.logs.length} 条`}</span>
+                  </div>
                 </div>
                 <div className="card lg-card">
                   <motion.ul
