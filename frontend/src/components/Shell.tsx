@@ -280,6 +280,55 @@ export function AppShell({
   const timezone = timezoneOffset(data?.settings);
   const taskCount = Number(data?.stats?.totalTasks) || 0;
   const clock = formatClock(now || serverNow(), timezone);
+  const [navHidden, setNavHidden] = useState(false);
+
+  // 移动端向下滚动隐藏顶部/底部导航，向上滚动或回到顶部时恢复显示
+  useEffect(() => {
+    let lastY = window.scrollY;
+    let ticking = false;
+    const update = () => {
+      ticking = false;
+      if (window.innerWidth > 720) {
+        setNavHidden(false);
+        lastY = window.scrollY;
+        return;
+      }
+      const y = Math.max(0, window.scrollY);
+      if (y <= 72) {
+        setNavHidden(false);
+        lastY = y;
+        return;
+      }
+      const delta = y - lastY;
+      if (delta > 8) {
+        setNavHidden(true);
+        lastY = y;
+      } else if (delta < -8) {
+        setNavHidden(false);
+        lastY = y;
+      }
+    };
+    const onScroll = () => {
+      if (ticking) return;
+      ticking = true;
+      requestAnimationFrame(update);
+    };
+    const onResize = () => {
+      if (window.innerWidth > 720) setNavHidden(false);
+      lastY = window.scrollY;
+    };
+    window.addEventListener("scroll", onScroll, { passive: true });
+    window.addEventListener("resize", onResize);
+    return () => {
+      window.removeEventListener("scroll", onScroll);
+      window.removeEventListener("resize", onResize);
+    };
+  }, []);
+
+  useEffect(() => {
+    document.documentElement.classList.toggle("nav-hidden", navHidden);
+    return () => document.documentElement.classList.remove("nav-hidden");
+  }, [navHidden]);
   const navItems = NAV_ITEMS.map((item) => ({
     key: item.view,
     label: item.label,

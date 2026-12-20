@@ -55,6 +55,7 @@ export function LogsPage() {
   const state = useAppState();
   const [searchText, setSearchText] = useState(() => getState().logQuery);
   const [refreshing, setRefreshing] = useState(false);
+  const [filtersExpanded, setFiltersExpanded] = useState(false);
   const searchTimer = useRef<number | undefined>(undefined);
   const pagerRef = useRef<HTMLDivElement | null>(null);
   const [pagerLayout, setPagerLayout] = useState(() => {
@@ -166,7 +167,7 @@ export function LogsPage() {
   );
 
   const filters = (
-    <div className="card lg-toolbar">
+    <div className={`card lg-toolbar${filtersExpanded ? " is-expanded" : " is-collapsed"}`}>
       <Input
         icon={<Icon name="search" size={15} />}
         wrapClassName="lg-search"
@@ -220,7 +221,7 @@ export function LogsPage() {
           void reloadLogsFromFirstPage();
         }}
       >
-        <SelectTrigger className="lg-select-trigger" aria-label="按时间范围筛选">
+        <SelectTrigger className="lg-select-trigger lg-time-select" aria-label="按时间范围筛选">
           <SelectValue />
         </SelectTrigger>
         <SelectContent>
@@ -234,6 +235,16 @@ export function LogsPage() {
       <span className="lg-total num" id="log-total">
         {totalKnown ? `共 ${state.logsTotal} 条` : "共 — 条"}
       </span>
+      <Button
+        variant="icon"
+        className="m-filter-toggle"
+        type="button"
+        aria-expanded={filtersExpanded}
+        aria-label={filtersExpanded ? "收起筛选" : "展开筛选"}
+        onClick={() => setFiltersExpanded((expanded) => !expanded)}
+      >
+        <Icon name="chevron" size={16} />
+      </Button>
     </div>
   );
 

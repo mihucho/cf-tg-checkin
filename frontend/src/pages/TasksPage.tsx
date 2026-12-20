@@ -115,6 +115,7 @@ export function TasksPage() {
 
   const [groupKey, setGroupKey] = useState(() => activeTaskGroup());
   const [appliedSearch, setAppliedSearch] = useState(() => getState().taskSearch);
+  const [filtersExpanded, setFiltersExpanded] = useState(false);
   const [now, setNow] = useState(() => serverNow());
   const searchTimerRef = useRef<number | null>(null);
   const moreBtnRef = useRef<HTMLButtonElement>(null);
@@ -331,7 +332,7 @@ export function TasksPage() {
         </div>
       ) : null}
 
-      <div className="tk-toolbar">
+      <div className={`tk-toolbar${filtersExpanded ? " is-expanded" : " is-collapsed"}`}>
         <TaskGroupRail
           groups={groups.items}
           activeKey={activeKey}
@@ -356,6 +357,16 @@ export function TasksPage() {
             applySearchNow();
           }}
         />
+        <Button
+          variant="icon"
+          className="m-filter-toggle"
+          type="button"
+          aria-expanded={filtersExpanded}
+          aria-label={filtersExpanded ? "收起搜索" : "展开搜索"}
+          onClick={() => setFiltersExpanded((expanded) => !expanded)}
+        >
+          <Icon name="chevron" size={16} />
+        </Button>
       </div>
 
       {visible.length ? (
