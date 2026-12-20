@@ -1,4 +1,5 @@
 import { useRef, type MouseEvent } from "react";
+import { motion } from "motion/react";
 import { describeSchedule, describeSteps, formatCountdown, formatFullTime, peerKindLabel, targetLabel, toMillis } from "@/app/format";
 import { Icon } from "@/app/icons";
 import type { Task } from "@/app/types";
@@ -37,6 +38,16 @@ interface TaskCardProps {
   onToggleSelect: (checked: boolean) => void;
 }
 
+const CARD_VARIANTS = {
+  hidden: { opacity: 0, y: 18, scale: 0.98 },
+  show: {
+    opacity: 1,
+    y: 0,
+    scale: 1,
+    transition: { type: "spring" as const, stiffness: 420, damping: 34 },
+  },
+};
+
 /**
  * 一个任务一张卡片。
  *
@@ -69,10 +80,15 @@ export function TaskCard({
     (Number(task.failStreak) > 0 ? `（已连续失败 ${task.failStreak} 次）` : "");
 
   return (
-    <article
+    <motion.article
+      layout
       className={cardClass}
       data-id={String(task.id)}
       role="listitem"
+      variants={CARD_VARIANTS}
+      exit={{ opacity: 0, scale: 0.95, transition: { duration: 0.16 } }}
+      whileHover={{ y: -3, transition: { type: "spring", stiffness: 420, damping: 30 } }}
+      transition={{ layout: { type: "spring", stiffness: 420, damping: 36 } }}
       onClick={(event) => {
         if (!event.currentTarget.contains(event.target as Node) || isInteractiveClick(event)) return;
         onRowClick();
@@ -215,6 +231,6 @@ export function TaskCard({
           </CollapsibleContent>
         </Collapsible>
       ) : null}
-    </article>
+    </motion.article>
   );
 }

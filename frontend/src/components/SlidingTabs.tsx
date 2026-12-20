@@ -9,6 +9,7 @@ import {
   type ReactNode,
   type Ref,
 } from "react";
+import { motion, useReducedMotion } from "motion/react";
 import { cn } from "@/lib/utils";
 
 interface IndicatorRect {
@@ -80,6 +81,19 @@ export function SlidingTabs<K extends string = string>({
   const [hoverKey, setHoverKey] = useState<string | null>(null);
   const [hoverRect, setHoverRect] = useState<IndicatorRect | null>(null);
   const activeKeyString = String(activeKey);
+  const reduceMotion = useReducedMotion();
+  const indicatorTransition = reduceMotion
+    ? { duration: 0 }
+    : { type: "spring" as const, stiffness: 520, damping: 40, mass: 0.6 };
+  const hoverTransition = reduceMotion
+    ? { duration: 0 }
+    : {
+        type: "spring" as const,
+        stiffness: 520,
+        damping: 40,
+        mass: 0.6,
+        opacity: { duration: 0.14, ease: "easeOut" as const },
+      };
 
   const measureItem = useCallback((key: string): IndicatorRect | null => {
     const container = containerRef.current;
@@ -161,28 +175,32 @@ export function SlidingTabs<K extends string = string>({
 
   const content = (
     <>
-      {hoverRect ? (
-        <span
-          className={`sliding-tab-hover${hoverVisible ? " is-visible" : ""}`}
-          aria-hidden="true"
-          style={{
-            transform: `translate(${hoverRect.left}px, ${hoverRect.top}px)`,
-            width: hoverRect.width,
-            height: hoverRect.height,
-          }}
-        />
-      ) : null}
-      {rect ? (
-        <span
-          className={indicatorClassName}
-          aria-hidden="true"
-          style={{
-            transform: `translate(${rect.left}px, ${rect.top}px)`,
-            width: rect.width,
-            height: rect.height,
-          }}
-        />
-      ) : null}
+      <motion.span
+        className="sliding-tab-hover"
+        aria-hidden="true"
+        initial={false}
+        animate={{
+          x: hoverRect?.left ?? 0,
+          y: hoverRect?.top ?? 0,
+          width: hoverRect?.width ?? 0,
+          height: hoverRect?.height ?? 0,
+          opacity: hoverVisible ? 1 : 0,
+        }}
+        transition={hoverTransition}
+      />
+      <motion.span
+        className={indicatorClassName}
+        aria-hidden="true"
+        initial={false}
+        animate={{
+          x: rect?.left ?? 0,
+          y: rect?.top ?? 0,
+          width: rect?.width ?? 0,
+          height: rect?.height ?? 0,
+          opacity: rect ? 1 : 0,
+        }}
+        transition={indicatorTransition}
+      />
       {items.map((item) => {
         const active = item.key === activeKey;
         const itemRef = register(String(item.key));

@@ -557,7 +557,10 @@ export async function runTick(button?: Element | null): Promise<void> {
   });
 }
 
-export async function loadLogs({ silent = false }: { silent?: boolean } = {}): Promise<void> {
+export async function loadLogs({
+  silent = false,
+  replay = false,
+}: { silent?: boolean; replay?: boolean } = {}): Promise<void> {
   const requestId = getState().logsRequestId + 1;
   setState({ logsRequestId: requestId, logsError: null });
   const current = getState();
@@ -577,6 +580,7 @@ export async function loadLogs({ silent = false }: { silent?: boolean } = {}): P
       logsTotal: result && typeof result.total === "number" ? result.total : null,
       logPages: result && typeof result.pages === "number" ? result.pages : 1,
       logPage: result && typeof result.page === "number" ? result.page : 1,
+      logsListVersion: getState().logsListVersion + (replay ? 1 : 0),
     });
   } catch (error) {
     if (requestId !== getState().logsRequestId) return;
@@ -588,7 +592,7 @@ export async function loadLogs({ silent = false }: { silent?: boolean } = {}): P
 
 export async function reloadLogsFromFirstPage(): Promise<void> {
   setState({ logPage: 1 });
-  await loadLogs({ silent: true });
+  await loadLogs({ silent: true, replay: true });
 }
 
 export function setTaskDetailHandler(handler: ((task: Task) => void) | null): void {

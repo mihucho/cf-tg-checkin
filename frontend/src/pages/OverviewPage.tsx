@@ -1,4 +1,5 @@
 import type { CSSProperties } from "react";
+import { motion } from "motion/react";
 import {
   copyText,
   openTaskDetail,
@@ -25,6 +26,14 @@ import type { AppEvents, LogEntry, Settings, Task } from "@/app/types";
 import { LOG_SOURCE_LABEL, isExecutionLog } from "@/features/logs/helpers";
 import { Banner } from "@/components/PagePrimitives";
 import { Button } from "@/components/ui/button";
+
+const EASE_OUT: [number, number, number, number] = [0.16, 1, 0.3, 1];
+const REVEAL = {
+  initial: { opacity: 0, y: 26 },
+  whileInView: { opacity: 1, y: 0 },
+  viewport: { once: true, amount: 0.12 },
+  transition: { duration: 0.55, ease: EASE_OUT },
+};
 
 function formatBytesText(bytes: number): string {
   const mb = bytes / (1024 * 1024);
@@ -402,7 +411,7 @@ export function OverviewPage({ now }: { now: number }) {
         </a>
       </div>
 
-      <section className="ov-section">
+      <motion.section className="ov-section" {...REVEAL}>
         <div className="ov-section-head">
           <div>
             <span className="eyebrow">健康度</span>
@@ -454,9 +463,9 @@ export function OverviewPage({ now }: { now: number }) {
             </div>
           </div>
         </div>
-      </section>
+      </motion.section>
 
-      <section className="ov-section">
+      <motion.section className="ov-section" {...REVEAL}>
         <div className="ov-split">
           <div className="card ov-trend">
             <div className="ov-trend-top">
@@ -526,9 +535,9 @@ export function OverviewPage({ now }: { now: number }) {
             )}
           </section>
         </div>
-      </section>
+      </motion.section>
 
-      <section className="ov-section">
+      <motion.section className="ov-section" {...REVEAL}>
         <div className={logs.length ? "ov-split" : undefined}>
           <section className="card ov-act-card">
             <header className="card-head">
@@ -558,9 +567,9 @@ export function OverviewPage({ now }: { now: number }) {
             <QuickStartCard settings={settings} />
           </div>
         </div>
-      </section>
+      </motion.section>
 
-      <section className="ov-section">
+      <motion.section className="ov-section" {...REVEAL}>
         <div className="ov-prompt">
           <div>
             <span className="eyebrow">消息指令</span>
@@ -587,7 +596,7 @@ export function OverviewPage({ now }: { now: number }) {
             </Button>
           </div>
         </div>
-      </section>
+      </motion.section>
     </>
   );
 }

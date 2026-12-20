@@ -59,7 +59,7 @@ export function Icon({ name, size = 16, className = "", strokeWidth = 1.5, ...pr
       strokeLinejoin="round"
       aria-hidden="true"
       focusable="false"
-      className={className || undefined}
+      className={`icon icon-${name}${className ? ` ${className}` : ""}`}
       {...props}
     >
       {(ICON_PATHS[name] || []).map((path) => (

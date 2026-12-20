@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { AnimatePresence, motion } from "motion/react";
 import { withLoading } from "@/app/feedback";
 import { describeSteps, serverNow, timezoneOffset } from "@/app/format";
 import { Icon } from "@/app/icons";
@@ -69,7 +70,6 @@ function SelectionBar({ visible }: { visible: Task[] }) {
 
   return (
     <div className="selection-bar">
-      <span className="selection-count">{count ? `已选 ${count} 个` : "勾选要删除的任务"}</span>
       <div className="selection-actions">
         <Button size="sm" type="button" onClick={toggleAll}>
           <Icon name={allSelected ? "x" : "check"} size={14} />
@@ -216,12 +216,13 @@ export function TasksPage() {
 
   const description = (() => {
     if (!tasks.length) return "还没有任务，先建一个。";
+    const selectedSuffix = selectMode ? ` · 已选 ${selection.size} 个` : "";
     if (!activeKey) {
-      return `${tasks.length} 个任务 · ${enabled} 个启用 · ${tasks.length - enabled} 个停用`;
+      return `${tasks.length} 个任务 · ${enabled} 个启用 · ${tasks.length - enabled} 个停用${selectedSuffix}`;
     }
     const scoped = tasksInGroup(tasks, activeKey);
     const scopedEnabled = scoped.filter((task) => task.enabled).length;
-    return `「${activeLabel}」${scoped.length} 个任务 · ${scopedEnabled} 个启用 · ${scoped.length - scopedEnabled} 个停用 · 共 ${tasks.length} 个`;
+    return `「${activeLabel}」${scoped.length} 个任务 · ${scopedEnabled} 个启用 · ${scoped.length - scopedEnabled} 个停用 · 共 ${tasks.length} 个${selectedSuffix}`;
   })();
 
   const header = (
@@ -360,24 +361,35 @@ export function TasksPage() {
       </div>
 
       {visible.length ? (
-        <div className="tk-grid" role="list">
-          {visible.map((task, index) => (
-            <TaskCard
-              key={task.id}
-              task={task}
-              selecting={selectMode}
-              selected={selectMode && selection.has(task.id)}
-              featured={index === 0 && visible.length > 1}
-              tz={tz}
-              now={now}
-              onRowClick={() => {
-                if (selectMode) toggleSelected(task.id);
-                else void openTaskDetail(task);
-              }}
-              onToggleSelect={(checked) => toggleSelected(task.id, checked)}
-            />
-          ))}
-        </div>
+        <motion.div
+          className="tk-grid"
+          role="list"
+          initial="hidden"
+          animate="show"
+          variants={{
+            hidden: {},
+            show: { transition: { staggerChildren: 0.055, delayChildren: 0.04 } },
+          }}
+        >
+          <AnimatePresence>
+            {visible.map((task, index) => (
+              <TaskCard
+                key={task.id}
+                task={task}
+                selecting={selectMode}
+                selected={selectMode && selection.has(task.id)}
+                featured={index === 0 && visible.length > 1}
+                tz={tz}
+                now={now}
+                onRowClick={() => {
+                  if (selectMode) toggleSelected(task.id);
+                  else void openTaskDetail(task);
+                }}
+                onToggleSelect={(checked) => toggleSelected(task.id, checked)}
+              />
+            ))}
+          </AnimatePresence>
+        </motion.div>
       ) : (
         <div className="card card-pad">
           <EmptyState

@@ -275,23 +275,6 @@ a {
 .view-enter {
   display: grid;
   gap: 0;
-  animation: view-enter 420ms cubic-bezier(0.16, 1, 0.3, 1) both;
-}
-
-@keyframes view-enter {
-  from {
-    opacity: 0;
-    transform: translateY(24px) scale(0.985);
-    filter: blur(4px);
-  }
-  60% {
-    opacity: 1;
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0) scale(1);
-    filter: blur(0);
-  }
 }
 
 #app-view #view-root:focus {
@@ -369,9 +352,6 @@ a {
   border-radius: 999px;
   background: var(--ink);
   pointer-events: none;
-  transition: transform 260ms cubic-bezier(0.25, 0.8, 0.25, 1),
-    width 260ms cubic-bezier(0.25, 0.8, 0.25, 1),
-    height 260ms cubic-bezier(0.25, 0.8, 0.25, 1);
 }
 
 :root[data-theme="dark"] .nav-indicator {
@@ -589,9 +569,6 @@ a {
   border-radius: 16px;
   background: var(--ink);
   pointer-events: none;
-  transition: transform 260ms cubic-bezier(0.25, 0.8, 0.25, 1),
-    width 260ms cubic-bezier(0.25, 0.8, 0.25, 1),
-    height 260ms cubic-bezier(0.25, 0.8, 0.25, 1);
 }
 
 :root[data-theme="dark"] .dock-indicator {
@@ -1900,9 +1877,6 @@ a.ov-status-card:hover {
   border-radius: 999px;
   background: var(--ink);
   pointer-events: none;
-  transition: transform 240ms cubic-bezier(0.25, 0.8, 0.25, 1),
-    width 240ms cubic-bezier(0.25, 0.8, 0.25, 1),
-    height 240ms cubic-bezier(0.25, 0.8, 0.25, 1);
 }
 
 :root[data-theme="dark"] .tk-gpill-indicator {
@@ -2045,12 +2019,11 @@ a.ov-status-card:hover {
   background: var(--panel);
   box-shadow: var(--shadow);
   cursor: pointer;
-  transition: border-color var(--dur) ease, transform var(--dur) ease, box-shadow var(--dur) ease;
+  transition: border-color var(--dur) ease, box-shadow var(--dur) ease;
 }
 
 .tk-card:hover {
   border-color: var(--line-strong);
-  transform: translateY(-2px);
   box-shadow: var(--shadow-lg);
 }
 
@@ -2240,7 +2213,7 @@ a.ov-status-card:hover {
   bottom: 14px;
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-end;
   gap: 10px;
   flex-wrap: wrap;
   margin-top: 14px;
@@ -2301,9 +2274,6 @@ a.ov-status-card:hover {
   background: var(--panel);
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
   pointer-events: none;
-  transition: transform 240ms cubic-bezier(0.25, 0.8, 0.25, 1),
-    width 240ms cubic-bezier(0.25, 0.8, 0.25, 1),
-    height 240ms cubic-bezier(0.25, 0.8, 0.25, 1);
 }
 
 .lg-seg-btn {
@@ -2499,6 +2469,10 @@ a.ov-status-card:hover {
 }
 
 .lg-detail {
+  overflow: hidden;
+}
+
+.lg-detail-inner {
   padding: 14px 40px;
 }
 
@@ -2524,12 +2498,23 @@ a.ov-status-card:hover {
 }
 
 .lg-pager {
+  position: fixed;
+  left: 50%;
+  bottom: 16px;
+  z-index: 20;
+  width: min(1132px, calc(100% - 48px));
+  transform: translateX(-50%);
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
   flex-wrap: wrap;
   padding: 12px 18px;
+  box-shadow: var(--shadow-pop);
+}
+
+#app-view .footer.has-log-pager {
+  padding-bottom: 88px;
 }
 
 .lg-pager-info {
@@ -2949,9 +2934,6 @@ a.ov-status-card:hover {
   border-radius: 999px;
   background: var(--ink);
   pointer-events: none;
-  transition: transform 260ms cubic-bezier(0.25, 0.8, 0.25, 1),
-    width 260ms cubic-bezier(0.25, 0.8, 0.25, 1),
-    height 260ms cubic-bezier(0.25, 0.8, 0.25, 1);
 }
 
 :root[data-theme="dark"] .st-tab-indicator {
@@ -3472,17 +3454,6 @@ a.ov-status-card:hover {
 
 /* ------------------------------------------------------------ 动效细节 */
 
-@keyframes rise-in {
-  from {
-    opacity: 0;
-    transform: translateY(14px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
 @keyframes pop-in {
   from {
     opacity: 0;
@@ -3497,13 +3468,6 @@ a.ov-status-card:hover {
 @keyframes overlay-in {
   from {
     opacity: 0;
-  }
-}
-
-@keyframes detail-in {
-  from {
-    opacity: 0;
-    transform: translateY(-4px);
   }
 }
 
@@ -3541,74 +3505,101 @@ a.ov-status-card:hover {
   border-radius: 999px;
   background: var(--fill-2);
   pointer-events: none;
-  opacity: 0;
-  transition: transform 220ms cubic-bezier(0.25, 0.8, 0.25, 1),
-    width 220ms cubic-bezier(0.25, 0.8, 0.25, 1),
-    height 220ms cubic-bezier(0.25, 0.8, 0.25, 1),
-    opacity 140ms ease;
-}
-
-.sliding-tab-hover.is-visible {
-  opacity: 1;
-}
-
-.lg-detail:not([hidden]) {
-  animation: detail-in 200ms ease both;
 }
 
 .st-panel:not([hidden]) {
   animation: panel-in 240ms cubic-bezier(0.22, 0.8, 0.2, 1) both;
 }
 
-.ov-stats .ov-stat,
-.ov-status-cards > *,
-.ov-split > *,
-.tk-card {
-  animation: rise-in 380ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
-}
-
-.ov-stats .ov-stat:nth-child(2) {
-  animation-delay: 40ms;
-}
-
-.ov-stats .ov-stat:nth-child(3) {
-  animation-delay: 80ms;
-}
-
-.ov-stats .ov-stat:nth-child(4) {
-  animation-delay: 120ms;
-}
-
-.ov-status-cards > *:nth-child(2) {
-  animation-delay: 60ms;
-}
-
-.ov-status-cards > *:nth-child(3) {
-  animation-delay: 120ms;
-}
-
-.ov-split > *:nth-child(2) {
-  animation-delay: 70ms;
-}
-
-.tk-grid .tk-card:nth-child(2) {
-  animation-delay: 40ms;
-}
-
-.tk-grid .tk-card:nth-child(3) {
-  animation-delay: 80ms;
-}
-
-.tk-grid .tk-card:nth-child(4) {
-  animation-delay: 120ms;
-}
-
-.tk-grid .tk-card:nth-child(n + 5) {
-  animation-delay: 160ms;
-}
-
 .ov-badge .dot.lime {
   animation: dot-pulse 2.4s ease-in-out infinite;
+}
+
+.icon {
+  transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.btn:hover .icon-arrowRight {
+  transform: translateX(3px);
+}
+
+.btn:hover .icon-arrowLeft {
+  transform: translateX(-3px);
+}
+
+.btn:hover .icon-plus {
+  transform: rotate(90deg);
+}
+
+.btn:hover .icon-copy {
+  transform: scale(1.12);
+}
+
+.btn:hover .icon-refresh {
+  transform: rotate(60deg);
+}
+
+.btn:hover .icon-bolt {
+  transform: scale(1.14) rotate(-8deg);
+}
+
+.btn:hover .icon-play {
+  transform: translateX(1px) scale(1.12);
+}
+
+.btn:hover .icon-pencil {
+  transform: rotate(-8deg) scale(1.1);
+}
+
+.btn:hover .icon-trash {
+  transform: rotate(-6deg) scale(1.08);
+}
+
+.btn:hover .icon-check {
+  transform: scale(1.16);
+}
+
+.btn:hover .icon-download {
+  transform: translateY(2px);
+}
+
+.btn:hover .icon-upload {
+  transform: translateY(-2px);
+}
+
+.btn:hover .icon-target {
+  transform: scale(1.1);
+}
+
+.btn:hover .icon-clock {
+  transform: rotate(-12deg);
+}
+
+.btn:hover .icon-list {
+  transform: scale(1.1);
+}
+
+.btn:hover .icon-more {
+  transform: scale(1.15);
+}
+
+.nav-link .nav-ico,
+.st-tab > svg,
+.lg-seg-btn > svg,
+.tk-gpill-main > svg,
+.tk-gpill-rename > svg {
+  transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.nav-link:hover .nav-ico,
+.st-tab:hover > svg,
+.lg-seg-btn:hover > svg,
+.tk-gpill-main:hover > svg {
+  transform: scale(1.1) translateY(-1px);
+}
+
+.tk-gpill-rename:hover > svg {
+  transform: rotate(-12deg) scale(1.1);
 }
 
 .nav .theme-toggle svg,
@@ -3989,7 +3980,7 @@ a.ov-status-card:hover {
     display: none;
   }
 
-  .lg-detail {
+  .lg-detail-inner {
     padding: 12px 14px 12px 30px;
   }
 
@@ -4031,6 +4022,15 @@ a.ov-status-card:hover {
     bottom: calc(86px + env(safe-area-inset-bottom));
     margin: 10px 0 12px;
     padding: 10px 12px;
+  }
+
+  .lg-pager {
+    bottom: calc(86px + env(safe-area-inset-bottom));
+    width: calc(100% - 32px);
+  }
+
+  #app-view .footer.has-log-pager {
+    padding-bottom: calc(160px + env(safe-area-inset-bottom));
   }
 
   .ov-qs-step {

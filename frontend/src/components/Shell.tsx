@@ -326,13 +326,11 @@ export function AppShell({
 
       <main className="page" id="main">
         <div id="view-root" tabIndex={-1}>
-          <div key={view} className="view-enter">
-            {children}
-          </div>
+          {children}
         </div>
       </main>
 
-      <footer className="footer">
+      <footer className={`footer${view === "logs" ? " has-log-pager" : ""}`}>
         <span className="footer-version" id="footer-version">
           {build ? `版本 ${formatBuild(build)}` : "版本读取中…"}
         </span>

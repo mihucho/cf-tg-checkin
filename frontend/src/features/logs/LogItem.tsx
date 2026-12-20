@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { api } from "@/app/api";
 import { toast } from "@/app/feedback";
 import { formatFullTime, formatRelative, toMillis } from "@/app/format";
@@ -16,10 +17,20 @@ interface LogItemProps {
   timezone: number;
 }
 
+const ITEM_VARIANTS = {
+  hidden: { opacity: 0, y: "100%" },
+  show: {
+    opacity: 1,
+    y: 0,
+    transition: { type: "spring" as const, stiffness: 420, damping: 32 },
+  },
+};
+
 /** 单条日志行：状态点 / 消息与元信息 / 时间 / 可展开详情与修复动作 */
 export function LogItem({ log, now, timezone }: LogItemProps) {
   const expandedLogs = useAppState((state) => state.expandedLogs);
   const [retrying, setRetrying] = useState(false);
+  const reduceMotion = useReducedMotion();
 
   const id = log.id;
   const at = toMillis(log.at);
@@ -100,7 +111,13 @@ export function LogItem({ log, now, timezone }: LogItemProps) {
   );
 
   return (
-    <li className="lg-item">
+    <motion.li
+      layout
+      className="lg-item"
+      variants={ITEM_VARIANTS}
+      exit={{ opacity: 0, scale: 0.98, transition: { duration: 0.14 } }}
+      transition={{ layout: { type: "spring", stiffness: 420, damping: 36 } }}
+    >
       {expandable ? (
         <Button
           variant="bare"
@@ -115,27 +132,39 @@ export function LogItem({ log, now, timezone }: LogItemProps) {
       ) : (
         <div className="lg-row is-static">{head}</div>
       )}
-      {expandable ? (
-        <div className="lg-detail" id={detailId} hidden={!expanded}>
-          {hasDetail ? <pre>{String(log.detail)}</pre> : null}
-          {fix ? (
-            <div className="lg-fix-row">
-              <Button
-                size="sm"
-                type="button"
-                loading={retrying}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  void handleFix();
-                }}
-              >
-                <Icon name={fixIcon} size={14} />
-                <span>{fix.label}</span>
-              </Button>
+      <AnimatePresence initial={false}>
+        {expandable && expanded ? (
+          <motion.div
+            key="detail"
+            className="lg-detail"
+            id={detailId}
+            initial={{ height: 0, opacity: 0 }}
+            animate={{ height: "auto", opacity: 1 }}
+            exit={{ height: 0, opacity: 0 }}
+            transition={reduceMotion ? { duration: 0 } : { duration: 0.22, ease: [0.22, 0.8, 0.2, 1] }}
+          >
+            <div className="lg-detail-inner">
+              {hasDetail ? <pre>{String(log.detail)}</pre> : null}
+              {fix ? (
+                <div className="lg-fix-row">
+                  <Button
+                    size="sm"
+                    type="button"
+                    loading={retrying}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      void handleFix();
+                    }}
+                  >
+                    <Icon name={fixIcon} size={14} />
+                    <span>{fix.label}</span>
+                  </Button>
+                </div>
+              ) : null}
             </div>
-          ) : null}
-        </div>
-      ) : null}
-    </li>
+          </motion.div>
+        ) : null}
+      </AnimatePresence>
+    </motion.li>
   );
 }

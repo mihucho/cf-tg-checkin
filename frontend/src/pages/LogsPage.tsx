@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState, type ChangeEvent, type ReactNode } from "react";
+import { createPortal } from "react-dom";
+import { AnimatePresence, motion } from "motion/react";
 import { timezoneOffset } from "@/app/format";
 import { Icon, type IconName } from "@/app/icons";
 import { getState, setState, useAppState } from "@/app/store";
@@ -36,6 +38,8 @@ const TIME_OPTIONS: Array<[string, string]> = [
 ];
 
 const PAGE_SIZES = [10, 20, 50, 100];
+const LOG_STAGGER_SECONDS = 0.045;
+const LOG_STAGGER_DELAY_SECONDS = 0.03;
 
 interface LogDay {
   key: string;
@@ -48,6 +52,7 @@ export function LogsPage() {
   const [searchText, setSearchText] = useState(() => getState().logQuery);
   const [refreshing, setRefreshing] = useState(false);
   const searchTimer = useRef<number | undefined>(undefined);
+  const logTopRef = useRef<HTMLDivElement | null>(null);
 
   const logs = Array.isArray(state.logs) ? state.logs : [];
   const now = useServerTick();
@@ -66,7 +71,7 @@ export function LogsPage() {
   const handleRefresh = async () => {
     setRefreshing(true);
     try {
-      await loadLogs();
+      await loadLogs({ replay: true });
     } finally {
       setRefreshing(false);
     }
@@ -89,11 +94,20 @@ export function LogsPage() {
     await reloadLogsFromFirstPage();
   };
 
+  const scrollToLogTop = () => {
+    const anchor = logTopRef.current;
+    if (!anchor) return;
+    const navHeight =
+      document.querySelector<HTMLElement>(".nav-wrap")?.getBoundingClientRect().height ?? 0;
+    const target = Math.max(0, window.scrollY + anchor.getBoundingClientRect().top - navHeight - 8);
+    if (target < window.scrollY) window.scrollTo({ top: target, behavior: "auto" });
+  };
+
   const goPage = (page: number) => {
     if (page === getState().logPage) return;
+    scrollToLogTop();
     setState({ logPage: page });
-    void loadLogs();
-    window.scrollTo({ top: 0, behavior: "smooth" });
+    void loadLogs({ replay: true });
   };
 
   const tasksForFilter = Array.isArray(state.data?.tasks) ? state.data.tasks : [];
@@ -118,7 +132,7 @@ export function LogsPage() {
   );
 
   const filters = (
-    <div className="card lg-toolbar">
+    <div className="card lg-toolbar" ref={logTopRef}>
       <Input
         icon={<Icon name="search" size={15} />}
         wrapClassName="lg-search"
@@ -223,7 +237,7 @@ export function LogsPage() {
     const resetFilters = () => {
       setSearchText("");
       setState({ logLevel: "", logTaskId: "", logQuery: "", logSinceHours: 0, logPage: 1 });
-      void loadLogs({ silent: true });
+      void loadLogs({ silent: true, replay: true });
     };
     body = (
       <>
@@ -272,6 +286,13 @@ export function LogsPage() {
       }
       day.logs.push(log);
     }
+
+    let timelineOffset = 0;
+    const timelineDays = days.map((day) => {
+      const startIndex = timelineOffset;
+      timelineOffset += day.logs.length;
+      return { day, startIndex };
+    });
 
     let pager: ReactNode = null;
     if (state.logPages > 1) {
@@ -353,7 +374,8 @@ export function LogsPage() {
         {header}
         {filters}
         <div className="lg-timeline">
-          {days.map((day) => {
+          {timelineDays.map(({ day, startIndex }) => {
+            const dayDelay = LOG_STAGGER_DELAY_SECONDS + startIndex * LOG_STAGGER_SECONDS;
             const parts = day.key.split("-");
             const dayNum = String(Number(parts[2]) || parts[2]);
             const shortDate = `${parts[1]}/${parts[2]}`;
@@ -361,24 +383,45 @@ export function LogsPage() {
             const railLabel = isRelative ? day.label : day.label.replace(/\d+日$/, "");
             const daySub = isRelative ? `${shortDate} · ${day.logs.length} 条` : `${day.logs.length} 条`;
             return (
-              <section className="lg-day" key={day.key}>
+              <motion.section
+                className="lg-day"
+                key={`${day.key}-${state.logsListVersion}`}
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                transition={{ duration: 0.18, ease: "easeOut", delay: dayDelay }}
+              >
                 <div className="lg-day-rail">
                   <div className="lg-day-num num">{dayNum}</div>
                   <div className="lg-day-label">{railLabel}</div>
                   <div className="lg-day-sub num">{daySub}</div>
                 </div>
                 <div className="card lg-card">
-                  <ul>
-                    {day.logs.map((log) => (
-                      <LogItem key={log.id} log={log} now={now} timezone={timezone} />
-                    ))}
-                  </ul>
+                  <motion.ul
+                    key={`${day.key}-${state.logsListVersion}`}
+                    initial="hidden"
+                    animate="show"
+                    variants={{
+                      hidden: {},
+                      show: {
+                        transition: {
+                          staggerChildren: LOG_STAGGER_SECONDS,
+                          delayChildren: dayDelay,
+                        },
+                      },
+                    }}
+                  >
+                    <AnimatePresence>
+                      {day.logs.map((log) => (
+                        <LogItem key={log.id} log={log} now={now} timezone={timezone} />
+                      ))}
+                    </AnimatePresence>
+                  </motion.ul>
                 </div>
-              </section>
+              </motion.section>
             );
           })}
         </div>
-        {pager ? <div style={{ marginTop: 18 }}>{pager}</div> : null}
+        {pager ? createPortal(pager, document.body) : null}
       </>
     );
   }

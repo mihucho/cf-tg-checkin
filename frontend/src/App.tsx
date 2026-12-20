@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { AnimatePresence, MotionConfig, motion } from "motion/react";
 import {
   initApp,
   pollState,
@@ -87,16 +88,40 @@ export default function App() {
   }, []);
 
   return (
-    <TooltipProvider delayDuration={0} skipDelayDuration={0}>
-      {phase === "boot" ? <BootPage /> : null}
-      {phase === "login" ? <LoginPage /> : null}
-      {phase === "app" ? (
-        <AppShell view={view} data={data} build={build} now={now}>
-          <CurrentPage view={view} now={now} />
-        </AppShell>
-      ) : null}
-      <Toaster />
-      <DialogHost />
-    </TooltipProvider>
+    <MotionConfig reducedMotion="user">
+      <TooltipProvider delayDuration={0} skipDelayDuration={0}>
+        {phase === "boot" ? <BootPage /> : null}
+        {phase === "login" ? <LoginPage /> : null}
+        {phase === "app" ? (
+          <AppShell view={view} data={data} build={build} now={now}>
+            <AnimatePresence mode="wait">
+              <motion.div
+                key={view}
+                className="view-enter"
+                initial={{ opacity: 0, y: 24, scale: 0.985, filter: "blur(4px)" }}
+                animate={{
+                  opacity: 1,
+                  y: 0,
+                  scale: 1,
+                  filter: "blur(0px)",
+                  transition: { duration: 0.34, ease: [0.16, 1, 0.3, 1] },
+                }}
+                exit={{
+                  opacity: 0,
+                  y: -12,
+                  scale: 0.99,
+                  filter: "blur(4px)",
+                  transition: { duration: 0.16, ease: "easeIn" },
+                }}
+              >
+                <CurrentPage view={view} now={now} />
+              </motion.div>
+            </AnimatePresence>
+          </AppShell>
+        ) : null}
+        <Toaster />
+        <DialogHost />
+      </TooltipProvider>
+    </MotionConfig>
   );
 }

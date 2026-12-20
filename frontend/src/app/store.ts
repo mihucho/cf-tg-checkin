@@ -35,6 +35,7 @@ export interface AppState {
   logsTotal: number | null;
   logsError: string | null;
   logsRequestId: number;
+  logsListVersion: number;
   logPage: number;
   logPageSize: number;
   logPages: number;
@@ -79,6 +80,7 @@ const initialState: AppState = {
   logsTotal: null,
   logsError: null,
   logsRequestId: 0,
+  logsListVersion: 0,
   logPage: 1,
   logPageSize: 20,
   logPages: 1,
