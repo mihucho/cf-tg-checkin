@@ -40,6 +40,10 @@ const TIME_OPTIONS: Array<[string, string]> = [
 const PAGE_SIZES = [10, 20, 50, 100];
 const LOG_STAGGER_SECONDS = 0.045;
 const LOG_STAGGER_DELAY_SECONDS = 0.03;
+const PAGER_PADDING_X = 36;
+const PAGER_PADDING_X_COMPACT = 28;
+const PAGER_ACTIONS_RESERVE = 300;
+const PAGER_NAV_RESERVE_COMPACT = 162;
 
 interface LogDay {
   key: string;
@@ -52,10 +56,37 @@ export function LogsPage() {
   const [searchText, setSearchText] = useState(() => getState().logQuery);
   const [refreshing, setRefreshing] = useState(false);
   const searchTimer = useRef<number | undefined>(undefined);
+  const pagerRef = useRef<HTMLDivElement | null>(null);
+  const [pagerLayout, setPagerLayout] = useState(() => {
+    const viewport = typeof window === "undefined" ? 1132 : window.innerWidth;
+    const compact = viewport <= 720;
+    return {
+      width: Math.max(0, Math.min(1132, viewport - (compact ? 32 : 48))),
+      compact,
+    };
+  });
 
   const logs = Array.isArray(state.logs) ? state.logs : [];
   const now = useServerTick();
   const timezone = timezoneOffset(state.data?.settings);
+  const hasPager = state.logPages > 1;
+
+  useEffect(() => {
+    if (!hasPager) return;
+    const measure = () => {
+      const width = pagerRef.current?.getBoundingClientRect().width ?? 0;
+      const compact = window.innerWidth <= 720;
+      setPagerLayout((prev) => (prev.width === width && prev.compact === compact ? prev : { width, compact }));
+    };
+    measure();
+    const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(measure) : null;
+    if (pagerRef.current) observer?.observe(pagerRef.current);
+    window.addEventListener("resize", measure);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("resize", measure);
+    };
+  }, [hasPager]);
 
   /** 定位到日志区域顶部（工具栏处于吸顶状态时按其在文档流中的原始位置计算） */
   const scrollToLogTop = () => {
@@ -302,12 +333,44 @@ export function LogsPage() {
 
     let pager: ReactNode = null;
     if (state.logPages > 1) {
+      const pagerContentWidth = Math.max(
+        0,
+        pagerLayout.width - (pagerLayout.compact ? PAGER_PADDING_X_COMPACT : PAGER_PADDING_X),
+      );
+      const pageListMaxWidth = Math.max(
+        0,
+        pagerContentWidth - (pagerLayout.compact ? PAGER_NAV_RESERVE_COMPACT : PAGER_ACTIONS_RESERVE),
+      );
+      const visiblePages = pageNumbers(state.logPage, state.logPages, {
+        maxWidth: pageListMaxWidth,
+        compact: pagerLayout.compact,
+      });
       pager = (
-        <div className="card lg-pager">
+        <div className="card lg-pager" ref={pagerRef}>
           <div className="lg-pager-info">
             {`第 ${state.logPage} / ${state.logPages} 页 · 共 ${state.logsTotal ?? logs.length} 条`}
           </div>
           <div className="lg-pager-actions">
+            <Select
+              value={String(state.logPageSize)}
+              onValueChange={(next) => {
+                scrollToLogTop();
+                setState({ logPageSize: Number(next) || 20 });
+                void reloadLogsFromFirstPage();
+              }}
+            >
+              <SelectTrigger className="lg-select-trigger lg-pager-size" aria-label="每页条数">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {PAGE_SIZES.map((size) => (
+                  <SelectItem key={size} value={String(size)}>
+                    {`每页 ${size}`}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <span className="lg-pager-break" aria-hidden="true" />
             <Button
               size="sm"
               className="lg-pager-btn"
@@ -318,7 +381,7 @@ export function LogsPage() {
               <Icon name="arrowLeft" size={14} />
               <span>上一页</span>
             </Button>
-            {pageNumbers(state.logPage, state.logPages).map((item, index) =>
+            {visiblePages.map((item, index) =>
               item === "…" ? (
                 <span className="pager-gap" key={`gap-${index}`}>
                   …
@@ -346,25 +409,6 @@ export function LogsPage() {
               <span>下一页</span>
               <Icon name="arrowRight" size={14} />
             </Button>
-            <Select
-              value={String(state.logPageSize)}
-              onValueChange={(next) => {
-                scrollToLogTop();
-                setState({ logPageSize: Number(next) || 20 });
-                void reloadLogsFromFirstPage();
-              }}
-            >
-              <SelectTrigger className="lg-select-trigger lg-pager-size" aria-label="每页条数">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {PAGE_SIZES.map((size) => (
-                  <SelectItem key={size} value={String(size)}>
-                    {`每页 ${size}`}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
           </div>
         </div>
       );

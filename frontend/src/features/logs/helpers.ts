@@ -60,10 +60,33 @@ export function logDayLabel(key: string, ms: number, timezone = timezoneOffset(g
 }
 
 /** 生成页码序列：1 … 4 5 [6] 7 8 … 20 */
-export function pageNumbers(current: number, total: number): Array<number | "…"> {
-  if (total <= 7) return Array.from({ length: total }, (_, index) => index + 1);
-  const pages = new Set([1, total, current, current - 1, current + 1, current - 2, current + 2]);
-  const sorted = [...pages].filter((page) => page >= 1 && page <= total).sort((a, b) => a - b);
+const PAGE_NUMBER_WIDTH = 32;
+const PAGE_NUMBER_WIDTH_COMPACT = 30;
+const PAGE_GAP_WIDTH = 6;
+const PAGE_GAP_WIDTH_COMPACT = 3;
+const PAGE_ELLIPSIS_WIDTH = 14;
+const PAGE_MAX_NUMERIC = 7;
+
+/** 按页面宽度决定显示多少个页码，保证 [上一页][页码…][下一页] 始终单行不换行 */
+export interface PageNumbersOptions {
+  /** 页码区可用的单行宽度（px）；不传则返回默认 7 个以内的页码 */
+  maxWidth?: number;
+  /** 移动端紧凑尺寸（页码按钮 30px、间距 4px） */
+  compact?: boolean;
+}
+
+function pageListWidth(list: Array<number | "…">, compact: boolean): number {
+  const numberWidth = compact ? PAGE_NUMBER_WIDTH_COMPACT : PAGE_NUMBER_WIDTH;
+  const gap = compact ? PAGE_GAP_WIDTH_COMPACT : PAGE_GAP_WIDTH;
+  const items = list.reduce<number>(
+    (sum, item) => sum + (item === "…" ? PAGE_ELLIPSIS_WIDTH : numberWidth),
+    0,
+  );
+  return items + Math.max(0, list.length - 1) * gap;
+}
+
+function withGaps(numbers: number[], total: number): Array<number | "…"> {
+  const sorted = [...new Set(numbers)].filter((page) => page >= 1 && page <= total).sort((a, b) => a - b);
   const result: Array<number | "…"> = [];
   let previous = 0;
   for (const page of sorted) {
@@ -72,6 +95,53 @@ export function pageNumbers(current: number, total: number): Array<number | "…
     previous = page;
   }
   return result;
+}
+
+function pageCandidates(current: number, total: number, maxNumeric: number): Array<Array<number | "…">> {
+  if (total <= maxNumeric) return [Array.from({ length: total }, (_, index) => index + 1)];
+  const cur = Math.min(Math.max(1, current), total);
+  const candidates: Array<Array<number | "…">> = [];
+  if (maxNumeric >= 2 && cur <= maxNumeric - 1) {
+    const prefix = Array.from({ length: maxNumeric - 1 }, (_, index) => index + 1);
+    candidates.push(withGaps([...prefix, total], total));
+  }
+  const suffixStart = total - maxNumeric + 2;
+  if (maxNumeric >= 2 && suffixStart >= 2 && cur >= suffixStart) {
+    const suffix = Array.from({ length: maxNumeric - 1 }, (_, index) => suffixStart + index);
+    candidates.push(withGaps([1, ...suffix], total));
+  }
+  if (maxNumeric >= 3 && cur >= 2 && cur <= total - 1) {
+    const inner = maxNumeric - 2;
+    const start = Math.min(Math.max(2, cur - Math.floor((inner - 1) / 2)), total - inner);
+    const window = Array.from({ length: inner }, (_, index) => start + index);
+    if (window.includes(cur)) candidates.push(withGaps([1, ...window, total], total));
+  }
+  if (maxNumeric === 2 && cur > 1 && cur < total) {
+    candidates.push(withGaps([cur, total], total));
+    candidates.push(withGaps([1, cur], total));
+  }
+  return candidates.length ? candidates : [withGaps([cur], total)];
+}
+
+export function pageNumbers(
+  current: number,
+  total: number,
+  options: PageNumbersOptions = {},
+): Array<number | "…"> {
+  if (options.maxWidth === undefined) {
+    if (total <= 7) return Array.from({ length: total }, (_, index) => index + 1);
+    const pages = new Set([1, total, current, current - 1, current + 1, current - 2, current + 2]);
+    return withGaps([...pages], total);
+  }
+  const compact = Boolean(options.compact);
+  const maxWidth = options.maxWidth;
+  for (let count = Math.min(PAGE_MAX_NUMERIC, total); count >= 1; count -= 1) {
+    const fitting = pageCandidates(current, total, count).find(
+      (candidate) => pageListWidth(candidate, compact) <= maxWidth,
+    );
+    if (fitting) return fitting;
+  }
+  return pageCandidates(current, total, 1)[0] || [];
 }
 
 /** 当前筛选条件的一句话描述 */

@@ -1869,7 +1869,7 @@ a.ov-status-card:hover {
 
 .tk-toolbar {
   position: sticky;
-  top: 74px;
+  top: 76px;
   z-index: 20;
   display: flex;
   align-items: center;
@@ -2556,6 +2556,10 @@ a.ov-status-card:hover {
   align-items: center;
   gap: 6px;
   flex-wrap: wrap;
+}
+
+.lg-pager-break {
+  display: none;
 }
 
 .lg-pager-actions .lg-pager-size {
@@ -3748,7 +3752,7 @@ a.ov-status-card:hover {
   }
 
   .tk-toolbar {
-    position: static;
+    top: 76px;
     border-radius: 20px;
   }
 
@@ -3926,6 +3930,7 @@ a.ov-status-card:hover {
   }
 
   .tk-toolbar {
+    top: 76px;
     border-radius: 18px;
     padding: 8px;
   }
@@ -4057,6 +4062,32 @@ a.ov-status-card:hover {
   .lg-pager {
     bottom: calc(86px + env(safe-area-inset-bottom));
     width: calc(100% - 32px);
+    justify-content: center;
+    gap: 8px 3px;
+    padding: 12px 14px;
+  }
+
+  .lg-pager-info {
+    margin-right: auto;
+  }
+
+  .lg-pager-actions {
+    display: contents;
+  }
+
+  .lg-pager-break {
+    display: block;
+    flex-basis: 100%;
+    height: 0;
+  }
+
+  .lg-pager-btn {
+    padding: 0 9px;
+  }
+
+  .lg-pager-num {
+    min-width: 30px;
+    padding: 0;
   }
 
   #app-view .footer.has-log-pager {
