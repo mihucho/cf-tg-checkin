@@ -2234,6 +2234,9 @@ a.ov-status-card:hover {
 /* ------------------------------------------------------------ 日志页 */
 
 .lg-toolbar {
+  position: sticky;
+  top: 76px;
+  z-index: 30;
   display: flex;
   align-items: center;
   gap: 8px;

@@ -52,11 +52,21 @@ export function LogsPage() {
   const [searchText, setSearchText] = useState(() => getState().logQuery);
   const [refreshing, setRefreshing] = useState(false);
   const searchTimer = useRef<number | undefined>(undefined);
-  const logTopRef = useRef<HTMLDivElement | null>(null);
 
   const logs = Array.isArray(state.logs) ? state.logs : [];
   const now = useServerTick();
   const timezone = timezoneOffset(state.data?.settings);
+
+  /** 定位到日志区域顶部（工具栏处于吸顶状态时按其在文档流中的原始位置计算） */
+  const scrollToLogTop = () => {
+    const head = document.querySelector<HTMLElement>(".page-head");
+    if (!head) return;
+    const navHeight =
+      document.querySelector<HTMLElement>(".nav-wrap")?.getBoundingClientRect().height ?? 0;
+    const naturalTop = window.scrollY + head.getBoundingClientRect().bottom;
+    const target = Math.max(0, naturalTop - navHeight - 8);
+    if (target < window.scrollY) window.scrollTo({ top: target, behavior: "auto" });
+  };
 
   useEffect(() => {
     const current = getState();
@@ -85,22 +95,15 @@ export function LogsPage() {
     setState({ logQuery: value });
     if (searchTimer.current !== undefined) window.clearTimeout(searchTimer.current);
     searchTimer.current = window.setTimeout(() => {
+      scrollToLogTop();
       void reloadLogsFromFirstPage();
     }, 350);
   };
 
   const selectLevel = async (value: "" | "ok" | "fail") => {
+    scrollToLogTop();
     setState({ logLevel: value });
     await reloadLogsFromFirstPage();
-  };
-
-  const scrollToLogTop = () => {
-    const anchor = logTopRef.current;
-    if (!anchor) return;
-    const navHeight =
-      document.querySelector<HTMLElement>(".nav-wrap")?.getBoundingClientRect().height ?? 0;
-    const target = Math.max(0, window.scrollY + anchor.getBoundingClientRect().top - navHeight - 8);
-    if (target < window.scrollY) window.scrollTo({ top: target, behavior: "auto" });
   };
 
   const goPage = (page: number) => {
@@ -132,7 +135,7 @@ export function LogsPage() {
   );
 
   const filters = (
-    <div className="card lg-toolbar" ref={logTopRef}>
+    <div className="card lg-toolbar">
       <Input
         icon={<Icon name="search" size={15} />}
         wrapClassName="lg-search"
@@ -161,6 +164,7 @@ export function LogsPage() {
       <Select
         value={toSelectValue(state.logTaskId || "")}
         onValueChange={(next) => {
+          scrollToLogTop();
           setState({ logTaskId: fromSelectValue(next) });
           void reloadLogsFromFirstPage();
         }}
@@ -180,6 +184,7 @@ export function LogsPage() {
       <Select
         value={toSelectValue(state.logSinceHours ? String(state.logSinceHours) : "")}
         onValueChange={(next) => {
+          scrollToLogTop();
           setState({ logSinceHours: Number(fromSelectValue(next)) || 0 });
           void reloadLogsFromFirstPage();
         }}
@@ -235,6 +240,7 @@ export function LogsPage() {
   } else if (!logs.length) {
     const filtered = Boolean(state.logLevel || state.logTaskId || state.logQuery || state.logSinceHours);
     const resetFilters = () => {
+      scrollToLogTop();
       setSearchText("");
       setState({ logLevel: "", logTaskId: "", logQuery: "", logSinceHours: 0, logPage: 1 });
       void loadLogs({ silent: true, replay: true });
@@ -343,6 +349,7 @@ export function LogsPage() {
             <Select
               value={String(state.logPageSize)}
               onValueChange={(next) => {
+                scrollToLogTop();
                 setState({ logPageSize: Number(next) || 20 });
                 void reloadLogsFromFirstPage();
               }}
