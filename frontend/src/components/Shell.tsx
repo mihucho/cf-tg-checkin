@@ -246,7 +246,7 @@ function AccountArea({ account }: { account?: AccountInfo }) {
         <HoverCardTrigger asChild>{trigger}</HoverCardTrigger>
         <HoverCardContent align="end" sideOffset={6} className="account-pop">
           <Button
-            variant="ghost"
+            variant="danger"
             size="sm"
             id="logout-btn"
             type="button"

@@ -58,13 +58,13 @@ function QuickStartCard({ settings }: { settings: Settings }) {
       done: Boolean(account.signedIn),
       title: "登录 Telegram 账号",
       desc: "填应用 ID / 密钥和手机号，收验证码即可",
-      action: { label: "去登录", href: "#/account" },
+      action: { label: "去登录", href: "#/account", icon: "login" as const },
     },
     {
       done: tasks.length > 0,
       title: "创建第一个任务",
       desc: "在收藏夹发一条指令，或用「新建任务」表单",
-      action: { label: "去任务页", href: "#/tasks" },
+      action: { label: "去任务页", href: "#/tasks", icon: "list" as const },
     },
     {
       done: hasRun,
@@ -97,16 +97,16 @@ function QuickStartCard({ settings }: { settings: Settings }) {
                 <span className="ov-qs-desc">{step.desc}</span>
               </span>
               {"href" in step.action ? (
-                <Button asChild size="sm" variant="primary">
+                <Button asChild size="sm" variant="subtle">
                   <a href={step.action.href}>
-                    <Icon name="arrowRight" size={14} />
+                    <Icon name={step.action.icon ?? "copy"} size={14} />
                     <span>{step.action.label}</span>
                   </a>
                 </Button>
               ) : (
                 <Button
                   size="sm"
-                  variant="primary"
+                  variant="subtle"
                   type="button"
                   onClick={() => void copyText(step.action.copy, "已复制，去收藏夹粘贴发送即可")}
                 >
@@ -590,7 +590,7 @@ export function OverviewPage({ now }: { now: number }) {
             </Button>
             <Button variant="ghost" className="btn-hero-ghost btn-sm" asChild>
               <a href="#/settings">
-                <Icon name="arrowRight" size={14} />
+                <Icon name="terminal" size={14} />
                 <span>看看怎么写指令</span>
               </a>
             </Button>

@@ -120,8 +120,7 @@ export function TaskCard({
           <Tooltip>
             <TooltipTrigger asChild>
               <Button
-                variant="icon"
-                className="is-run"
+                variant="iconRun"
                 type="button"
                 aria-label="立即执行"
                 onClick={() => {

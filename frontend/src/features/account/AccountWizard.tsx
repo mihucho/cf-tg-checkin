@@ -180,7 +180,7 @@ function StepCredentials({ account, pending }: { account: AccountInfo; pending: 
       <FormError message={error} />
       <div className="form-actions">
         <Button variant="primary" type="submit" loading={loading}>
-          <Icon name="arrowRight" size={15} />
+          <Icon name="send" size={15} />
           <span>发送验证码</span>
         </Button>
       </div>
@@ -252,7 +252,7 @@ function StepCode({
           <span>返回</span>
         </Button>
         <Button variant="primary" type="submit" loading={loading}>
-          <Icon name="arrowRight" size={15} />
+          <Icon name="login" size={15} />
           <span>登录</span>
         </Button>
       </div>

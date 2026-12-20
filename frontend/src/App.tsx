@@ -66,7 +66,10 @@ export default function App() {
     document.title = `${PAGE_TITLES[view] || APP_NAME} · ${APP_NAME}`;
     const changed = lastViewRef.current !== null && lastViewRef.current !== view;
     lastViewRef.current = view;
-    if (changed) document.getElementById("view-root")?.focus({ preventScroll: true });
+    if (changed) {
+      window.scrollTo({ top: 0, behavior: "auto" });
+      document.getElementById("view-root")?.focus({ preventScroll: true });
+    }
   }, [phase, view]);
 
   useEffect(() => {

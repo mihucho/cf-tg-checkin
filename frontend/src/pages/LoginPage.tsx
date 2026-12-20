@@ -92,7 +92,7 @@ export function LoginPage() {
             disabled={disabled}
             aria-disabled={disabled}
           >
-            <Icon name="arrowRight" size={16} />
+            <Icon name="login" size={16} />
             <span>登录</span>
           </Button>
           <p className="form-error" id="login-error" role="alert" hidden={!loginError}>{loginError}</p>

@@ -1,5 +1,6 @@
 import { createElement } from "react";
 import { toast as sonnerToast } from "sonner";
+import { Icon } from "@/app/icons";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { getState, setState, type ModalState, type ToastKind } from "@/app/store";
@@ -143,6 +144,7 @@ export function confirmDialog({
             closeModal(true);
           },
         },
+        createElement(Icon, { name: "x", size: 15 }),
         cancelLabel,
       ),
       createElement(
@@ -155,6 +157,7 @@ export function confirmDialog({
             closeModal(true);
           },
         },
+        createElement(Icon, { name: danger ? "alert" : "check", size: 15 }),
         confirmLabel,
       ),
     );

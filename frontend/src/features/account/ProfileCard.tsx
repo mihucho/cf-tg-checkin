@@ -43,8 +43,7 @@ export function ProfileCard({ account }: { account: AccountInfo }) {
       <div className="ac-foot">
         <p>退出后，定时任务在重新登录前不会执行。</p>
         <Button
-          variant="ghost"
-          className="is-danger"
+          variant="danger"
           type="button"
           onClick={() => void logoutAccount()}
         >

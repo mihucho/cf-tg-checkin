@@ -45,8 +45,8 @@ function AccountHelpCard() {
         </ol>
         <Button size="sm" asChild>
           <a href="https://my.telegram.org" target="_blank" rel="noopener noreferrer">
+            <Icon name="external" size={14} />
             <span>打开 my.telegram.org</span>
-            <Icon name="arrowRight" size={14} />
           </a>
         </Button>
         <p className="account-help-note">
@@ -138,7 +138,7 @@ export function AccountPage() {
           type="button"
           onClick={() => continueLogin(pending.stage)}
         >
-          <Icon name="arrowRight" size={14} />
+          <Icon name="login" size={14} />
           <span>继续登录</span>
         </Button>
       </Banner>

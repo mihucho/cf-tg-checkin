@@ -235,7 +235,6 @@ export function TasksPage() {
           ? [
               <Button
                 key="run-all"
-                variant="ghost"
                 type="button"
                 onClick={(event) => void runAll(event.currentTarget, activeKey, activeLabel)}
               >
@@ -244,7 +243,6 @@ export function TasksPage() {
               </Button>,
               <Button
                 key="select"
-                variant="ghost"
                 type="button"
                 onClick={() =>
                   setState((current) => ({
@@ -260,7 +258,7 @@ export function TasksPage() {
           : []),
         <DropdownMenu key="more">
           <DropdownMenuTrigger asChild>
-            <Button ref={moreBtnRef} variant="ghost" type="button" aria-label="更多操作">
+            <Button ref={moreBtnRef} type="button" aria-label="更多操作">
               <Icon name="more" size={16} strokeWidth={2.2} />
               <span>更多</span>
             </Button>
@@ -300,13 +298,13 @@ export function TasksPage() {
             title="还没有任务"
             text="可以从模板开始，也可以手动新建，或直接在收藏夹发一条指令让它自己建。"
             actions={[
-              <Button key="new" variant="ghost" type="button" onClick={() => openEditor(null)}>
+              <Button key="new" variant="primary" type="button" onClick={() => openEditor(null)}>
                 <Icon name="plus" size={15} />
                 <span>新建任务</span>
               </Button>,
               <Button key="guide" variant="subtle" asChild>
                 <a href="#/settings">
-                  <Icon name="arrowRight" size={15} />
+                  <Icon name="terminal" size={15} />
                   <span>看看指令怎么写</span>
                 </a>
               </Button>,
@@ -403,7 +401,7 @@ export function TasksPage() {
             actions={
               appliedSearch.trim()
                 ? [
-                    <Button key="clear" variant="subtle" type="button" onClick={clearSearch}>
+                    <Button key="clear" type="button" onClick={clearSearch}>
                       <Icon name="x" size={15} />
                       <span>清空搜索</span>
                     </Button>,

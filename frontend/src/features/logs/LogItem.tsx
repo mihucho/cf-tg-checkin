@@ -46,7 +46,7 @@ export function LogItem({ log, now, timezone }: LogItemProps) {
         : `${log.durationMs}ms`
       : null;
   const fix = log.ok ? null : logFixAction(log);
-  const fixIcon: IconName = fix?.retry ? "refresh" : fix?.taskId ? "pencil" : "arrowRight";
+  const fixIcon: IconName = fix?.retry ? "refresh" : fix?.taskId ? "pencil" : "login";
   const detailId = `log-detail-${id}`;
   const expandable = Boolean(hasDetail || fix);
 

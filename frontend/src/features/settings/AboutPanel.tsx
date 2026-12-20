@@ -63,8 +63,8 @@ function UpdateNotice() {
         <span>{`有新版本 ${info.latest}（当前 ${info.current}）`}</span>
         {url ? (
           <a className="link" href={url} target="_blank" rel="noopener noreferrer">
+            <Icon name="external" size={13} />
             <span>查看更新</span>
-            <Icon name="arrowRight" size={13} />
           </a>
         ) : null}
         {linkButton("重新检查")}
@@ -324,7 +324,7 @@ export function AboutPanel() {
       <UsagePanel />
       <div className="about-links">
         <a className="link" href={`${REPO_URL}#readme`} target="_blank" rel="noopener noreferrer">
-          <Icon name="arrowRight" size={13} />
+          <Icon name="external" size={13} />
           <span>使用说明</span>
         </a>
         <a
@@ -333,7 +333,7 @@ export function AboutPanel() {
           target="_blank"
           rel="noopener noreferrer"
         >
-          <Icon name="arrowRight" size={13} />
+          <Icon name="external" size={13} />
           <span>部署与排查</span>
         </a>
         <a
@@ -342,7 +342,7 @@ export function AboutPanel() {
           target="_blank"
           rel="noopener noreferrer"
         >
-          <Icon name="arrowRight" size={13} />
+          <Icon name="external" size={13} />
           <span>安全说明</span>
         </a>
         <a
@@ -351,7 +351,7 @@ export function AboutPanel() {
           target="_blank"
           rel="noopener noreferrer"
         >
-          <Icon name="arrowRight" size={13} />
+          <Icon name="external" size={13} />
           <span>反馈问题</span>
         </a>
       </div>

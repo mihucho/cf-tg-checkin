@@ -122,11 +122,11 @@ export function LogsPage() {
       title="日志"
       description="任务执行记录与错误细节。点击行可展开细节，服务端只保留最近 2000 条。"
       actions={[
-        <Button key="refresh" variant="ghost" loading={refreshing} onClick={() => void handleRefresh()}>
+        <Button key="refresh" loading={refreshing} onClick={() => void handleRefresh()}>
           <Icon name="refresh" size={15} />
           <span>刷新</span>
         </Button>,
-        <Button key="clear" variant="ghost" className="is-danger" onClick={() => void clearLogs()}>
+        <Button key="clear" variant="danger" onClick={() => void clearLogs()}>
           <Icon name="trash" size={15} />
           <span>清空日志</span>
         </Button>,
@@ -218,7 +218,7 @@ export function LogsPage() {
             title="日志读取失败"
             text={state.logsError}
             actions={[
-              <Button key="retry" variant="ghost" type="button" onClick={() => void handleRefresh()}>
+              <Button key="retry" type="button" onClick={() => void handleRefresh()}>
                 <Icon name="refresh" size={15} />
                 <span>重试</span>
               </Button>,

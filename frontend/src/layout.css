@@ -269,11 +269,13 @@ a {
 
 #app-view #view-root {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 0;
 }
 
 .view-enter {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 0;
 }
 
@@ -533,6 +535,15 @@ a {
   background: var(--fill-2);
 }
 
+.account-pop .btn-danger,
+.account-pop .btn-danger:hover {
+  color: var(--fail);
+}
+
+.account-pop .btn-danger:hover {
+  background: var(--fail-soft);
+}
+
 /* 页脚 */
 #app-view .footer {
   display: flex;
@@ -738,6 +749,20 @@ a {
   background: var(--fill-2);
 }
 
+.btn-subtle {
+  border-color: transparent;
+  background: transparent;
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.btn-subtle:hover {
+  border-color: transparent;
+  background: var(--fill-2);
+  color: var(--accent-strong);
+  text-decoration: none;
+}
+
 .btn-icon {
   width: 34px;
   height: 34px;
@@ -770,13 +795,13 @@ a {
 }
 
 .btn-danger {
-  border-color: transparent;
-  background: transparent;
+  border-color: var(--line);
+  background: var(--panel);
   color: var(--fail);
 }
 
 .btn-danger:hover {
-  border-color: transparent;
+  border-color: var(--fail);
   background: var(--fail-soft);
   color: var(--fail);
 }
@@ -3358,6 +3383,7 @@ a.ov-status-card:hover {
   position: absolute;
   bottom: calc(100% + 10px);
   left: 50%;
+  display: none;
   padding: 5px 9px;
   border-radius: 8px;
   background: var(--ink);
@@ -3371,7 +3397,9 @@ a.ov-status-card:hover {
   transition: opacity var(--dur) ease, transform var(--dur) ease;
 }
 
-.usage-spark-dot:hover::after {
+.usage-spark-dot:hover::after,
+.usage-spark-dot:focus-visible::after {
+  display: block;
   opacity: 1;
   transform: translate(-50%, 0);
 }
@@ -3388,7 +3416,7 @@ a.ov-status-card:hover {
   content: attr(data-value);
   position: absolute;
   bottom: calc(100% + 8px);
-  left: 50%;
+  right: -4px;
   padding: 1px 7px;
   border-radius: 999px;
   background: var(--accent-soft);
@@ -3396,7 +3424,6 @@ a.ov-status-card:hover {
   font-family: var(--mono);
   font-size: 10.5px;
   font-weight: 650;
-  transform: translateX(-50%);
 }
 
 .usage-spark-x {
@@ -3850,7 +3877,7 @@ a.ov-status-card:hover {
   }
 
   .tk-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .tk-card.is-featured {
@@ -4000,6 +4027,8 @@ a.ov-status-card:hover {
 
   .st-tabs {
     width: 100%;
+    min-width: 0;
+    max-width: 100%;
     overflow-x: auto;
     flex-wrap: nowrap;
     border-radius: 20px;

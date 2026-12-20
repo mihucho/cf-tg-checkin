@@ -140,7 +140,7 @@ export function TesterCard() {
           loading={parsing}
           onClick={() => void runParse()}
         >
-          <Icon name="arrowRight" size={15} />
+          <Icon name="search" size={15} />
           <span>查一下</span>
         </Button>
       </div>
