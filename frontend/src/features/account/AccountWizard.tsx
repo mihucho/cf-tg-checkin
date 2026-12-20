@@ -12,7 +12,7 @@ import {
   signInWithPassword,
 } from "./actions";
 
-const STEP_LABELS = ["填写应用信息", "输入验证码", "两步验证密码"];
+const STEP_LABELS = ["应用信息", "验证码", "两步验证"];
 
 function Field({
   id,
@@ -30,6 +30,15 @@ function Field({
       <Label htmlFor={id}>{label}</Label>
       {children}
       <p className="field-hint">{hint}</p>
+    </div>
+  );
+}
+
+function FormNote({ children }: { children: ReactNode }) {
+  return (
+    <div className="account-callout">
+      <Icon name="info" size={16} />
+      <div className="account-callout-text">{children}</div>
     </div>
   );
 }
@@ -110,7 +119,7 @@ function StepCredentials({ account, pending }: { account: AccountInfo; pending: 
 
   return (
     <form className="form-grid" noValidate onSubmit={handleSubmit}>
-      <p className="form-note">
+      <FormNote>
         在{" "}
         <a
           className="link"
@@ -121,7 +130,7 @@ function StepCredentials({ account, pending }: { account: AccountInfo; pending: 
           my.telegram.org
         </a>{" "}
         的 API development tools 里创建一个应用，就能看到这两个值。它们只会发给服务端。
-      </p>
+      </FormNote>
       <Field id="account-api-id" label="应用 ID" hint="纯数字。my.telegram.org 里叫 api_id。">
         <Input
           id="account-api-id"
@@ -214,7 +223,9 @@ function StepCode({
 
   return (
     <form className="form-grid" noValidate onSubmit={handleSubmit}>
-      <p className="form-note">{`验证码已发送到 ${destination}，在 Telegram 的「Telegram 服务通知」里查看。`}</p>
+      <FormNote>
+        {`验证码已发送到 ${destination}，在 Telegram 的「Telegram 服务通知」里查看。`}
+      </FormNote>
       {hint ? <Banner kind="info">{hint}</Banner> : null}
       <Field
         id="account-code"
@@ -270,7 +281,7 @@ function StepPassword() {
 
   return (
     <form className="form-grid" noValidate onSubmit={handleSubmit}>
-      <p className="form-note">该账号开启了两步验证（2FA），请输入两步验证密码。</p>
+      <FormNote>该账号开启了两步验证，请输入两步验证密码完成登录。</FormNote>
       <Field id="account-password" label="两步验证密码" hint="只用于本次登录，不会存进日志。">
         <Input
           id="account-password"
@@ -311,8 +322,9 @@ export function AccountWizard({
   const pending = account.pendingLogin || {};
   return (
     <SectionCard
+      className="account-auth-card"
       title="登录 Telegram 账号"
-      description="用你在 my.telegram.org 申请的应用登录，三步完成。"
+      description="用你在 my.telegram.org 申请的应用登录，按步骤完成。"
     >
       <div className="wizard">
         <Stepper step={step} />
