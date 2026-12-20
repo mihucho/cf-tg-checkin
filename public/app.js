@@ -31,6 +31,7 @@ import {
   peerKindLabel,
   emptyState,
   field,
+  toggleMenu,
 } from "./lib.js";
 import { openTaskEditor } from "./editor.js";
 
@@ -103,11 +104,113 @@ function cacheDom() {
   dom.accountChip = document.getElementById("account-chip");
   dom.clock = document.getElementById("clock");
   dom.logoutBtn = document.getElementById("logout-btn");
+  dom.themeMenu = document.getElementById("theme-menu");
+  dom.themeToggle = document.getElementById("theme-toggle");
+  dom.themePop = document.getElementById("theme-pop");
+  dom.themeOptions = dom.themePop ? Array.from(dom.themePop.querySelectorAll("[data-theme-choice]")) : [];
   dom.overlay = document.getElementById("overlay");
+}
+
+/* --------------------------------------------------------------- 外观 */
+
+const THEME_KEY = "cf-tg.theme";
+const THEME_LABELS = { system: "跟随系统", light: "浅色", dark: "深色" };
+
+function storedThemeChoice() {
+  try {
+    const value = localStorage.getItem(THEME_KEY);
+    return value === "light" || value === "dark" ? value : "system";
+  } catch {
+    return "system";
+  }
+}
+
+function resolvedTheme(choice) {
+  if (choice === "light" || choice === "dark") return choice;
+  return window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+}
+
+/** 应用外观选择：system 跟随系统，light / dark 强制指定。 */
+function applyThemeChoice(choice, { persist = true } = {}) {
+  const value = choice === "light" || choice === "dark" ? choice : "system";
+  document.documentElement.dataset.theme = value;
+  if (persist) {
+    try {
+      localStorage.setItem(THEME_KEY, value);
+    } catch {
+      /* 隐私模式忽略 */
+    }
+  }
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.setAttribute("content", resolvedTheme(value) === "dark" ? "#000000" : "#f2f2f7");
+  if (!dom.themeToggle) return;
+  dom.themeToggle.setAttribute("aria-label", `外观：${THEME_LABELS[value]}`);
+  for (const option of dom.themeOptions) {
+    option.setAttribute("aria-checked", String(option.dataset.themeChoice === value));
+  }
+}
+
+function closeThemeMenu({ focusToggle = false } = {}) {
+  if (!dom.themePop || dom.themePop.hidden) return;
+  dom.themePop.hidden = true;
+  dom.themeToggle.setAttribute("aria-expanded", "false");
+  if (focusToggle) dom.themeToggle.focus();
+}
+
+function initThemeMenu() {
+  if (!dom.themeToggle || !dom.themePop) return;
+  applyThemeChoice(storedThemeChoice(), { persist: false });
+
+  dom.themeToggle.addEventListener("click", () => {
+    const open = dom.themePop.hidden;
+    dom.themePop.hidden = !open;
+    dom.themeToggle.setAttribute("aria-expanded", String(open));
+    if (open) {
+      const current = dom.themeOptions.find((option) => option.getAttribute("aria-checked") === "true");
+      (current || dom.themeOptions[0])?.focus();
+    }
+  });
+
+  for (const option of dom.themeOptions) {
+    option.addEventListener("click", () => {
+      applyThemeChoice(option.dataset.themeChoice);
+      closeThemeMenu({ focusToggle: true });
+    });
+  }
+
+  dom.themePop.addEventListener("keydown", (event) => {
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+    event.preventDefault();
+    const index = dom.themeOptions.indexOf(document.activeElement);
+    const step = event.key === "ArrowDown" ? 1 : dom.themeOptions.length - 1;
+    const next = dom.themeOptions[(index + step + dom.themeOptions.length) % dom.themeOptions.length];
+    if (next) next.focus();
+  });
+
+  document.addEventListener("click", (event) => {
+    if (dom.themePop.hidden) return;
+    if (event.target instanceof Node && !dom.themeMenu.contains(event.target)) closeThemeMenu();
+  });
+
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && !dom.themePop.hidden) {
+      event.preventDefault();
+      closeThemeMenu({ focusToggle: true });
+    }
+  });
+
+  if (typeof window.matchMedia === "function") {
+    const media = window.matchMedia("(prefers-color-scheme: dark)");
+    const syncSystemTheme = () => {
+      if (storedThemeChoice() === "system") applyThemeChoice("system", { persist: false });
+    };
+    if (typeof media.addEventListener === "function") media.addEventListener("change", syncSystemTheme);
+  }
 }
 
 async function init() {
   cacheDom();
+  initThemeMenu();
   loadBuildInfo();
 
   setUnauthorizedHandler(() => {
@@ -215,9 +318,30 @@ function describeNodeBuild(page, node) {
 }
 
 function paintBuildInfo() {
-  const target = document.getElementById("about-build");
-  if (!target || !state.build) return;
-  target.textContent = formatBuild(state.build);
+  if (!state.build) return;
+  const info = state.build;
+  const version = document.getElementById("about-version");
+  if (version) version.textContent = info.version ? `v${info.version}` : "dev";
+  const commit = document.getElementById("about-commit");
+  if (commit) commit.textContent = info.commit || "—";
+  const time = document.getElementById("about-build-time");
+  if (time) {
+    time.textContent =
+      info.buildId && info.buildId !== "dev"
+        ? String(info.buildId).replace("T", " ").replace("Z", " UTC")
+        : "—";
+  }
+  const nodeText = document.getElementById("about-node");
+  if (nodeText) {
+    const runtime = (state.data && state.data.runtime) || {};
+    const node = describeNodeBuild(info, runtime.build);
+    nodeText.textContent = node.text;
+    const nodeDot = document.getElementById("about-node-dot");
+    if (nodeDot) nodeDot.className = `dot ${node.muted ? (node.text.includes("未知") ? "idle" : "ok") : "warn"}`;
+    nodeText.closest(".about-meta-value")?.classList.toggle("is-warn", !node.muted);
+  }
+  const legacy = document.getElementById("about-build");
+  if (legacy) legacy.textContent = formatBuild(info);
 }
 
 function showBoot() {
@@ -687,10 +811,14 @@ function renderOverview() {
   const account = data.account || {};
   const settings = data.settings || {};
   const stats = data.stats || {};
+  const tasks = Array.isArray(data.tasks) ? data.tasks : [];
   const logs = Array.isArray(data.logs) ? data.logs.slice(0, 5) : [];
+  const runtime = data.runtime || {};
   const nextRunAt = toMillis(stats.nextRunAt) || null;
   const lastRunAt = toMillis(stats.lastRunAt);
   const nextRunHint = nextRunAt ? formatDateTime(nextRunAt, tzOffset()) : "新建任务后自动排期";
+  const enabledTasks = Number(stats.enabledTasks) || 0;
+  const totalTasks = Number(stats.totalTasks) || 0;
 
   const header = pageHead({
     title: "概览",
@@ -698,82 +826,167 @@ function renderOverview() {
     actions: [
       btn("执行全部", { iconName: "bolt", onClick: (event) => runAll(event.currentTarget) }),
       btn("立即检查", {
-        variant: "subtle",
         iconName: "refresh",
         onClick: (event) => runTick(event.currentTarget),
       }),
     ],
   });
 
-  const runtime = (state.data && state.data.runtime) || {};
-  const grid = el(
-    "div",
-    { class: "stat-grid" },
-    statCard({
-      label: "Telegram 连接",
-      dot: account.signedIn ? "ok" : "fail",
-      value: account.signedIn
-        ? `已登录${account.me && account.me.firstName ? ` · ${account.me.firstName}` : ""}`
-        : "未登录",
-      foot: account.signedIn
-        ? `上次通信 ${
-            account.lastConnectedAt ? formatRelative(account.lastConnectedAt) : "还没连过"
-          } · 定时任务照常执行`
-        : el("a", { class: "link", href: "#/account" }, "现在登录 Telegram"),
-      sub: account.signedIn ? "空闲是正常状态，需要时才建立连接" : null,
-    }),
-    statCard({
-      label: "任务",
-      value: el(
+  const chevron = () => icon("chevron", { size: 14, className: "row-chevron" });
+  const statusRow = ({ href, iconName, tone = "", title, detail, sub, value }) =>
+    el(
+      "a",
+      { class: "status-row", href },
+      el("span", { class: `status-row-icon${tone ? ` is-${tone}` : ""}` }, icon(iconName, { size: 16 })),
+      el(
         "span",
-        { class: "num" },
-        `${Number(stats.enabledTasks) || 0} / ${Number(stats.totalTasks) || 0}`,
+        { class: "status-row-main" },
+        el("span", { class: "status-row-title" }, title),
+        detail ? el("span", { class: "status-row-detail" }, detail) : null,
+        sub ? el("span", { class: "status-row-sub" }, sub) : null,
       ),
-      foot: lastRunAt
-        ? el(
-            "span",
-            {},
-            "上次执行 ",
-            el(
+      el("span", { class: "status-row-trail" }, value),
+      chevron(),
+    );
+
+  const lastPollText =
+    runtime && runtime.lastPollAt
+      ? `上次检查 ${formatRelative(runtime.lastPollAt)}` +
+        (serverNow() - runtime.lastPollAt > Math.max(180_000, (Number(settings.pollSeconds) || 60) * 3000)
+          ? " ⚠️ 已超时"
+          : "")
+      : "登录 Telegram 后开始自动检查";
+  const lastEventText =
+    runtime && runtime.lastTriggerEvent
+      ? `最近事件：${runtime.lastTriggerEvent.ok ? "" : "⚠️ "}${runtime.lastTriggerEvent.message}（${formatRelative(
+          runtime.lastTriggerEvent.at,
+        )}）`
+      : "最近事件：还没处理过消息指令";
+
+  const statusCard = el(
+    "section",
+    { class: "card status-card" },
+    el(
+      "div",
+      { class: "status-list" },
+      statusRow({
+        href: "#/account",
+        iconName: "target",
+        tone: account.signedIn ? "ok" : "fail",
+        title: "Telegram 连接",
+        detail: account.signedIn
+          ? `上次通信 ${account.lastConnectedAt ? formatRelative(account.lastConnectedAt) : "还没连过"} · 定时任务照常执行`
+          : "登录后才会执行 Telegram 操作",
+        sub: account.signedIn ? "空闲是正常状态，需要时才建立连接" : "点击前往账号页登录",
+        value: el(
+          "span",
+          { class: `status-row-value${account.signedIn ? "" : " is-muted"}` },
+          account.signedIn
+            ? `已登录${account.me && account.me.firstName ? ` · ${account.me.firstName}` : ""}`
+            : "未登录",
+        ),
+      }),
+      statusRow({
+        href: "#/settings",
+        iconName: "terminal",
+        tone: settings.triggerEnabled ? "ok" : "idle",
+        title: "消息指令",
+        detail: `来源 ${controlChatLabel(settings)} · 每 ${Number(settings.pollSeconds) || 60} 秒检查一次${
+          runtime && runtime.nextPollAt ? `（下次 ${formatClock(runtime.nextPollAt, tzOffset())}）` : ""
+        }`,
+        sub: `${lastPollText} · ${lastEventText}`,
+        value: el(
+          "span",
+          { class: `status-row-value${settings.triggerEnabled ? "" : " is-muted"}` },
+          settings.triggerEnabled ? "运行中" : "已关闭",
+        ),
+      }),
+      statusRow({
+        href: "#/tasks",
+        iconName: "list",
+        tone: "accent",
+        title: "任务",
+        detail: lastRunAt
+          ? el(
               "span",
-              { class: "num", dataset: { relative: String(lastRunAt) } },
-              formatRelative(lastRunAt),
-            ),
-          )
-        : "还没有执行记录",
-    }),
-    statCard({
-      label: "下一次执行",
-      value: nextRunAt
-        ? el("span", { class: "num", dataset: { countdown: String(nextRunAt) } }, formatCountdown(nextRunAt - serverNow()))
-        : "暂无排期",
-      foot: nextRunAt
-        ? el("span", { class: "num", title: formatFullTime(nextRunAt, tzOffset()) }, nextRunHint)
-        : nextRunHint,
-    }),
-    statCard({
-      label: "消息指令",
-      dot: settings.triggerEnabled ? "ok" : "idle",
-      value: settings.triggerEnabled ? "运行中" : "已关闭",
-      foot: `来源 ${controlChatLabel(settings)} · 每 ${Number(settings.pollSeconds) || 60} 秒检查一次${
-        runtime && runtime.nextPollAt ? `（下次 ${formatClock(runtime.nextPollAt, tzOffset())}）` : ""
-      }`,
-      sub:
-        runtime && runtime.lastPollAt
-          ? `上次检查 ${formatRelative(runtime.lastPollAt)}` +
-            (serverNow() - runtime.lastPollAt > Math.max(180_000, (Number(settings.pollSeconds) || 60) * 3000)
-              ? " ⚠️ 已超时"
-              : "")
-          : "登录 Telegram 后开始自动检查",
-      sub2:
-        runtime && runtime.lastTriggerEvent
-          ? `最近事件：${runtime.lastTriggerEvent.ok ? "" : "⚠️ "}${runtime.lastTriggerEvent.message}（${formatRelative(
-              runtime.lastTriggerEvent.at,
-            )}）`
-          : "最近事件：还没处理过消息指令",
-      sub3: `按钮检测 ${Number(settings.stepPollSeconds) || 3}s / 上限 ${Number(settings.stepWaitSeconds) || 30}s`,
-    }),
+              {},
+              "上次执行 ",
+              el("span", { class: "num", dataset: { relative: String(lastRunAt) } }, formatRelative(lastRunAt)),
+            )
+          : "还没有执行记录",
+        sub: totalTasks ? `共 ${totalTasks} 个任务 · ${totalTasks - enabledTasks} 个停用` : "还没有任务",
+        value: el(
+          "span",
+          { class: "status-row-value" },
+          el("span", { class: "num" }, `${enabledTasks} / ${totalTasks}`),
+          el("span", { class: "status-row-unit" }, "启用 / 总数"),
+        ),
+      }),
+      statusRow({
+        href: "#/tasks",
+        iconName: "clock",
+        tone: nextRunAt ? "accent" : "idle",
+        title: "下一次执行",
+        detail: nextRunAt
+          ? el("span", { class: "num", title: formatFullTime(nextRunAt, tzOffset()) }, nextRunHint)
+          : nextRunHint,
+        sub: nextRunAt ? "距离最近一次排期" : "启用任务后自动排期",
+        value: nextRunAt
+          ? el(
+              "span",
+              { class: "status-row-value num", dataset: { countdown: String(nextRunAt) } },
+              formatCountdown(nextRunAt - serverNow()),
+            )
+          : el("span", { class: "status-row-value is-muted" }, "暂无排期"),
+      }),
+    ),
   );
+
+  const upcoming = tasks
+    .filter((task) => task.enabled && toMillis(task.nextRunAt))
+    .sort((a, b) => toMillis(a.nextRunAt) - toMillis(b.nextRunAt))
+    .slice(0, 3);
+
+  const upcomingCard = upcoming.length
+    ? card({
+        title: "接下来",
+        description: "最近的排期任务",
+        className: "upcoming-card",
+        actions: [el("a", { class: "link link-sm", href: "#/tasks" }, "全部任务")],
+        body: el(
+          "ul",
+          { class: "upcoming-list" },
+          ...upcoming.map((task) => {
+            const at = toMillis(task.nextRunAt);
+            return el(
+              "li",
+              {},
+              el(
+                "button",
+                { class: "upcoming-row", type: "button", onclick: () => openTaskDetail(task) },
+                el("span", { class: "upcoming-time num" }, formatDateTime(at, tzOffset())),
+                el(
+                  "span",
+                  { class: "upcoming-main" },
+                  el("span", { class: "upcoming-name" }, task.name || `任务 #${task.id}`),
+                  el(
+                    "span",
+                    { class: "upcoming-meta" },
+                    `${targetLabel(task.target)} · ${describeSchedule(task.schedule)}`,
+                  ),
+                ),
+                el(
+                  "span",
+                  { class: "upcoming-count num", dataset: { countdown: String(at) } },
+                  formatCountdown(at - serverNow()),
+                ),
+                chevron(),
+              ),
+            );
+          }),
+        ),
+      })
+    : null;
 
   const recentCard = card({
     title: "最近活动",
@@ -793,51 +1006,47 @@ function renderOverview() {
   return frag(
     header,
     account.lastError ? banner("warn", account.lastError) : null,
-    quickStartCard(),
-    grid,
+    statusCard,
     el(
       "div",
       { class: "overview-cols" },
-      recentCard,
       el(
-        "aside",
-        { class: "card hint-card" },
-        el("span", { class: "hint-icon" }, icon("terminal", { size: 18 })),
+        "div",
+        { class: "overview-main" },
+        upcomingCard,
+        recentCard,
+      ),
+      el(
+        "div",
+        { class: "overview-side" },
+        quickStartCard(),
         el(
-          "div",
-          { class: "hint-body" },
-          el("h2", { class: "card-title" }, "消息指令"),
+          "aside",
+          { class: "card hint-card" },
+          el("span", { class: "hint-icon" }, icon("terminal", { size: 18 })),
           el(
-            "p",
-            { class: "hint-line" },
-            `在${controlChatLabel(settings)}发 `,
-            el("code", { class: "code" }, "9.30 签到"),
-            " 就能建任务",
+            "div",
+            { class: "hint-body" },
+            el("h2", { class: "card-title" }, "消息指令"),
+            el(
+              "p",
+              { class: "hint-line" },
+              `在${controlChatLabel(settings)}发 `,
+              el("code", { class: "code" }, "9.30 签到"),
+              " 就能建任务",
+            ),
+            el(
+              "p",
+              { class: "hint-sub" },
+              settings.triggerEnabled
+                ? "会自动读取新消息，支持点击按钮、随机文本、成功关键词等写法。"
+                : "消息指令已关闭，可在设置里重新开启。",
+            ),
+            el("a", { class: "link link-sm", href: "#/settings" }, "看看怎么写指令", icon("arrowRight", { size: 14 })),
           ),
-          el(
-            "p",
-            { class: "hint-sub" },
-            settings.triggerEnabled
-              ? "会自动读取新消息，支持点击按钮、随机文本、成功关键词等写法。"
-              : "消息指令已关闭，可在设置里重新开启。",
-          ),
-          el("a", { class: "link link-sm", href: "#/settings" }, "看看怎么写指令", icon("arrowRight", { size: 14 })),
         ),
       ),
     ),
-  );
-}
-
-function statCard({ label, dot, value, foot, sub, sub2, sub3 }) {
-  return el(
-    "section",
-    { class: "card stat" },
-    el("div", { class: "stat-label" }, label),
-    el("div", { class: "stat-value" }, dot ? el("span", { class: `dot ${dot}` }) : null, value),
-    foot ? el("div", { class: "stat-foot" }, foot) : null,
-    sub ? el("div", { class: "stat-foot stat-sub" }, sub) : null,
-    sub2 ? el("div", { class: "stat-foot stat-sub stat-muted" }, sub2) : null,
-    sub3 ? el("div", { class: "stat-foot stat-sub stat-muted" }, sub3) : null,
   );
 }
 
@@ -863,7 +1072,22 @@ function renderTasks() {
       clearTimeout(searchBox._timer);
       searchBox._timer = setTimeout(() => paint({ force: true }), 200);
     },
+    onkeydown: (event) => {
+      if (event.key !== "Enter") return;
+      event.preventDefault();
+      applyTaskSearch();
+    },
   });
+  const applyTaskSearch = () => {
+    clearTimeout(searchBox._timer);
+    paint({ force: true });
+  };
+  const searchGroup = el(
+    "div",
+    { class: "task-search-group", role: "search" },
+    searchBox,
+    btn("查询", { iconName: "search", className: "task-search-btn", onClick: applyTaskSearch }),
+  );
 
   // 检出重复任务：口径与后端 taskFingerprint + findDuplicateTask 一致
   // （目标含附加 targets 与各自话题、任务级 threadId、调度、动作、任务名都要相同才算重复）
@@ -925,20 +1149,14 @@ function renderTasks() {
       return `「${activeLabel}」${scoped.length} 个任务 · ${scopedEnabled} 个启用 · ${scoped.length - scopedEnabled} 个停用 · 共 ${tasks.length} 个`;
     })(),
     actions: [
-      btn("导入", { variant: "subtle", iconName: "download", onClick: () => openImportDialog() }),
+      searchGroup,
       ...(tasks.length
         ? [
-            btn(activeKey ? `导出「${activeLabel}」` : "导出", {
-              variant: "subtle",
-              iconName: "upload",
-              onClick: () => withLoading(null, () => exportTasks(activeKey, activeLabel)),
-            }),
             btn(activeKey ? `执行「${activeLabel}」` : "执行全部", {
               iconName: "bolt",
               onClick: (event) => runAll(event.currentTarget, activeKey, activeLabel),
             }),
             btn(state.taskSelectMode ? "退出选择" : "批量操作", {
-              variant: "subtle",
               // 批量操作是"多选"而不是"删除"，用清单图标；退出选择也用同一个，语义是"切换模式"
               iconName: state.taskSelectMode ? "x" : "list",
               onClick: () => {
@@ -949,8 +1167,8 @@ function renderTasks() {
             }),
           ]
         : []),
+      moreActionsButton(activeKey, activeLabel, tasks.length > 0),
       newBtn,
-      searchBox,
     ],
   });
 
@@ -1450,6 +1668,53 @@ function isInteractiveClick(event) {
  * 第三行：调度 · 下次执行 · 最近结果
  * 第四行：动作摘要
  */
+function openTaskActions(task, anchor) {
+  toggleMenu(
+    anchor,
+    [
+      { label: "查看详情", iconName: "info", onSelect: () => openTaskDetail(task) },
+      { label: "复制任务", iconName: "copy", onSelect: () => cloneTask(task, anchor) },
+      { label: "编辑任务", iconName: "pencil", onSelect: () => openEditor(task) },
+      { separator: true },
+      {
+        label: task.enabled ? "停用任务" : "启用任务",
+        iconName: "power",
+        onSelect: () => toggleTask(task, anchor),
+      },
+      { label: "删除任务", iconName: "trash", danger: true, onSelect: () => deleteTask(task) },
+    ],
+    { label: `任务「${task.name || `#${task.id}`}」的操作` },
+  );
+}
+
+/** 任务页工具栏的「更多」：收纳导入 / 导出这类低频操作 */
+function moreActionsButton(activeKey, activeLabel, hasTasks) {
+  const button = el(
+    "button",
+    {
+      class: "btn btn-ghost",
+      type: "button",
+      "aria-label": "更多操作",
+      "aria-haspopup": "menu",
+      "aria-expanded": "false",
+      onclick: () => {
+        const items = [{ label: "导入任务", iconName: "download", onSelect: () => openImportDialog() }];
+        if (hasTasks) {
+          items.push({
+            label: activeKey ? `导出「${activeLabel}」` : "导出全部",
+            iconName: "upload",
+            onSelect: () => withLoading(button, () => exportTasks(activeKey, activeLabel)),
+          });
+        }
+        toggleMenu(button, items, { label: "任务导入与导出" });
+      },
+    },
+    icon("more", { size: 16, strokeWidth: 2.2 }),
+    el("span", {}, "更多"),
+  );
+  return button;
+}
+
 function taskCard(task, { selecting = false } = {}) {
   const target = task.target || {};
   const nextRunAt = toMillis(task.nextRunAt);
@@ -1486,23 +1751,12 @@ function taskCard(task, { selecting = false } = {}) {
       el(
         "div",
         { class: "task-card-actions", "data-no-row-click": "" },
-        el(
-          "button",
-          {
-            // 沿用表格时代的文字按钮样式（无背景、无强调色，hover 才变）
-            class: "link link-sm result-detail-btn task-card-detail",
-            type: "button",
-            onclick: () => openTaskDetail(task),
-          },
-          "详情",
-        ),
         iconButton("play", "立即执行", () => runTask(task), { className: "is-run" }),
-        iconButton("copy", "复制", (event) => cloneTask(task, event.currentTarget)),
-        iconButton("pencil", "编辑", () => openEditor(task)),
-        iconButton("power", task.enabled ? "停用" : "启用", (event) => toggleTask(task, event.currentTarget), {
-          className: task.enabled ? "is-stop" : "",
+        iconButton("more", "更多操作", (event) => openTaskActions(task, event.currentTarget), {
+          className: "task-card-more",
+          size: 17,
+          strokeWidth: 2.2,
         }),
-        iconButton("trash", "删除", () => deleteTask(task), { className: "is-danger" }),
       ),
     ),
     el(
@@ -1609,31 +1863,46 @@ async function openTaskDetail(task) {
           : null,
       ),
       el(
-        "div",
-        { class: "kv-list" },
-        kv(
-          "目标类型",
-          peerKindLabel(task.target.peerKind) || "未知（下次执行时自动识别）",
+        "section",
+        { class: "detail-section" },
+        el("h3", { class: "detail-section-title" }, "调度"),
+        el(
+          "div",
+          { class: "kv-list" },
+          kv("目标类型", peerKindLabel(task.target.peerKind) || "未知（下次执行时自动识别）"),
+          kv(
+            "目标",
+            task.targets && task.targets.length > 1
+              ? el(
+                  "span",
+                  {},
+                  task.targets.map((item) => (item.username ? `@${item.username}` : item.title || item.id)).join(" · "),
+                )
+              : targetLabel(task.target),
+          ),
+          kv("执行时间", describeSchedule(task.schedule)),
+          kv("下次执行", task.nextRunAt ? formatDateTime(task.nextRunAt, tzOffset()) : "—"),
         ),
-        kv(
-          "目标",
-          task.targets && task.targets.length > 1
-            ? el(
-                "span",
-                {},
-                task.targets.map((item) => (item.username ? `@${item.username}` : item.title || item.id)).join(" · "),
-              )
-            : targetLabel(task.target),
-        ),
-        kv("执行时间", describeSchedule(task.schedule)),
-        kv("下次执行", task.nextRunAt ? formatDateTime(task.nextRunAt, tzOffset()) : "—"),
-        kv("动作", describeSteps(task.steps)),
-        task.successKeywords && task.successKeywords.length
-          ? kv("成功关键词", task.successKeywords.join(" / "))
-          : null,
       ),
-      el("div", { class: "form-section-title" }, "最近运行"),
-      runsBox,
+      el(
+        "section",
+        { class: "detail-section" },
+        el("h3", { class: "detail-section-title" }, "动作"),
+        el(
+          "div",
+          { class: "kv-list" },
+          kv("动作", describeSteps(task.steps)),
+          task.successKeywords && task.successKeywords.length
+            ? kv("成功关键词", task.successKeywords.join(" / "))
+            : null,
+        ),
+      ),
+      el(
+        "section",
+        { class: "detail-section" },
+        el("h3", { class: "detail-section-title" }, "最近运行"),
+        runsBox,
+      ),
     ),
     footer: el(
       "div",
@@ -2493,6 +2762,23 @@ function renderLogs() {
   const filters = el(
     "div",
     { class: "log-filters" },
+    el("input", {
+      class: "input log-search",
+      id: "log-search",
+      type: "search",
+      placeholder: "搜索日志内容…",
+      value: state.logQuery,
+      "aria-label": "搜索日志",
+      oninput: (event) => {
+        const value = event.currentTarget.value.trim();
+        if (value === state.logQuery) return;
+        state.logQuery = value;
+        clearTimeout(renderLogs._searchTimer);
+        renderLogs._searchTimer = setTimeout(async () => {
+          await reloadLogsFromFirstPage();
+        }, 350);
+      },
+    }),
     ...[
       ["", "全部"],
       ["ok", "成功"],
@@ -2543,23 +2829,6 @@ function renderLogs() {
         ["168", "近 7 天"],
       ].map(([value, label]) => el("option", { value, selected: String(state.logSinceHours) === value }, label)),
     ),
-    el("input", {
-      class: "input log-search",
-      id: "log-search",
-      type: "search",
-      placeholder: "搜索日志内容…",
-      value: state.logQuery,
-      "aria-label": "搜索日志",
-      oninput: (event) => {
-        const value = event.currentTarget.value.trim();
-        if (value === state.logQuery) return;
-        state.logQuery = value;
-        clearTimeout(renderLogs._searchTimer);
-        renderLogs._searchTimer = setTimeout(async () => {
-          await reloadLogsFromFirstPage();
-        }, 350);
-      },
-    }),
   );
 
   if (state.logsError) {
@@ -2609,82 +2878,124 @@ function renderLogs() {
     void loadLogs();
   };
 
+  const pager =
+    state.logPages > 1
+      ? el(
+          "div",
+          { class: "pager" },
+          el(
+            "div",
+            { class: "pager-info" },
+            `第 ${state.logPage} / ${state.logPages} 页 · 共 ${state.logsTotal ?? logs.length} 条`,
+          ),
+          el(
+            "div",
+            { class: "pager-actions" },
+            el(
+              "button",
+              {
+                class: "btn btn-sm",
+                type: "button",
+                disabled: state.logPage <= 1,
+                onclick: () => goPage(state.logPage - 1),
+              },
+              "上一页",
+            ),
+            ...pageNumbers(state.logPage, state.logPages).map((item) =>
+              item === "…"
+                ? el("span", { class: "pager-gap" }, "…")
+                : el(
+                    "button",
+                    {
+                      class: `btn btn-sm pager-num${item === state.logPage ? " is-current" : ""}`,
+                      type: "button",
+                      "aria-current": item === state.logPage ? "page" : undefined,
+                      onclick: () => goPage(item),
+                    },
+                    String(item),
+                  ),
+            ),
+            el(
+              "button",
+              {
+                class: "btn btn-sm",
+                type: "button",
+                disabled: state.logPage >= state.logPages,
+                onclick: () => goPage(state.logPage + 1),
+              },
+              "下一页",
+            ),
+            el(
+              "select",
+              {
+                class: "input pager-size",
+                "aria-label": "每页条数",
+                onchange: async (event) => {
+                  state.logPageSize = Number(event.currentTarget.value) || 20;
+                  await reloadLogsFromFirstPage();
+                },
+              },
+              ...[10, 20, 50, 100].map((size) =>
+                el("option", { value: String(size), selected: size === state.logPageSize }, `每页 ${size}`),
+              ),
+            ),
+          ),
+        )
+      : state.logsTotal && state.logsTotal > 0
+        ? el("div", { class: "pager pager-single" }, el("div", { class: "pager-info" }, `共 ${state.logsTotal} 条`))
+        : null;
+
+  // 按自然日分组（使用设置里的时区偏移，与服务端口径一致）
+  const days = [];
+  for (const log of logs) {
+    const at = toMillis(log.at) || serverNow();
+    const key = logDayKey(at);
+    let day = days.find((item) => item.key === key);
+    if (!day) {
+      day = { key, label: logDayLabel(key, at), logs: [] };
+      days.push(day);
+    }
+    day.logs.push(log);
+  }
+
   return frag(
     header,
     filters,
-    el(
-      "div",
-      { class: "card log-card" },
-      el("ul", { class: "log-list" }, logs.map(logItem)),
-      state.logPages > 1
-        ? el(
-            "div",
-            { class: "pager" },
-            el(
-              "div",
-              { class: "pager-info" },
-              `第 ${state.logPage} / ${state.logPages} 页 · 共 ${state.logsTotal ?? logs.length} 条`,
-            ),
-            el(
-              "div",
-              { class: "pager-actions" },
-              el(
-                "button",
-                {
-                  class: "btn btn-sm",
-                  type: "button",
-                  disabled: state.logPage <= 1,
-                  onclick: () => goPage(state.logPage - 1),
-                },
-                "上一页",
-              ),
-            ...pageNumbers(state.logPage, state.logPages).map((item) =>
-                item === "…"
-                  ? el("span", { class: "pager-gap" }, "…")
-                  : el(
-                      "button",
-                      {
-                        class: `btn btn-sm pager-num${item === state.logPage ? " is-current" : ""}`,
-                        type: "button",
-                        "aria-current": item === state.logPage ? "page" : undefined,
-                        onclick: () => goPage(item),
-                      },
-                      String(item),
-                    ),
-              ),
-              el(
-                "button",
-                {
-                  class: "btn btn-sm",
-                  type: "button",
-                  disabled: state.logPage >= state.logPages,
-                  onclick: () => goPage(state.logPage + 1),
-                },
-                "下一页",
-              ),
-              el(
-                "select",
-                {
-                  class: "input pager-size",
-                  "aria-label": "每页条数",
-                  onchange: async (event) => {
-                    state.logPageSize = Number(event.currentTarget.value) || 20;
-                    await reloadLogsFromFirstPage();
-                  },
-                },
-                ...[10, 20, 50, 100].map((size) =>
-                  el("option", { value: String(size), selected: size === state.logPageSize }, `每页 ${size}`),
-                ),
-              ),
-            ),
-          )
-        : state.logsTotal && state.logsTotal > 0
-          ? el("div", { class: "pager pager-single" }, el("div", { class: "pager-info" }, `共 ${state.logsTotal} 条`))
-          : null,
+    ...days.map((day) =>
+      el(
+        "section",
+        { class: "log-day" },
+        el(
+          "h2",
+          { class: "log-day-title" },
+          el("span", {}, day.label),
+          el("span", { class: "log-day-count" }, `${day.logs.length} 条`),
+        ),
+        el("div", { class: "card log-card" }, el("ul", { class: "log-list" }, day.logs.map(logItem))),
+      ),
     ),
+    pager
+      ? el("div", { class: state.logPages > 1 ? "card log-pager-card" : "log-pager-plain" }, pager)
+      : null,
   );
 }
 
+function logDayKey(ms) {
+  const offset = tzOffset();
+  const date = new Date(ms + offset * 3_600_000);
+  return `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, "0")}-${String(date.getUTCDate()).padStart(2, "0")}`;
+}
+
+function logDayLabel(key, ms) {
+  const now = serverNow();
+  if (key === logDayKey(now)) return "今天";
+  if (key === logDayKey(now - 86_400_000)) return "昨天";
+  const offset = tzOffset();
+  const date = new Date(ms + offset * 3_600_000);
+  const today = new Date(now + offset * 3_600_000);
+  const monthDay = `${date.getUTCMonth() + 1}月${date.getUTCDate()}日`;
+  return date.getUTCFullYear() === today.getUTCFullYear() ? monthDay : `${date.getUTCFullYear()}年${monthDay}`;
+}
 /** 生成页码序列：1 … 4 5 [6] 7 8 … 20 */
 function pageNumbers(current, total) {
   if (total <= 7) return Array.from({ length: total }, (_, i) => i + 1);
@@ -2885,7 +3196,13 @@ function renderAccount() {
   });
 
   if (account.signedIn && account.me) {
-    return frag(header, account.lastError ? banner("warn", account.lastError) : null, profileCard(account));
+    return el(
+      "div",
+      { class: "page-narrow page-account" },
+      header,
+      account.lastError ? banner("warn", account.lastError) : null,
+      profileCard(account),
+    );
   }
 
   const pending = account.pendingLogin;
@@ -2916,7 +3233,9 @@ function renderAccount() {
         )
       : null;
 
-  return frag(
+  return el(
+    "div",
+    { class: "page-narrow page-account" },
     header,
     account.lastError ? banner("warn", account.lastError) : null,
     pendingBanner,
@@ -3381,7 +3700,7 @@ function renderSettings() {
   const runtime = (state.data && state.data.runtime) || {};
 
   const form = el("form", {
-    class: "form-grid",
+    class: "settings-form",
     id: "settings-form",
     onsubmit: saveSettings,
   });
@@ -3495,10 +3814,13 @@ function renderSettings() {
       control: textControl("defaultTarget", settings.defaultTarget ?? "", "@username 或数字 ID"),
       hint: "指令中未能识别目标时使用，例如 @example_bot。",
     }),
+    testerCard(),
+    triggerHelp(),
   ]);
 
   const panel = el("div", { class: "notify-test-result", hidden: true });
   const groupSecurity = settingsPanel("security", "登录与安全", [
+    el("div", { class: "settings-section-title" }, "通知"),
     el(
       "div",
       { class: "check-row" },
@@ -3512,7 +3834,7 @@ function renderSettings() {
     ),
     el(
       "div",
-      { class: "field" },
+      { class: "field field-block" },
       el("span", { class: "field-label" }, "通知类型"),
       el(
         "div",
@@ -3669,6 +3991,7 @@ function renderSettings() {
       el("span", { class: "field-hint" }, "直接用表单里当前填的值发一条（不用先保存），能立刻看出地址/加签/关键词对不对。"),
     ),
     panel,
+    el("div", { class: "settings-section-title" }, "人机验证"),
     field({
       id: "settings-turnstileSiteKey",
       label: "Turnstile 站点密钥（Site Key）",
@@ -3697,40 +4020,22 @@ function renderSettings() {
     ),
   ]);
 
-  const groupAbout = settingsPanel(
-    "about",
-    "关于",
-    [
-      el(
-        "div",
-        { class: "stack-sm" },
-        el("div", { class: "about-build", id: "about-build" }, state.build ? formatBuild(state.build) : "读取中…"),
-        (() => {
-          const node = describeNodeBuild(state.build, runtime.build);
-          return el(
-            "div",
-            { class: `about-build${node.muted ? " muted" : ""}` },
-            `${node.text} · 出口机房 ${runtime.colo || "未记录"}` +
-              (runtime.locationHint ? ` · 部署区域 ${runtime.locationHint}` : ""),
-          );
-        })(),
-        el("div", { id: "about-update" }, updateNotice()),
-        usagePanel(),
-        el(
-          "div",
-          { class: "about-links" },
-          ...[
-            ["使用说明", `${REPO_URL}#readme`],
-            ["部署与排查", `${REPO_URL}/blob/main/docs/DEPLOY.md`],
-            ["安全说明", `${REPO_URL}/blob/main/SECURITY.md`],
-            ["反馈问题", `${REPO_URL}/issues`],
-          ].map(([label, href]) =>
-            el("a", { class: "link", href, target: "_blank", rel: "noopener noreferrer" }, label),
-          ),
-        ),
+  const groupAbout = settingsPanel("about", "关于", [
+    aboutVersionBlock(runtime),
+    usagePanel(),
+    el(
+      "div",
+      { class: "about-links" },
+      ...[
+        ["使用说明", `${REPO_URL}#readme`],
+        ["部署与排查", `${REPO_URL}/blob/main/docs/DEPLOY.md`],
+        ["安全说明", `${REPO_URL}/blob/main/SECURITY.md`],
+        ["反馈问题", `${REPO_URL}/issues`],
+      ].map(([label, href]) =>
+        el("a", { class: "link", href, target: "_blank", rel: "noopener noreferrer" }, label),
       ),
-    ],
-  );
+    ),
+  ]);
 
   const tabs = settingsTabs([
     { id: "schedule", title: "执行", panel: groupSchedule },
@@ -3740,7 +4045,6 @@ function renderSettings() {
   ]);
 
   form.append(
-    tabs.bar,
     tabs.panels,
     el(
       "div",
@@ -3791,11 +4095,12 @@ function renderSettings() {
   syncWebhookFields();
 
 
-  return frag(
-    pageHead({ title: "设置", description: "执行时间、消息指令与登录安全。" }),
-    card({ title: "偏好设置", description: "保存后立即生效。", body: form }),
-    testerCard(),
-    triggerHelp(),
+  return el(
+    "div",
+    { class: "page-narrow page-settings" },
+    pageHead({ title: "设置", description: "执行时间、消息指令与登录安全。保存后立即生效。" }),
+    tabs.bar,
+    el("div", { class: "card settings-card" }, form),
   );
 }
 
@@ -3913,15 +4218,17 @@ function paintUpdateNotice() {
   if (slot) slot.replaceChildren(updateNotice());
 }
 
-/** 关于页的「版本检查」一行 */
+/** 关于页的版本检查状态行 */
 function updateNotice() {
   const info = state.updateInfo;
-  if (info === undefined) return el("div", { class: "about-build muted" }, "版本检查：读取中…");
+  if (info === undefined) {
+    return el("div", { class: "about-update-line" }, el("span", { class: "status is-idle" }, "正在检查新版本…"));
+  }
   if (!info || !info.latest) {
     return el(
       "div",
-      { class: "about-build muted" },
-      "版本检查：没查到最新版本（网络或频率限制）",
+      { class: "about-update-line" },
+      el("span", { class: "status is-idle" }, "没查到最新版本（网络或频率限制）"),
       el(
         "button",
         {
@@ -3955,7 +4262,20 @@ function updateNotice() {
       ),
     );
   }
-  return el("div", { class: "about-build muted" }, `已是最新版本（${info.current}）`);
+  return el(
+    "div",
+    { class: "about-update-line" },
+    el("span", { class: "status is-ok" }, el("span", { class: "dot ok" }), "已是最新版本"),
+    el(
+      "button",
+      {
+        class: "link link-sm",
+        type: "button",
+        onclick: (event) => withLoading(event.currentTarget, () => checkUpdate({ refresh: true })),
+      },
+      "重新检查",
+    ),
+  );
 }
 
 /** 发送测试通知：把两个通道的真实结果列出来 */
@@ -4142,18 +4462,26 @@ function testerCard() {
   });
   textarea.value = state.testText || "";
 
-  return card({
-    title: "指令试算",
-    description: "输入一条指令，预览会解析成什么任务。",
-    actions: [
+  return el(
+    "section",
+    { class: "settings-extra", id: "dsl-tester" },
+    el(
+      "div",
+      { class: "settings-extra-head" },
+      el(
+        "div",
+        { class: "settings-extra-title" },
+        el("h3", { class: "settings-section-title" }, "指令试算"),
+        el("p", { class: "card-desc" }, "输入一条指令，预览会解析成什么任务。"),
+      ),
       btn("查一下", {
         variant: "primary",
         iconName: "arrowRight",
         onClick: () => runParse(),
         id: "dsl-parse-btn",
       }),
-    ],
-    body: el(
+    ),
+    el(
       "div",
       { class: "tester" },
       el(
@@ -4184,7 +4512,7 @@ function testerCard() {
       ),
       el("div", { class: "parse-out", id: "parse-out" }, renderParseResult()),
     ),
-  });
+  );
 }
 
 function renderParseResult() {
@@ -4302,14 +4630,14 @@ async function runParse() {
 function triggerHelp() {
   return el(
     "section",
-    { class: "card help-card", id: "trigger-help" },
+    { class: "settings-extra", id: "trigger-help" },
     el(
-      "header",
-      { class: "card-head" },
+      "div",
+      { class: "settings-extra-head" },
       el(
         "div",
-        { class: "card-head-text" },
-        el("h2", { class: "card-title" }, "指令写法"),
+        { class: "settings-extra-title" },
+        el("h3", { class: "settings-section-title" }, "指令写法"),
         el(
           "p",
           { class: "card-desc" },
@@ -4319,7 +4647,7 @@ function triggerHelp() {
     ),
     el(
       "div",
-      { class: "card-body" },
+      { class: "settings-extra-body" },
       el("div", { class: "dsl-syntax" }, el("code", {}, "[时间] [动作...] [#修饰符]")),
       el(
         "div",
@@ -4439,6 +4767,65 @@ function banner(kind, text) {
 }
 
 /** 关于里的用量面板（只统计次数，不采集内容） */
+/** 关于页的版本信息块：应用名 + 版本徽章 + 更新检查 + 构建/节点/机房明细 */
+function aboutVersionBlock(runtime) {
+  const build = state.build;
+  const node = describeNodeBuild(build, runtime.build);
+  const version = build && build.version ? `v${build.version}` : "…";
+  const commit = build && build.commit ? build.commit : "—";
+  const buildTime =
+    build && build.buildId && build.buildId !== "dev"
+      ? String(build.buildId).replace("T", " ").replace("Z", " UTC")
+      : build
+        ? "—"
+        : "读取中…";
+  const nodeDot = node.muted ? (node.text.includes("未知") ? "idle" : "ok") : "warn";
+  const metaRow = (label, value, { id, mono = false, className = "" } = {}) =>
+    el(
+      "div",
+      { class: "about-meta-row" },
+      el("dt", {}, label),
+      el("dd", { class: `about-meta-value${mono ? " is-mono" : ""}${className ? ` ${className}` : ""}`, id }, value),
+    );
+
+  return el(
+    "div",
+    { class: "about-version" },
+    el(
+      "div",
+      { class: "about-hero" },
+      el("span", { class: "about-logo", "aria-hidden": "true" }, icon("check", { size: 22 })),
+      el(
+        "div",
+        { class: "about-hero-main" },
+        el("div", { class: "about-name" }, document.title || "签到台"),
+        el("div", { class: "about-sub" }, "Telegram 自动签到控制台"),
+      ),
+      el("span", { class: "about-version-badge", id: "about-version" }, version),
+    ),
+    el("div", { class: "about-update-row", id: "about-update" }, updateNotice()),
+    el(
+      "dl",
+      { class: "about-meta" },
+      metaRow("构建提交", commit, { id: "about-commit", mono: true }),
+      metaRow("构建时间", buildTime, { id: "about-build-time", mono: true }),
+      el(
+        "div",
+        { class: "about-meta-row" },
+        el("dt", {}, "执行节点"),
+        el(
+          "dd",
+          { class: `about-meta-value${node.muted ? "" : " is-warn"}` },
+          el("span", { class: `dot ${nodeDot}`, id: "about-node-dot" }),
+          el("span", { id: "about-node" }, node.text),
+        ),
+      ),
+      metaRow("出口机房", runtime.colo || "未记录", { mono: true }),
+      runtime.locationHint ? metaRow("部署区域", runtime.locationHint, { mono: true }) : null,
+    ),
+  );
+}
+
 function usagePanel() {
   const events = (state.data && state.data.events) || null;
   if (!events) return el("div", { class: "about-build" }, "用量统计：暂无");

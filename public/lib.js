@@ -72,18 +72,20 @@ const ICON_PATHS = {
   bolt: ["M13.5 3.5L6 13.5h5l-1 7 7.5-10h-5z"],
   terminal: ["M4.5 6.5l4.5 5.5-4.5 5.5", "M11 17.5h8"],
   copy: ["M9 9h9.5v9.5H9z", "M6 15H4.5V4.5H15V6"],
+  search: ["M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14z", "M16.2 16.2L20.5 20.5"],
+  more: ["M5.5 12h.01", "M12 12h.01", "M18.5 12h.01"],
   download: ["M12 4v11", "M7.5 10.5L12 15l4.5-4.5", "M4.5 19.5h15"],
   upload: ["M12 15V4", "M7.5 8.5L12 4l4.5 4.5", "M4.5 19.5h15"],
 };
 
-export function icon(name, { size = 16, className = "" } = {}) {
+export function icon(name, { size = 16, className = "", strokeWidth = 1.5 } = {}) {
   const svg = document.createElementNS(SVG_NS, "svg");
   svg.setAttribute("viewBox", "0 0 24 24");
   svg.setAttribute("width", String(size));
   svg.setAttribute("height", String(size));
   svg.setAttribute("fill", "none");
   svg.setAttribute("stroke", "currentColor");
-  svg.setAttribute("stroke-width", "1.5");
+  svg.setAttribute("stroke-width", String(strokeWidth));
   svg.setAttribute("stroke-linecap", "round");
   svg.setAttribute("stroke-linejoin", "round");
   svg.setAttribute("aria-hidden", "true");
@@ -619,7 +621,7 @@ export async function withLoading(button, task) {
 }
 
 /** 只读按钮：普通按钮 + 图标。 */
-export function iconButton(name, label, onClick, { className = "", size = 15 } = {}) {
+export function iconButton(name, label, onClick, { className = "", size = 15, strokeWidth = 1.5 } = {}) {
   return el(
     "button",
     {
@@ -630,8 +632,127 @@ export function iconButton(name, label, onClick, { className = "", size = 15 } =
       "aria-label": label,
       onclick: onClick,
     },
-    icon(name, { size }),
+    icon(name, { size, strokeWidth }),
   );
+}
+
+/* ------------------------------------------------------------- 菜单 */
+
+let menuState = null;
+
+export function closeMenu({ focusAnchor = false } = {}) {
+  if (!menuState) return;
+  const { pop, anchor, onPointerDown, onKeyDown, onViewportChange } = menuState;
+  menuState = null;
+  document.removeEventListener("pointerdown", onPointerDown, true);
+  document.removeEventListener("keydown", onKeyDown, true);
+  window.removeEventListener("resize", onViewportChange);
+  window.removeEventListener("scroll", onViewportChange, true);
+  pop.remove();
+  if (anchor && anchor.isConnected) {
+    anchor.setAttribute("aria-expanded", "false");
+    if (focusAnchor) anchor.focus({ preventScroll: true });
+  }
+}
+
+/**
+ * 锚定式操作菜单：按钮旁弹出的一组操作（替代一行平铺的图标按钮）。
+ * items: [{ label, iconName?, onSelect, danger?, disabled? } | { separator: true }]
+ */
+export function openMenu(anchor, items, { label = "更多操作" } = {}) {
+  closeMenu();
+  if (!(anchor instanceof HTMLElement)) return null;
+  const pop = el("div", { class: "menu-pop", role: "menu", "aria-label": label });
+  const buttons = [];
+  for (const item of items) {
+    if (!item) continue;
+    if (item.separator) {
+      pop.append(el("div", { class: "menu-sep", role: "separator" }));
+      continue;
+    }
+    const button = el(
+      "button",
+      {
+        class: `menu-item${item.danger ? " is-danger" : ""}`,
+        type: "button",
+        role: "menuitem",
+        disabled: item.disabled ? true : undefined,
+        onclick: () => {
+          const run = item.onSelect;
+          closeMenu();
+          if (typeof run === "function") run();
+        },
+      },
+      item.iconName ? icon(item.iconName, { size: 15 }) : null,
+      el("span", { class: "menu-item-label" }, item.label),
+    );
+    buttons.push(button);
+    pop.append(button);
+  }
+  if (!buttons.length) return null;
+  document.body.append(pop);
+  anchor.setAttribute("aria-expanded", "true");
+  anchor.setAttribute("aria-haspopup", "menu");
+
+  const place = () => {
+    const rect = anchor.getBoundingClientRect();
+    const size = pop.getBoundingClientRect();
+    let top = rect.bottom + 6;
+    let left = rect.right - size.width;
+    if (top + size.height > window.innerHeight - 8) top = rect.top - size.height - 6;
+    if (top < 8) top = 8;
+    if (left < 8) left = 8;
+    if (left + size.width > window.innerWidth - 8) left = window.innerWidth - size.width - 8;
+    pop.style.top = `${Math.round(top)}px`;
+    pop.style.left = `${Math.round(left)}px`;
+  };
+  place();
+
+  const onPointerDown = (event) => {
+    if (pop.contains(event.target) || anchor.contains(event.target)) return;
+    closeMenu();
+  };
+  const onKeyDown = (event) => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      closeMenu({ focusAnchor: true });
+      return;
+    }
+    if (event.key === "Tab") {
+      closeMenu();
+      return;
+    }
+    if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+    event.preventDefault();
+    const enabled = buttons.filter((button) => !button.disabled);
+    if (!enabled.length) return;
+    const index = enabled.indexOf(document.activeElement);
+    let next = index;
+    if (event.key === "ArrowDown") next = (index + 1 + enabled.length) % enabled.length;
+    else if (event.key === "ArrowUp") next = (index - 1 + enabled.length) % enabled.length;
+    else if (event.key === "Home") next = 0;
+    else next = enabled.length - 1;
+    enabled[next].focus({ preventScroll: true });
+  };
+  const onViewportChange = () => closeMenu();
+  document.addEventListener("pointerdown", onPointerDown, true);
+  document.addEventListener("keydown", onKeyDown, true);
+  window.addEventListener("resize", onViewportChange);
+  window.addEventListener("scroll", onViewportChange, true);
+  menuState = { pop, anchor, onPointerDown, onKeyDown, onViewportChange };
+  requestAnimationFrame(() => {
+    buttons.find((button) => !button.disabled)?.focus({ preventScroll: true });
+  });
+  return { close: () => closeMenu() };
+}
+
+export function toggleMenu(anchor, items, options) {
+  if (menuState && menuState.anchor === anchor && anchor.getAttribute("aria-expanded") === "true") {
+    closeMenu({ focusAnchor: true });
+    return;
+  }
+  openMenu(anchor, items, options);
 }
 
 /** 空状态占位。 */
@@ -656,3 +777,71 @@ export function field({ id, label, control, hint, className = "" }) {
     hint ? el("p", { class: "field-hint" }, hint) : null,
   );
 }
+
+/* ------------------------------------------------------------- 悬浮提示 */
+
+let tooltipNode = null;
+let tooltipTarget = null;
+
+function tooltipAllowed() {
+  return !(typeof window.matchMedia === "function" && window.matchMedia("(hover: none)").matches);
+}
+
+function placeTooltip() {
+  if (!tooltipNode || !tooltipTarget || !tooltipNode.classList.contains("is-visible")) return;
+  const rect = tooltipTarget.getBoundingClientRect();
+  const size = tooltipNode.getBoundingClientRect();
+  let left = rect.left + rect.width / 2 - size.width / 2;
+  left = Math.max(8, Math.min(left, window.innerWidth - size.width - 8));
+  let top = rect.top - size.height - 8;
+  if (top < 8) top = rect.bottom + 8;
+  if (top + size.height > window.innerHeight - 8) top = Math.max(8, window.innerHeight - size.height - 8);
+  tooltipNode.style.left = `${Math.round(left)}px`;
+  tooltipNode.style.top = `${Math.round(top)}px`;
+}
+
+function showTooltip(target) {
+  if (!target || !target.dataset.tip || !tooltipAllowed()) return;
+  if (target.getAttribute("aria-expanded") === "true") return;
+  tooltipTarget = target;
+  if (!tooltipNode) {
+    tooltipNode = document.createElement("div");
+    tooltipNode.className = "tooltip-pop";
+    tooltipNode.setAttribute("role", "tooltip");
+    document.body.append(tooltipNode);
+  }
+  tooltipNode.textContent = target.dataset.tip;
+  tooltipNode.classList.add("is-visible");
+  placeTooltip();
+}
+
+function hideTooltip() {
+  tooltipTarget = null;
+  tooltipNode?.classList.remove("is-visible");
+}
+
+function initTooltips() {
+  if (typeof document === "undefined") return;
+  const targetOf = (node) => (node instanceof Element ? node.closest("[data-tip]") : null);
+  document.addEventListener("pointerover", (event) => {
+    const next = targetOf(event.target);
+    if (next) showTooltip(next);
+    else hideTooltip();
+  });
+  document.addEventListener("pointerdown", hideTooltip, true);
+  document.addEventListener("click", hideTooltip, true);
+  document.addEventListener("focusin", (event) => {
+    const target = targetOf(event.target);
+    if (!target || !target.matches(":focus-visible")) return;
+    requestAnimationFrame(() => {
+      if (document.activeElement === target) showTooltip(target);
+    });
+  });
+  document.addEventListener("focusout", (event) => {
+    if (targetOf(event.target) === tooltipTarget) hideTooltip();
+  });
+  window.addEventListener("scroll", hideTooltip, true);
+  window.addEventListener("resize", hideTooltip);
+}
+
+initTooltips();
