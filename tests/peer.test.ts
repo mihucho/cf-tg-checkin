@@ -1,7 +1,7 @@
 /** 目标类型识别 + 取「最后一步之后对方回的第一条」 */
 import assert from "node:assert/strict";
 import { test } from "./harness.ts";
-import { classifyPeer, pickFirstPeerReply } from "../src/telegram/executor.ts";
+import { classifyPeer, pickFirstPeerReply } from "../backend/telegram/executor.ts";
 
 test("classifyPeer：机器人 / 用户 / 群组 / 频道", () => {
   assert.equal(classifyPeer({ className: "User", bot: true }), "bot");
@@ -48,7 +48,7 @@ test("pickFirstPeerReply：群组场景（别人发的都算，我自己发的�
 
 /* ---------- 回复格式：摘要一行，详情保留换行 ---------- */
 
-import { formatReply, oneLine } from "../src/telegram/executor.ts";
+import { formatReply, oneLine } from "../backend/telegram/executor.ts";
 
 test("oneLine：机器人回复的换行折成 /，用于单行摘要", () => {
   assert.equal(oneLine("签到成功！\n当前积分 3 点"), "签到成功！ / 当前积分 3 点");

@@ -1,7 +1,7 @@
 /** 目标推断：转发/卡片/内联机器人/发送者/链接（正反例） */
 import assert from "node:assert/strict";
 import { test } from "./harness.ts";
-import { messageTargetHint, usernameFromLink, collectLinks } from "../src/telegram/targets.ts";
+import { messageTargetHint, usernameFromLink, collectLinks } from "../backend/telegram/targets.ts";
 
 test("目标推断：转发来源优先", () => {
   assert.deepEqual(

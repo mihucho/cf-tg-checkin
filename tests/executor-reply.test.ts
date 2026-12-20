@@ -6,8 +6,8 @@
  */
 import assert from "node:assert/strict";
 import { test } from "./harness.ts";
-import { executeTask } from "../src/telegram/executor.ts";
-import type { Task } from "../src/types.ts";
+import { executeTask } from "../backend/telegram/executor.ts";
+import type { Task } from "../backend/types.ts";
 
 const MULTI_LINE = "签到成功！\n当前积分 3 点";
 

@@ -1,9 +1,9 @@
 /** 通知测试：样例内容与配置摘要 */
 import assert from "node:assert/strict";
 import { test } from "./harness.ts";
-import { buildTestMessage, describeNotifySetup } from "../src/notify/test.ts";
-import { failureNoticeText } from "../src/notify/events.ts";
-import { DEFAULT_SETTINGS } from "../src/types.ts";
+import { buildTestMessage, describeNotifySetup } from "../backend/notify/test.ts";
+import { failureNoticeText } from "../backend/notify/events.ts";
+import { DEFAULT_SETTINGS } from "../backend/types.ts";
 
 test("describeNotifySetup：把当前配置说清楚", () => {
   const lines = describeNotifySetup({

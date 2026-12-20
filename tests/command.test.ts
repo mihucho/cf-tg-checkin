@@ -1,11 +1,11 @@
 /** 任务 ⇄ 指令 往返（正反例） */
 import assert from "node:assert/strict";
 import { test } from "./harness.ts";
-import { taskToCommand } from "../src/schedule/command.ts";
-import { parseTrigger, stripTriggerPrefix } from "../src/schedule/dsl.ts";
-import { normalizeTaskInput } from "../src/task.ts";
+import { taskToCommand } from "../backend/schedule/command.ts";
+import { parseTrigger, stripTriggerPrefix } from "../backend/schedule/dsl.ts";
+import { normalizeTaskInput } from "../backend/task.ts";
 import { makeTask } from "./fixtures.ts";
-import type { Task } from "../src/types.ts";
+import type { Task } from "../backend/types.ts";
 
 function roundTrip(task: Task, prefix = "tg") {
   const command = taskToCommand(task, prefix);

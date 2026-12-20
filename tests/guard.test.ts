@@ -2,8 +2,8 @@
 import assert from "node:assert/strict";
 import { test } from "./harness.ts";
 import { local, makeTask, TZ } from "./fixtures.ts";
-import { decideRun, shouldAutoPause, pickRetryTasks, FAIL_STREAK_THRESHOLD } from "../src/schedule/guard.ts";
-import type { LogEntry } from "../src/types.ts";
+import { decideRun, shouldAutoPause, pickRetryTasks, FAIL_STREAK_THRESHOLD } from "../backend/schedule/guard.ts";
+import type { LogEntry } from "../backend/types.ts";
 
 const now = local(2026, 10, 24, 9, 15);
 

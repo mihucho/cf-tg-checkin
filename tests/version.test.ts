@@ -1,7 +1,7 @@
 /** 版本号比较（新版本提示用） */
 import assert from "node:assert/strict";
 import { test } from "./harness.ts";
-import { isNewerVersion, parseVersion } from "../src/util/version.ts";
+import { isNewerVersion, parseVersion } from "../backend/util/version.ts";
 
 test("parseVersion：容忍 v 前缀与后缀", () => {
   assert.deepEqual(parseVersion("v0.19.2"), [0, 19, 2]);

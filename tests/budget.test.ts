@@ -1,9 +1,9 @@
 /** 执行时间预算 + 连接错误判定 */
 import assert from "node:assert/strict";
 import { test } from "./harness.ts";
-import { taskBudgetMs } from "../src/telegram/executor.ts";
-import { isConnectionError } from "../src/telegram/client.ts";
-import type { Step } from "../src/types.ts";
+import { taskBudgetMs } from "../backend/telegram/executor.ts";
+import { isConnectionError } from "../backend/telegram/client.ts";
+import type { Step } from "../backend/types.ts";
 
 const task = (steps: Step[], over: Partial<{ timeoutSeconds: number; stepDelaySeconds: number }> = {}) => ({
   steps,

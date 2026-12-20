@@ -178,7 +178,7 @@ Telegram 的 userbot 协议是 MTProto，需要 TCP 连接；而 Workers 是无�
 
 | 难点 | 做法 |
 | --- | --- |
-| Workers 没有 `node:net` | 自己实现 `Transport`，用 `cloudflare:sockets` 直连 Telegram DC（`src/telegram/socket.ts`） |
+| Workers 没有 `node:net` | 自己实现 `Transport`，用 `cloudflare:sockets` 直连 Telegram DC（`backend/telegram/socket.ts`） |
 | workerd 禁止 `eval` / `new Function` | teleproto 用它生成 TL 字段读写器，打包时替换成解释执行版（`build/patches/fieldCodec.js`） |
 | DO 会被驱逐，长连接保不住 | 每次操作重新连接（用 session 里的 auth key，1 RTT），30 秒内复用同一连接，空闲即断开 |
 | 定时任务 | DO alarm 精确调度（`nextRunAt` 落库），Cron Trigger 只作兜底 |
@@ -329,17 +329,19 @@ node scripts/release.mjs --dry-run
 
 ```bash
 cp .dev.vars.example .dev.vars   # 填 ADMIN_PASSWORD
-npm run dev                      # wrangler dev（自定义构建自动打包 + watch src/）
-npm test                         # 201 个单测（纯函数 + 执行器假 client）
+npm run dev                      # 入口 http://127.0.0.1:8787（Vite，前端热更新）；Worker 在 8788，/api 自动代理
+npm run dev:worker               # 只起 wrangler dev（127.0.0.1:8788）
+npm run dev:web                  # 只起 Vite 开发服务器（127.0.0.1:8787，/api 代理到 127.0.0.1:8788）
+npm test                         # 259 个单测（纯函数 + 执行器假 client + 前端文案规则）
 npm run test:integration         # 端到端集成测试：真起 wrangler dev，打 Worker → DO → SQLite
 npm run check                    # typecheck + test + build + 产物导出自检
 ```
 
-- 触发语法 `src/schedule/dsl.ts`（改语法请顺手补 `tests/dsl.test.ts`）
-- 调度算法 `src/schedule/time.ts`（纯函数，不依赖 Intl 时区库）
-- 动作执行器 `src/telegram/executor.ts`（发消息 / 轮询 / 点按钮 / 判定）
-- 「该不该跑」的判定 `src/schedule/guard.ts`（防连发 / 一天多次的用例在 `tests/guard.test.ts`）
-- 管理界面 `public/`（纯静态、无构建、无 CDN 依赖）
+- 触发语法 `backend/schedule/dsl.ts`（改语法请顺手补 `tests/dsl.test.ts`）
+- 调度算法 `backend/schedule/time.ts`（纯函数，不依赖 Intl 时区库）
+- 动作执行器 `backend/telegram/executor.ts`（发消息 / 轮询 / 点按钮 / 判定）
+- 「该不该跑」的判定 `backend/schedule/guard.ts`（防连发 / 一天多次的用例在 `tests/guard.test.ts`）
+- 管理界面 `frontend/`（React 19 + Vite + TypeScript + Tailwind CSS v4 + shadcn/Radix，Vite 构建到 `dist/web`）
 - 测试分两层：`tests/` 是纯函数单测（快、无需运行时）；`scripts/integration.mjs` 起真实
   `wrangler dev`（独立端口 + 临时持久化目录）验证路由/登录/Origin 校验/DO 内 SQLite/去重/分页，
   跑完自动清理进程组，约 45 秒
@@ -352,7 +354,7 @@ npm run check                    # typecheck + test + build + 产物导出自检
 <summary>目录结构</summary>
 
 ```
-src/
+backend/
 ├── index.ts              Worker 入口：登录 Cookie、/api 路由、Cron 兜底
 ├── agent.ts              Durable Object：session、调度、触发器、执行、API
 ├── db.ts                 内嵌 SQLite：tasks / logs / kv / 登录限速 / 延迟删除
@@ -362,7 +364,16 @@ src/
 ├── notify/               webhook / digest / rate / events / test（通知渠道与日报）
 ├── util/version.ts       版本号比较（新版本提示）
 └── shims/                Workers 里不存在的 node 内建模块桩
-public/                   管理界面（纯静态）
+frontend/
+├── index.html            页面入口
+├── public/               _headers（CSP）、theme.js（首屏前应用外观）
+└── src/
+    ├── app/              共享应用层：store / actions / api / feedback / format / overlay
+    ├── pages/            登录页与五个主导航页面
+    ├── features/         tasks / logs / account / settings 业务模块
+    ├── components/       壳层与 shadcn/Radix 基础组件
+    └── styles.css        设计令牌与页面样式（视觉基线）
+vite.config.ts            前端构建配置（产物 dist/web）
 build/patches/            teleproto 的 no-eval 补丁
 tests/                    纯逻辑单测（time / dsl / buttons / targets / guard / task / executor …）
 docs/API.md               前后端接口契约

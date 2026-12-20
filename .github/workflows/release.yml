@@ -62,7 +62,7 @@ jobs:
         run: |
           npm run typecheck
           npm test
-          node build.mjs
+          npm run build
           npm run check:bundle
 
       - name: 提交版本号 / CHANGELOG / 归档文档

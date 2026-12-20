@@ -29,8 +29,8 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
-      - name: Build bundle
-        run: node build.mjs
+      - name: Build bundle & frontend
+        run: npm run build
       - name: 检查产物里导出 Durable Object 类
         run: npm run check:bundle
       - name: 端到端集成测试（wrangler dev + DO SQLite）
@@ -51,7 +51,7 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - run: node build.mjs && npm run check:bundle
+      - run: npm run build && npm run check:bundle
       - name: 检查是否配置了 Cloudflare 凭据
         id: creds
         run: |

@@ -5,10 +5,10 @@
  * 容易被指令语法拆开的内容，往返后必须保持等价。
  */
 import { test } from "./harness.ts";
-import { taskToCommand } from "../src/schedule/command.ts";
-import { parseTrigger } from "../src/schedule/dsl.ts";
-import { normalizeTaskInput } from "../src/task.ts";
-import type { TaskInput } from "../src/types.ts";
+import { taskToCommand } from "../backend/schedule/command.ts";
+import { parseTrigger } from "../backend/schedule/dsl.ts";
+import { normalizeTaskInput } from "../backend/task.ts";
+import type { TaskInput } from "../backend/types.ts";
 const base = {
   enabled: true, threadId: null,
   schedule: { kind: "daily" as const, time: "09:30", jitterSeconds: 0 },

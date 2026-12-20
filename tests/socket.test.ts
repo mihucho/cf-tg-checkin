@@ -1,7 +1,7 @@
 /** ByteQueue：分片写入 / 按需读取 / 跨块读取的边界 */
 import assert from "node:assert/strict";
 import { test } from "./harness.ts";
-import { ByteQueue } from "../src/telegram/socket.ts";
+import { ByteQueue } from "../backend/telegram/socket.ts";
 
 const bytes = (...values: number[]) => new Uint8Array(values);
 

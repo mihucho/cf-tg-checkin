@@ -58,15 +58,15 @@ Permissions-Policy: geolocation=(), microphone=(), camera=()
 
 | 问题 | 修复 | 位置 |
 | --- | --- | --- |
-| `?limit=abc` 把 `SQLITE_MISMATCH` 原文返回给前端 | `intParam()` 严格解析；`publicError()` 把 DB 类错误统一成「请求参数不合法」 | `src/agent.ts` |
-| 输入长度无上限（1 MB 任务名能落库） | 名称 80 / 句柄 80 / 步骤文本 500 / 关键词 20×60 / 步骤数 20 / 随机选项 10；`threadId`、行列号也做范围校验 | `src/agent.ts` `normalizeTaskInput` |
-| 请求体无上限 | 64 KB（先看 `content-length`，再校验实际长度） | `src/index.ts` |
-| 登录无限制 | 同 IP 10 次失败 / 10 分钟 → 429 + `Retry-After`；计数在 DO SQLite（多 colo 一致）；锁定期间正确密码也拒绝 | `src/index.ts` + `src/agent.ts` `/auth/attempt` + `src/db.ts` |
-| 无 CSRF 纵深防御 | 状态变更方法校验 `Origin` 与本站 host 一致；Cookie 本来就是 `SameSite=Lax; HttpOnly; Secure` | `src/index.ts` |
-| 无安全响应头 | 新增 `public/_headers`（CSP 等）+ API 响应头 | `public/_headers`、`src/index.ts` |
-| 群聊控制会话可被任意成员指挥 | 非 `self` 且未配 `adminUserId` 时只接受本人发出的消息，并记一条 warn 日志 | `src/agent.ts` |
-| 登录态无法吊销 | TTL 30 天 → 7 天；改 `ADMIN_PASSWORD` / `SESSION_SECRET` 可让全部旧 Cookie 立即失效 | `src/index.ts` |
-| `findTask` 的 LIKE 未转义通配符 | 按名称查找任务时转义 `%` `_` | `src/db.ts` |
+| `?limit=abc` 把 `SQLITE_MISMATCH` 原文返回给前端 | `intParam()` 严格解析；`publicError()` 把 DB 类错误统一成「请求参数不合法」 | `backend/agent.ts` |
+| 输入长度无上限（1 MB 任务名能落库） | 名称 80 / 句柄 80 / 步骤文本 500 / 关键词 20×60 / 步骤数 20 / 随机选项 10；`threadId`、行列号也做范围校验 | `backend/agent.ts` `normalizeTaskInput` |
+| 请求体无上限 | 64 KB（先看 `content-length`，再校验实际长度） | `backend/index.ts` |
+| 登录无限制 | 同 IP 10 次失败 / 10 分钟 → 429 + `Retry-After`；计数在 DO SQLite（多 colo 一致）；锁定期间正确密码也拒绝 | `backend/index.ts` + `backend/agent.ts` `/auth/attempt` + `backend/db.ts` |
+| 无 CSRF 纵深防御 | 状态变更方法校验 `Origin` 与本站 host 一致；Cookie 本来就是 `SameSite=Lax; HttpOnly; Secure` | `backend/index.ts` |
+| 无安全响应头 | 新增 `frontend/public/_headers`（CSP 等）+ API 响应头 | `frontend/public/_headers`、`backend/index.ts` |
+| 群聊控制会话可被任意成员指挥 | 非 `self` 且未配 `adminUserId` 时只接受本人发出的消息，并记一条 warn 日志 | `backend/agent.ts` |
+| 登录态无法吊销 | TTL 30 天 → 7 天；改 `ADMIN_PASSWORD` / `SESSION_SECRET` 可让全部旧 Cookie 立即失效 | `backend/index.ts` |
+| `findTask` 的 LIKE 未转义通配符 | 按名称查找任务时转义 `%` `_` | `backend/db.ts` |
 
 ## 残余风险（已知、可接受）
 

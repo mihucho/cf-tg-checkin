@@ -148,8 +148,8 @@ npm run deploy                           # 打包 + 部署（wrangler 会先跑 
 ```bash
 cp .dev.vars.example .dev.vars    # 填 ADMIN_PASSWORD
 npm install
-npm run dev                       # = wrangler dev（自定义构建会自动打包并 watch src/）
-npm test                          # 201 个单测（调度 / 触发语法 / 执行器判定 / 通知渲染 / 脱敏）
+npm run dev                       # 入口 http://127.0.0.1:8787（Vite，前端热更新）；Worker 在 8788，/api 自动代理
+npm test                          # 259 个单测（调度 / 触发语法 / 执行器判定 / 通知渲染 / 脱敏 / 前端文案）
 npm run typecheck
 ```
 
@@ -347,7 +347,7 @@ DO 还在跑旧构建。仓库的 `wrangler.jsonc` 配了
 | `Could not find the input entity for {"userId":…}` | 数字 id 解析需要 `access_hash`，而它只有"见过"对方才有（我们的连接每次执行都是新建的）。现在的三层兜底：`@username` → 落地在 DO 里的实体缓存 → `getDialogs()` 预热后重试；仍失败就把任务目标改成 `@机器人用户名`，或先在 Telegram 里和它对话一次 |
 | 收藏夹发指令没反应 | 触发器轮询默认 60 秒；检查设置里的「触发器开关」「控制会话」；看日志页 |
 | 点按钮步骤失败 | 机器人可能改版了；日志里会列出当时可点的按钮文本，照着重配 `btn:...` |
-| 部署后 404 / 页面白屏 | `public/` 没一起上传；确认 `wrangler.jsonc` 的 `assets.directory` |
+| 部署后 404 / 页面白屏 | 前端没一起构建或上传；确认 `npm run build` 生成了 `dist/web`，并核对 `wrangler.jsonc` 的 `assets.directory` |
 | 报 Durable Object 相关错误 | 改过 `migrations` tag 或类名；需要新增 migration 而不是改旧的 |
 | 想省钱 | 设置页把「触发轮询间隔」调大（如 300 秒），DO 请求次数会明显下降 |
 

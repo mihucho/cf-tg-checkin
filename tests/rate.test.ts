@@ -1,15 +1,15 @@
 /** 成功率告警 + 周报 */
 import assert from "node:assert/strict";
 import { test } from "./harness.ts";
-import { describeLowRate, pickLowRateTasks, taskRates } from "../src/notify/rate.ts";
+import { describeLowRate, pickLowRateTasks, taskRates } from "../backend/notify/rate.ts";
 import {
   buildWeeklyDigest,
   nextWeeklyAt,
   shouldSendWeeklyDigest,
   topFailingTasks,
   weekStart,
-} from "../src/notify/digest.ts";
-import type { LogEntry } from "../src/types.ts";
+} from "../backend/notify/digest.ts";
+import type { LogEntry } from "../backend/types.ts";
 
 const TZ = 8;
 const log = (taskId: number, taskName: string, ok: boolean, at = 0, source = "auto") =>

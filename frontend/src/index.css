@@ -1,0 +1,426 @@
+@layer theme, base, components, utilities;
+@import "tailwindcss/theme.css" layer(theme);
+@import "tailwindcss/utilities.css" layer(utilities);
+@import "./styles.css";
+@source "./**/*.{ts,tsx}";
+
+:root {
+  --background: var(--bg);
+  --foreground: var(--text);
+  --card: var(--panel);
+  --card-foreground: var(--text);
+  --popover: var(--panel);
+  --popover-foreground: var(--text);
+  --primary: var(--accent-fill);
+  --primary-foreground: var(--accent-on);
+  --secondary: var(--fill-2);
+  --secondary-foreground: var(--text);
+  --muted: var(--fill-3);
+  --muted-foreground: var(--text-2);
+  --accent-ui: var(--accent-soft);
+  --accent-ui-foreground: var(--accent-text);
+  --destructive: var(--fail);
+  --destructive-foreground: var(--accent-on);
+  --border: var(--line);
+  --input: var(--line-strong);
+  --ring: var(--accent);
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent-ui);
+  --color-accent-foreground: var(--accent-ui-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-ok: var(--ok);
+  --color-fail: var(--fail);
+  --color-warn: var(--warn);
+  --font-sans: var(--font);
+  --font-mono: var(--mono);
+  --radius-xs: var(--radius-xs);
+  --radius-sm: var(--radius-sm);
+  --radius-md: var(--radius);
+  --radius-lg: var(--radius-lg);
+  --radius-xl: var(--radius-lg);
+}
+
+/* Radix 原语沿用现有视觉样式，只补状态选择器与浏览器默认控件差异。 */
+
+.dialog:focus {
+  outline: none;
+}
+
+.menu-pop[role="menu"] {
+  position: static;
+  top: auto;
+  right: auto;
+  left: auto;
+}
+
+.tooltip-pop {
+  position: static;
+  top: auto;
+  left: auto;
+}
+
+.menu-item[role="menuitemradio"][data-state="checked"] {
+  font-weight: 600;
+}
+
+.theme-pop .theme-option {
+  gap: 12px;
+}
+
+.menu-pop.theme-pop {
+  min-width: 168px;
+}
+
+.theme-pop .theme-option > svg {
+  color: inherit;
+}
+
+.theme-pop .theme-option-icon {
+  color: var(--text-2);
+}
+
+.theme-pop .theme-option[aria-checked="true"] .theme-option-icon {
+  color: inherit;
+}
+
+button.switch-track {
+  padding: 0;
+  border: 0;
+  appearance: none;
+  cursor: pointer;
+}
+
+.switch-track[data-state="checked"] {
+  background: var(--ok);
+}
+
+.switch-track[data-state="checked"]::after {
+  transform: translateX(20px);
+}
+
+.switch-track:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.switch-track[data-disabled] {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.tab-sub[data-state="active"] {
+  background: var(--segment-selected);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12), 0 3px 8px rgba(0, 0, 0, 0.06);
+  color: var(--text);
+  font-weight: 600;
+}
+
+.tooltip-pop[data-state="open"] {
+  opacity: 1;
+  transform: none;
+}
+
+.hover-card {
+  z-index: 85;
+}
+
+/* Sonner Toast 适配现有视觉令牌 */
+
+[data-sonner-toaster] {
+  z-index: 90;
+  font-family: var(--font);
+}
+
+[data-sonner-toast] {
+  padding: 10px 14px;
+  border-radius: var(--radius);
+  background: var(--panel);
+  color: var(--text);
+  font-size: 0.8125rem;
+  line-height: 1.5;
+  box-shadow: var(--shadow-toast);
+}
+
+[data-sonner-toast] [data-icon] {
+  flex: none;
+}
+
+[data-sonner-toast][data-type="success"] [data-icon] {
+  color: var(--ok);
+}
+
+[data-sonner-toast][data-type="error"] [data-icon] {
+  color: var(--fail);
+}
+
+[data-sonner-toast][data-type="info"] [data-icon] {
+  color: var(--accent-text);
+}
+
+@media (max-width: 720px) {
+  [data-sonner-toaster] {
+    width: calc(100vw - 24px);
+    max-width: none;
+  }
+}
+
+@media (hover: none) {
+  .tooltip-pop {
+    display: none;
+  }
+}
+
+.checkbox {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 17px;
+  height: 17px;
+  padding: 0;
+  border: 1px solid var(--line-strong);
+  border-radius: 5px;
+  background: var(--panel);
+  color: var(--accent-on);
+  cursor: pointer;
+}
+
+.checkbox[data-state="checked"] {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+
+.checkbox[data-disabled] {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.checkbox:focus-visible {
+  outline-offset: 2px;
+}
+
+/* shadcn Select / RadioGroup / Checkbox 与现有样式基线对齐 */
+
+.select-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-right: 10px;
+  text-align: left;
+  cursor: pointer;
+  appearance: none;
+  -webkit-appearance: none;
+}
+
+.select-trigger > span:first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.select-trigger[data-disabled] {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.select-chevron {
+  flex: none;
+  color: var(--text-3);
+  transition: transform var(--dur) ease;
+}
+
+.select-trigger[data-state="open"] .select-chevron {
+  transform: rotate(180deg);
+}
+
+.select-content {
+  z-index: 120;
+  min-width: var(--radix-select-trigger-width);
+  max-width: min(320px, var(--radix-select-content-available-width));
+  max-height: var(--radix-select-content-available-height);
+  padding: 6px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--panel);
+  color: var(--text);
+  box-shadow: var(--shadow-pop);
+}
+
+.select-viewport {
+  display: grid;
+  gap: 2px;
+  overflow-y: auto;
+}
+
+.select-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 34px;
+  padding: 0 10px 0 4px;
+  border-radius: 8px;
+  color: var(--text);
+  font-size: 0.8125rem;
+  cursor: pointer;
+  outline: none;
+  user-select: none;
+}
+
+.select-item[data-highlighted] {
+  background: var(--fill-2);
+}
+
+.select-item[data-state="checked"] {
+  font-weight: 600;
+}
+
+.select-item[data-disabled] {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.select-item-indicator {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  color: var(--accent-text);
+}
+
+.select-sep {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--line);
+}
+
+.select-trigger.input-tiny {
+  width: auto;
+  padding-right: 6px;
+}
+
+.select-trigger.step-type,
+.select-trigger.pager-size {
+  width: auto;
+}
+
+@media (min-width: 900px) {
+  .select-trigger.log-task-select {
+    width: auto;
+    max-width: 220px;
+  }
+
+  .select-trigger.log-time-select {
+    width: auto;
+    max-width: 130px;
+  }
+}
+
+button.segment {
+  display: block;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+button.segment[data-state="checked"] span {
+  background: var(--segment-selected);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12), 0 3px 8px rgba(0, 0, 0, 0.06);
+  color: var(--text);
+  font-weight: 600;
+}
+
+button.segment:focus-visible {
+  outline: none;
+}
+
+button.segment:focus-visible span {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.check-row .checkbox {
+  align-self: center;
+}
+
+.check-row .field-label {
+  font-weight: inherit;
+}
+
+.notify-type .checkbox {
+  margin-top: 2px;
+}
+
+.collapsible-trigger {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-2);
+  font: inherit;
+  font-size: 0.8125rem;
+  text-align: left;
+  cursor: pointer;
+  list-style: none;
+}
+
+.editor-advanced-trigger::before {
+  content: "+";
+  width: 12px;
+  color: var(--text-3);
+  font-family: var(--mono);
+}
+
+.editor-advanced-trigger[data-state="open"]::before {
+  content: "–";
+}
+
+.task-card-log-trigger {
+  width: fit-content;
+  color: inherit;
+  font-size: inherit;
+}
+
+.task-card-log-trigger:focus-visible,
+.editor-advanced-trigger:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: var(--radius-xs);
+}
+
+@media (max-width: 899px) {
+  .check-row .checkbox {
+    width: 19px;
+    height: 19px;
+  }
+
+  .select-item {
+    min-height: 44px;
+  }
+}

@@ -1,6 +1,6 @@
 # cf-tg-checkin · 前端/后端接口契约
 
-管理界面（`public/`）是纯静态资源，通过下面这些 HTTP 接口和 Worker 通信。
+管理界面（`frontend/`，Vite 构建到 `dist/web`）通过下面这些 HTTP 接口和 Worker 通信。
 所有接口都是 `application/json`；除 `/api/version`、`/api/login`、`/api/session`、`/api/logout` 外都需要登录 Cookie。
 所有 `/api` 响应都带 `cache-control: no-store`。
 所有时间戳统一为 **epoch 毫秒**。

@@ -18,7 +18,7 @@ import {
   prunePendingOwn,
   reconcilePendingOwn,
   type OwnRange,
-} from "../src/ownMessages.ts";
+} from "../backend/ownMessages.ts";
 
 test("ownMessages：addOwnIds 合并相邻与重叠区间", () => {
   let ranges: OwnRange[] = [];

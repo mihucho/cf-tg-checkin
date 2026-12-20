@@ -10,16 +10,16 @@ import {
   nextDigestRetryAt,
   shouldLogDigestFailure,
   shouldSendDigest,
-} from "../src/notify/digest.ts";
-import { localDayStart } from "../src/schedule/time.ts";
+} from "../backend/notify/digest.ts";
+import { localDayStart } from "../backend/schedule/time.ts";
 import {
   NOTIFY_EVENTS,
   defaultNotifyEvents,
   isNotifyEventId,
   isThrottledEvent,
   normalizeNotifyEvents,
-} from "../src/notify/events.ts";
-import type { LogEntry, Task } from "../src/types.ts";
+} from "../backend/notify/events.ts";
+import type { LogEntry, Task } from "../backend/types.ts";
 
 const TZ = 8;
 /** 2026-10-24 20:00（UTC+8） */

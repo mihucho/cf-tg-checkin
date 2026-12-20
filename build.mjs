@@ -36,14 +36,14 @@ const watch = argv.includes("--watch");
 
 /** 走桩实现的模块（Workers 里没有 / 不需要） */
 const stubs = {
-  net: "src/shims/net.ts",
-  "node:net": "src/shims/net.ts",
-  fs: "src/shims/fs.ts",
-  "node:fs": "src/shims/fs.ts",
-  path: "src/shims/path.ts",
-  "node:path": "src/shims/path.ts",
-  socks: "src/shims/socks.ts",
-  "node-localstorage": "src/shims/node-localstorage.ts",
+  net: "backend/shims/net.ts",
+  "node:net": "backend/shims/net.ts",
+  fs: "backend/shims/fs.ts",
+  "node:fs": "backend/shims/fs.ts",
+  path: "backend/shims/path.ts",
+  "node:path": "backend/shims/path.ts",
+  socks: "backend/shims/socks.ts",
+  "node-localstorage": "backend/shims/node-localstorage.ts",
 };
 
 /** 裸内建模块名 -> 视作 node:xxx */
@@ -146,7 +146,7 @@ if (test) {
 
 /** @type {esbuild.BuildOptions} */
 const options = {
-  entryPoints: [smoke ? "src/smoke.ts" : "src/index.ts"],
+  entryPoints: [smoke ? "backend/smoke.ts" : "backend/index.ts"],
   outfile: smoke ? "dist/smoke.mjs" : "dist/worker.mjs",
   bundle: true,
   format: "esm",

@@ -1,5 +1,5 @@
 /** 测试用的任务工厂 */
-import type { Task } from "../src/types";
+import type { Task } from "../backend/types";
 
 export const TZ = 8;
 

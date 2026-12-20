@@ -1,18 +1,19 @@
 # AGENTS.md
 
 给在这个仓库里动手的 agent（以及未来的自己）。**先读这一页，再读你要改的文件头注释** ——
-`src/` 下每个文件开头都写了「为什么这么写 / 为什么不能用更简单的做法」，很多约束的原因在那里。
+`backend/` 下每个文件开头都写了「为什么这么写 / 为什么不能用更简单的做法」，很多约束的原因在那里。
 
 ---
 
 ## 一句话
 
 Telegram 自动签到系统，全部跑在 Cloudflare Workers + **单个** Durable Object 上：
-MTProto 走 `cloudflare:sockets`（`src/telegram/`），调度靠 DO alarm，数据全在 DO 内嵌 SQLite
-（`src/db.ts`），管理界面是 `public/` 里的纯静态原生 JS/CSS。没有 VPS、没有常驻进程。
+MTProto 走 `cloudflare:sockets`（`backend/telegram/`），调度靠 DO alarm，数据全在 DO 内嵌 SQLite
+（`backend/db.ts`），管理界面在 `frontend/`（React 19 + Vite + TypeScript + Tailwind CSS v4 + shadcn/Radix），
+构建产物输出到 `dist/web`。没有 VPS、没有常驻进程。
 
-- 运行时依赖只有 `teleproto` 一个。**不要随手加依赖**（Workers 体积、`eval` 限制、node 内建兼容都要自己扛）。
-- 前端没有构建步骤，`public/` 由 Workers Assets 直出；`/api/*` 先过 Worker（见 `wrangler.jsonc` 的 `run_worker_first`）。
+- 后端运行时依赖只有 `teleproto`；前端用 React / Radix（shadcn 组件）。**不要随手加依赖**（Workers 体积、`eval` 限制、node 内建兼容都要自己扛）。
+- 前端由 Vite 构建到 `dist/web`，由 Workers Assets 直出；`/api/*` 先过 Worker（见 `wrangler.jsonc` 的 `run_worker_first`）。
 - 文档、代码注释、界面文案、提交信息**一律中文**。提交信息格式：`type(scope): 中文描述（版本号）`。
 
 ---
@@ -31,15 +32,18 @@ MTProto 走 `cloudflare:sockets`（`src/telegram/`），调度靠 DO alarm，数
 
 | 命令 | 作用 |
 | --- | --- |
-| `npm run typecheck` | `tsc --noEmit`（覆盖 `src/**`，`strict: true`；`build.mjs` 是 `.mjs`，不参与类型检查） |
-| `npm test` | `build.mjs --test` 打包 `tests/index.test.ts` → 在 Node 里跑（当前 201 例，几秒） |
+| `npm run typecheck` | `tsc --noEmit`（覆盖 `backend/**`）+ `tsc -p frontend/tsconfig.json --noEmit`（覆盖 `frontend/src/**`），均为 `strict: true` |
+| `npm test` | `build.mjs --test` 打包 `tests/index.test.ts` → 在 Node 里跑（当前 259 例，含前端文案规则，几秒） |
+| `npm run build` | `node build.mjs`（Worker 产物）+ `npm run build:web`（Vite 前端 → `dist/web`） |
 | `npm run check` | typecheck → test → build → 检查产物导出（提 PR 前跑这个） |
-| `npm run dev` | `wrangler dev`（`build.command` 会先跑一遍 esbuild） |
-| `npm run test:integration` | 真起 `wrangler dev`（随机端口 + 临时目录），HTTP 打通 Worker→DO→SQLite，75 项；约 45 秒，带 180 秒看门狗 |
+| `npm run dev` | 入口 `http://127.0.0.1:8787`（Vite，前端热更新）；同时起 `wrangler dev`（Worker，8788），`/api` 代理到 8788 |
+| `npm run dev:worker` | 只起 `wrangler dev`（127.0.0.1:8788，自定义构建会打包 Worker 与前端，watch `backend/`） |
+| `npm run dev:web` | 只起 Vite 开发服务器（127.0.0.1:8787，`/api` 代理到 `127.0.0.1:8788`） |
+| `npm run test:integration` | 真起 `wrangler dev`（随机端口 + 临时目录），HTTP 打通 Worker→DO→SQLite，85 项；约 45 秒，带 180 秒看门狗 |
 | `npm run smoke` | 用 `wrangler.smoke.jsonc` 起一个不连 Telegram 的最小 Worker（排查部署问题用） |
 | `npm run deploy` | build → `check-bundle` → `wrangler deploy` |
 | `node scripts/release.mjs --dry-run` | 预览「改发布文档」会做哪些改动（不落盘） |
-| `node build.mjs --watch` | 只跑打包 watch |
+| `node build.mjs --watch` | 只跑 Worker 打包 watch |
 
 ## 版本号约定
 
@@ -62,7 +66,7 @@ MTProto 走 `cloudflare:sockets`（`src/telegram/`），调度靠 DO alarm，数
 - 拿不准先按 `patch`；等真的需要用户「知道」时再 `minor`。
 - （历史遗留：0.11.0 是纯修复却发了 `minor`，属早期误判，不回改；新版本按上表走。）
 
-版本号**只有一个来源：`package.json`**。别手改 `src/version.ts` —— `build.mjs` 会把 version / git commit /
+版本号**只有一个来源：`package.json`**。别手改 `backend/version.ts` —— `build.mjs` 会把 version / git commit /
 构建时间注入产物，`GET /api/version` 和页面底部可查。
 
 **平时改代码就 bump `package.json`（和 `package-lock.json`），不要动 `releases/unreleased.md`、不要打 tag。**
@@ -151,7 +155,7 @@ title: v0.18.0 — 一句话标题
 ### 构建 / 运行时
 
 1. **不能用 wrangler 自带打包。** `build.mjs` 做三件 wrangler 做不到的事：
-   - `node:net` / `fs` / `path` / `socks` / `node-localstorage` 换成 `src/shims/*` 的桩；
+   - `node:net` / `fs` / `path` / `socks` / `node-localstorage` 换成 `backend/shims/*` 的桩；
    - 其余 node 内建重定向到虚拟模块，变成顶层静态 `import`，否则运行时报
      `Dynamic require of node:xxx is not supported`；
    - 给 teleproto 的 `tl/runtime/fieldCodec.js` 追加 `build/patches/fieldCodec.js`，因为
@@ -169,7 +173,7 @@ title: v0.18.0 — 一句话标题
 5. DO 里所有执行走 `this.serialize()` 串行队列（`alarm()`、`/tasks/:id/run`、`run-all` 都包在里面），
    别绕过它并发跑 Telegram 操作。
 6. schema 改动：`CREATE TABLE IF NOT EXISTS ...` + 在 `Store` 初始化里**追加**用 `try/catch` 包住的
-   `ALTER TABLE ... ADD COLUMN`（写法见 `src/db.ts` 里已有的几条）。绝不要建新表替代老表。
+   `ALTER TABLE ... ADD COLUMN`（写法见 `backend/db.ts` 里已有的几条）。绝不要建新表替代老表。
    任务删除时要一并清理关联 kv（`task:<id>:sent:<target>`、`notify:<事件>:<id>:at`）。
 7. `logs` 只保留最近 2000 条（`Store` 里插入后裁剪），别加无上限的表。
 
@@ -190,7 +194,7 @@ title: v0.18.0 — 一句话标题
 14. Turnstile secret 永不回传前端：输出走 `redactSettings()`，只给 `turnstileSecretConfigured: boolean`；
     `/auth/turnstile` 要求 `x-internal-call` 头（Worker 代理会重建请求头，外部注入不了）。
 15. 错误对外只给 `publicError()`（SQLite/约束类错误统一转成「请求参数不合法」），别把驱动错误文本漏出去。
-16. 静态资源 CSP 在 `public/_headers`，`script-src 'self'`（外加 Turnstile 域）。引入外部资源前先改 CSP，
+16. 静态资源 CSP 在 `frontend/public/_headers`，`script-src 'self'`（外加 Turnstile 域）。引入外部资源前先改 CSP，
     并确认 `wrangler.jsonc` 只用**整行** `//` 注释（`scripts/check-bundle.mjs` 是整行剥离后 `JSON.parse` 的）。
 17. 登录 Cookie 是无状态 HMAC token（7 天），登出只清浏览器 Cookie；改密码/`SESSION_SECRET` 才能全端失效。
 
@@ -212,15 +216,19 @@ title: v0.18.0 — 一句话标题
 
 ### 前端
 
-24. 纯原生、零依赖、无构建：`public/{index.html,lib.js,app.js,editor.js,styles.css}`。
-    只用 `styles.css` 顶部的 CSS 变量（`--bg` / `--panel` / `--accent` ...），不引框架、不引 CDN、不引外链字体。
-25. **只用弹窗，不用抽屉。** 统一 `openModal({ size: "md" | "lg" })`（`lg` → `dialog-wide`：桌面 760px，
-    ≤560px 全屏并避开安全区）。v0.10.2 已删除抽屉实现，别加回来。
-26. 用户内容一律用 `textContent` / `el()` 的 `text` 属性，不要拼 `innerHTML`（XSS）。`innerHTML` 只用于清空。
+24. 前端固定用 React 19 + Vite + TypeScript + Tailwind CSS v4 + shadcn/Radix，源码在 `frontend/src/`，
+    Vite 配置在根目录 `vite.config.ts`（`@` → `frontend/src`），产物在 `dist/web`。
+    现有视觉基线是 `frontend/src/styles.css` 顶部的 CSS 变量（`--bg` / `--panel` / `--accent` ...）；
+    Tailwind 只用于工具类和 shadcn 适配（`frontend/src/index.css`，未引入 Preflight），不引 CDN、不引外链字体。
+    表单控件统一用 `components/ui/` 的 shadcn 封装（`Input` / `Textarea` / `Select` / `Checkbox` /
+    `RadioGroup` / `Switch`），不要在业务组件里直接写原生 `<select>` / `<input>` / `<textarea>`。
+25. **只用弹窗，不用抽屉。** 统一 `openModal({ size: "md" | "lg" })` / shadcn Dialog 包装
+    （`lg` → 桌面 760px，≤560px 全屏并避开安全区）。v0.10.2 已删除抽屉实现，别加回来。
+26. 用户内容交给 React 文本节点渲染，不要用 `dangerouslySetInnerHTML`（XSS）。
 27. 任务行的点击守卫用 `event.target instanceof Element` + `closest("button, a, input, ...")`
     （SVG `<path>` 不是 `HTMLElement`，v0.12.1 的坑）。`.row-actions` 带 `data-no-row-click`。
 28. 界面上任何数字/状态都从服务端来，前端不 mock、不自己算下一个运行时间（`describeSchedule`/`formatCountdown` 只做格式化）。
-29. **版本检查（`/api/update-check`）必须在 Worker（`src/update.ts`），不要放回 DO**：Cloudflare 对 DO
+29. **版本检查（`/api/update-check`）必须在 Worker（`backend/update.ts`），不要放回 DO**：Cloudflare 对 DO
     的代码更新默认延迟（deferred），旧 DO 会把「当前版本」报成旧值，前端误报有新版本。
     DO 自己的构建只通过 `/api/state` 的 `runtime.build` 暴露，仅用于排查；
     `wrangler.jsonc` 固定 `durable_objects.code_update_strategy: immediate`，部署后 DO 立即切换，别删。
@@ -231,30 +239,35 @@ title: v0.18.0 — 一句话标题
 
 | 文件 | 职责 | 注意 |
 | --- | --- | --- |
-| `src/index.ts` | Worker 入口：登录/登出/session（HMAC Cookie）、安全头、`/api/*` 代理到 DO、`/api/version` | 除白名单外全部需要登录；`needsSetup` 表示没配 `ADMIN_PASSWORD` |
-| `src/agent.ts` | `TgAgent` DO：账号登录向导、`alarm()` 调度、触发轮询、任务执行、JSON API | 最大的一块；所有执行走 `serialize()`；`scheduleNextAlarm()` 取最早事件 |
-| `src/db.ts` | DO SQLite 的 `Store`：`kv` / `tasks` / `logs` / `events` / `auth_attempts` / `deletions` | 加列走 `ALTER TABLE` 迁移；`rows()` 统一 `.toArray()` |
-| `src/types.ts` | 前后端共享类型 + `DEFAULT_SETTINGS`（唯一默认值来源） | 契约文档同步 `docs/API.md` |
-| `src/task.ts` | 纯函数：`normalizeTaskInput` / `taskFingerprint` / `applyTargetPatch` / `taskToExport` | 好测，逻辑尽量往这里放 |
-| `src/settings.ts` | 纯函数：`redactSettings` / `redactState` / `shouldAutoFillAdminId` | 脱敏只在这里做 |
-| `src/events.ts` | 埋点计数分桶（7 天趋势） | 纯函数；60 秒缓存写在 `agent.ts` 的 `usageTrend()` |
-| `src/update.ts` | 版本检查（Worker 侧，Cache API 缓存） | 用 Worker 自己的构建当「当前版本」；不要挪回 DO |
-| `src/env.ts` | Worker 绑定类型（`Env`） | 新增 secret/变量同步这里与 `docs/DEPLOY.md` |
-| `src/version.ts` | 构建注入的 version / buildId / commit | 不手改，`build.mjs` 注入 |
-| `src/notify/*` | 通知渠道（webhook）/ 日报周报（digest）/ 成功率（rate）/ 事件目录 / 测试消息 | 渠道包体与节流窗口都在这里，改文案同步 `docs/API.md` |
-| `src/util/version.ts` | 版本号比较（新版本提示） | 纯函数 |
-| `src/schedule/time.ts` | 时间解析、下次运行计算、时区格式化 | 纯函数，`tests/time.test.ts` |
-| `src/schedule/dsl.ts` | 触发消息语法解析（`parseTrigger` / `tokenize` / 前缀 / 目标补全） | 改它必改往返测试 |
-| `src/schedule/command.ts` | 任务 → 指令文本（`taskToCommand`） | 与 `dsl.ts` 互逆 |
-| `src/schedule/guard.ts` | 到点判断 `decideRun`、连续失败熔断 `shouldAutoPause` | 纯函数 |
-| `src/telegram/socket.ts` | `cloudflare:sockets` → teleproto `SocketInterface` | 多读者等待队列、连接超时关底层 socket |
-| `src/telegram/transport.ts` | `CloudflareTransport`（`ConnectionTCPObfuscated` + 上面的 socket） | |
-| `src/telegram/client.ts` | 建客户端、`withClient`、`isConnectionError`、DC 迁移 | 重试只认连接错误 |
-| `src/telegram/executor.ts` | 执行步骤（text/random/click/number/wait）、轮询回复、成功判定、时间预算 | 步骤类型改动要同步 `taskBudgetMs` |
-| `src/telegram/targets.ts` | 从消息推断目标（转发/回复/链接） | |
-| `src/shims/*` | node 内建桩（构建期替换） | 改 `stubs` 映射见 `build.mjs` |
-| `src/smoke.ts` | 冒烟 Worker 入口（不连 Telegram） | |
-| `public/*` | 管理界面（纯静态） | 见上面「前端」约定 |
+| `backend/index.ts` | Worker 入口：登录/登出/session（HMAC Cookie）、安全头、`/api/*` 代理到 DO、`/api/version` | 除白名单外全部需要登录；`needsSetup` 表示没配 `ADMIN_PASSWORD` |
+| `backend/agent.ts` | `TgAgent` DO：账号登录向导、`alarm()` 调度、触发轮询、任务执行、JSON API | 最大的一块；所有执行走 `serialize()`；`scheduleNextAlarm()` 取最早事件 |
+| `backend/db.ts` | DO SQLite 的 `Store`：`kv` / `tasks` / `logs` / `events` / `auth_attempts` / `deletions` | 加列走 `ALTER TABLE` 迁移；`rows()` 统一 `.toArray()` |
+| `backend/types.ts` | 前后端共享类型 + `DEFAULT_SETTINGS`（唯一默认值来源） | 契约文档同步 `docs/API.md` |
+| `backend/task.ts` | 纯函数：`normalizeTaskInput` / `taskFingerprint` / `applyTargetPatch` / `taskToExport` | 好测，逻辑尽量往这里放 |
+| `backend/settings.ts` | 纯函数：`redactSettings` / `redactState` / `shouldAutoFillAdminId` | 脱敏只在这里做 |
+| `backend/events.ts` | 埋点计数分桶（7 天趋势） | 纯函数；60 秒缓存写在 `agent.ts` 的 `usageTrend()` |
+| `backend/update.ts` | 版本检查（Worker 侧，Cache API 缓存） | 用 Worker 自己的构建当「当前版本」；不要挪回 DO |
+| `backend/env.ts` | Worker 绑定类型（`Env`） | 新增 secret/变量同步这里与 `docs/DEPLOY.md` |
+| `backend/version.ts` | 构建注入的 version / buildId / commit | 不手改，`build.mjs` 注入 |
+| `backend/notify/*` | 通知渠道（webhook）/ 日报周报（digest）/ 成功率（rate）/ 事件目录 / 测试消息 | 渠道包体与节流窗口都在这里，改文案同步 `docs/API.md` |
+| `backend/util/version.ts` | 版本号比较（新版本提示） | 纯函数 |
+| `backend/schedule/time.ts` | 时间解析、下次运行计算、时区格式化 | 纯函数，`tests/time.test.ts` |
+| `backend/schedule/dsl.ts` | 触发消息语法解析（`parseTrigger` / `tokenize` / 前缀 / 目标补全） | 改它必改往返测试 |
+| `backend/schedule/command.ts` | 任务 → 指令文本（`taskToCommand`） | 与 `dsl.ts` 互逆 |
+| `backend/schedule/guard.ts` | 到点判断 `decideRun`、连续失败熔断 `shouldAutoPause` | 纯函数 |
+| `backend/telegram/socket.ts` | `cloudflare:sockets` → teleproto `SocketInterface` | 多读者等待队列、连接超时关底层 socket |
+| `backend/telegram/transport.ts` | `CloudflareTransport`（`ConnectionTCPObfuscated` + 上面的 socket） | |
+| `backend/telegram/client.ts` | 建客户端、`withClient`、`isConnectionError`、DC 迁移 | 重试只认连接错误 |
+| `backend/telegram/executor.ts` | 执行步骤（text/random/click/number/wait）、轮询回复、成功判定、时间预算 | 步骤类型改动要同步 `taskBudgetMs` |
+| `backend/telegram/targets.ts` | 从消息推断目标（转发/回复/链接） | |
+| `backend/shims/*` | node 内建桩（构建期替换） | 改 `stubs` 映射见 `build.mjs` |
+| `backend/smoke.ts` | 冒烟 Worker 入口（不连 Telegram） | |
+| `frontend/src/` | 管理界面（React + Vite + shadcn） | 见上面「前端」约定；样式基线 `styles.css`，Tailwind 适配在 `index.css` |
+| `frontend/src/app/` | 共享应用层：`store.ts`（外部 store）、`actions.ts`（刷新/登录/日志/主题）、`api.ts`、`feedback.ts`、`format.ts`、`overlay.tsx` | 状态以 `useSyncExternalStore` 订阅 |
+| `frontend/src/pages/` | 五个主导航页面 + 登录页 | |
+| `frontend/src/features/` | 按业务域拆分的 `tasks/`、`logs/`、`account/`、`settings/` 组件与动作 | |
+| `frontend/src/components/ui/` | shadcn/Radix 基础组件（Button / Dialog / DropdownMenu / Switch / Tabs / Tooltip / 表单） | 保持与旧样式类兼容 |
+| `frontend/public/` | 静态直出资源：`_headers`（CSP）、`theme.js`（首屏前应用外观） | 由 Vite 复制到 `dist/web` |
 | `tests/*` | 零依赖测试；`harness.ts` 注册 → `index.test.ts` 汇总 | **新测试文件必须 import 进 `tests/index.test.ts`**，否则不跑 |
 | `scripts/integration.mjs` | 端到端测试（进程组启动/整组 kill，含 DO SQLite 直读断言） | 动路由或 DO 行为时跑一遍 |
 | `scripts/check-bundle.mjs` | 部署前检查产物导出了 `TgAgent` | `npm run deploy` / CI 自动跑 |
@@ -269,18 +282,18 @@ title: v0.18.0 — 一句话标题
 
 | 要加的东西 | 改动路径（按顺序） |
 | --- | --- |
-| 新 API 端点 | `src/agent.ts` 的 `fetch()` 路由 → `docs/API.md` → 前端 `lib.js` 的 `api()` 调用方（`app.js`/`editor.js`） |
-| 任务新字段 | `types.ts`（字段 + 默认）→ `task.ts` 的 `normalizeTaskInput`（裁剪/校验）→ `db.ts`（列 + 迁移 + `rowToTask`/读写）→ `API.md` → `editor.js` |
-| 新 Step 类型 | `types.ts` 的 `StepType` → `dsl.ts` 解析（含 `tokenize` 引号/转义）→ `executor.ts` 执行 + `taskBudgetMs` 估算 → `command.ts` 往返 → `editor.js` 编辑 UI → `README.md` 语法表 → `tests/roundtrip.test.ts` |
-| 新触发语法/修饰符 | `dsl.ts` → `command.ts` → `tests/{dsl,roundtrip}.test.ts` → `README.md` |
-| 新设置项 | `types.ts`（`Settings` + `DEFAULT_SETTINGS`）→ `settings.ts`（若敏感则脱敏）→ `agent.ts` 读写与生效 → 前端设置页 → `docs/UI_COPY.md` |
-| 界面改动 | `public/*`（先看 `styles.css` 变量与 `lib.js` 的 `el()`/`openModal()`），移动端 375px 必须验证 |
+| 新 API 端点 | `backend/agent.ts` 的 `fetch()` 路由 → `docs/API.md` → 前端 `lib.js` 的 `api()` 调用方（`app.js`/`editor.js`） |
+| 任务新字段 | `backend/types.ts`（字段 + 默认）→ `backend/task.ts` 的 `normalizeTaskInput`（裁剪/校验）→ `backend/db.ts`（列 + 迁移 + `rowToTask`/读写）→ `API.md` → `frontend/src/app/types.ts` → `frontend/src/features/tasks/TaskEditorDialog.tsx` |
+| 新 Step 类型 | `backend/types.ts` 的 `StepType` → `backend/schedule/dsl.ts` 解析（含 `tokenize` 引号/转义）→ `telegram/executor.ts` 执行 + `taskBudgetMs` 估算 → `schedule/command.ts` 往返 → `frontend/src/features/tasks/TaskEditorDialog.tsx` 编辑 UI → `README.md` 语法表 → `tests/roundtrip.test.ts` |
+| 新触发语法/修饰符 | `backend/schedule/dsl.ts` → `backend/schedule/command.ts` → `tests/{dsl,roundtrip}.test.ts` → `README.md` |
+| 新设置项 | `backend/types.ts`（`Settings` + `DEFAULT_SETTINGS`）→ `backend/settings.ts`（若敏感则脱敏）→ `backend/agent.ts` 读写与生效 → `frontend/src/app/types.ts` → `frontend/src/features/settings/` → `docs/UI_COPY.md` |
+| 界面改动 | `frontend/src/`（先看 `styles.css` 变量与 `app/feedback.ts` 的 `openModal()` / `components/ui/`），移动端 375px 必须验证 |
 
 ---
 
 ## 提交前检查清单
 
-- [ ] `npm run check` 通过（typecheck + 201 例单测 + build + 产物导出检查）
+- [ ] `npm run check` 通过（typecheck + 259 例单测 + build + 产物导出检查）
 - [ ] 改了路由 / DO 行为 / 数据读写 → `npm run test:integration` 通过
 - [ ] 改了 `dsl.ts` 或 `command.ts` → 往返用例已补
 - [ ] 改了 schema → 老数据能升级（`ALTER TABLE` 幂等）

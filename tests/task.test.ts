@@ -12,11 +12,11 @@ import {
   syncPrimaryTarget,
   taskFingerprint,
   taskToExport,
-} from "../src/task.ts";
-import { taskToCommand } from "../src/schedule/command.ts";
-import { parseTrigger, targetIdentityKey } from "../src/schedule/dsl.ts";
-import { affectsAlarmSchedule, redactLog, redactSettings, redactTask, shouldAutoFillAdminId } from "../src/settings.ts";
-import { DEFAULT_SETTINGS, type Task, type TaskInput } from "../src/types.ts";
+} from "../backend/task.ts";
+import { taskToCommand } from "../backend/schedule/command.ts";
+import { parseTrigger, targetIdentityKey } from "../backend/schedule/dsl.ts";
+import { affectsAlarmSchedule, redactLog, redactSettings, redactTask, shouldAutoFillAdminId } from "../backend/settings.ts";
+import { DEFAULT_SETTINGS, type Task, type TaskInput } from "../backend/types.ts";
 
 function input(patch: Partial<TaskInput> = {}): TaskInput {
   return {
@@ -420,7 +420,7 @@ test("import/export：分组跟着任务一起走", () => {
 
 /* ---------- /api/state 脱敏 ---------- */
 
-import { redactState } from "../src/settings.ts";
+import { redactState } from "../backend/settings.ts";
 
 test("redactState：手机号 / 自己的 id / api_id / access_hash / Webhook 都脱敏", () => {
   const state = {

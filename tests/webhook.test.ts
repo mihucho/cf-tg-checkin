@@ -9,7 +9,7 @@ import {
   dingtalkSign,
   parseWebhookResult,
   usableWebhookToken,
-} from "../src/notify/webhook.ts";
+} from "../backend/notify/webhook.ts";
 
 const message = { title: "⚠️ 任务「每日签到」执行失败", text: "未匹配到关键词", at: 1761000000000 };
 
@@ -111,7 +111,7 @@ test("parseWebhookResult：HTTP 200 也可能是业务失败", () => {
 
 /* ------------------------------------------------ 日报/周报的卡片渲染 */
 
-import { buildDigest, buildWeeklyDigest } from "../src/notify/digest.ts";
+import { buildDigest, buildWeeklyDigest } from "../backend/notify/digest.ts";
 
 const digestCard = buildDigest(
   {
@@ -198,7 +198,7 @@ test("卡片：通用 JSON 不用卡片，仍发扁平字段", () => {
 
 /* ------------------------------------------------ 地址补全 */
 
-import { normalizeWebhookUrl } from "../src/notify/webhook.ts";
+import { normalizeWebhookUrl } from "../backend/notify/webhook.ts";
 
 test("normalizeWebhookUrl：裸 token 按渠道补成完整地址", () => {
   const token = "example-token-0123456789abcdef0123456789abcdef";
@@ -231,7 +231,7 @@ test("normalizeWebhookUrl：完整地址不动，缺协议头补 https", () => {
 
 /* ------------------------------------------------ 渠道固定地址 */
 
-import { WEBHOOK_TEMPLATES, webhookTokenFromUrl, webhookUrlFromToken } from "../src/notify/webhook.ts";
+import { WEBHOOK_TEMPLATES, webhookTokenFromUrl, webhookUrlFromToken } from "../backend/notify/webhook.ts";
 
 test("webhookUrlFromToken：三个渠道按固定模板拼地址", () => {
   assert.equal(
@@ -282,7 +282,7 @@ test("模板元数据：token 输入框的标签与说明齐全", () => {
 
 /* ------------------------------------------------ 地址打码 */
 
-import { maskWebhookUrl } from "../src/notify/webhook.ts";
+import { maskWebhookUrl } from "../backend/notify/webhook.ts";
 
 test("maskWebhookUrl：保留域名，token 只露首尾", () => {
   assert.equal(

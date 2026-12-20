@@ -7,7 +7,7 @@ import {
   describeButtons,
   buttonSignature,
   normalizeButtonText,
-} from "../src/telegram/executor.ts";
+} from "../backend/telegram/executor.ts";
 
 function msg(replyMarkup: unknown) {
   return { replyMarkup } as never;

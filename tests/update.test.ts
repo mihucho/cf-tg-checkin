@@ -1,7 +1,7 @@
 /** 版本检查：仓库名收敛与 package.json / Release 两个来源的合并 */
 import assert from "node:assert/strict";
 import { test } from "./harness.ts";
-import { cleanVersion, mergeUpdateSources, repoOf } from "../src/update.ts";
+import { cleanVersion, mergeUpdateSources, repoOf } from "../backend/update.ts";
 
 test("repoOf：只接受 owner/repo，非法值回退默认仓库", () => {
   assert.equal(repoOf("mihucho/cf-tg-checkin"), "mihucho/cf-tg-checkin");

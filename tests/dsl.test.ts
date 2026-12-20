@@ -1,7 +1,7 @@
 /** 触发语法：时间/动作/修饰符/目标/命令/前缀（正例 + 反例） */
 import assert from "node:assert/strict";
 import { test } from "./harness.ts";
-import type { Target } from "../src/types";
+import type { Target } from "../backend/types";
 import {
   defaultName,
   findTimeToken,
@@ -9,7 +9,7 @@ import {
   renameForTarget,
   stripTriggerPrefix,
   tokenize,
-} from "../src/schedule/dsl.ts";
+} from "../backend/schedule/dsl.ts";
 
 const bot: Target = { kind: "user", id: "example_bot", username: "example_bot" };
 

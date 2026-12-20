@@ -7,9 +7,19 @@
  */
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import path from "node:path";
 import { test } from "./harness.ts";
 
-const FILES = ["public/app.js", "public/editor.js", "public/lib.js"];
+/** 前端源码（Vite/React 工程）里所有带界面文案的文件 */
+function frontendSources(dir = "frontend/src"): string[] {
+  const out: string[] = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) out.push(...frontendSources(full));
+    else if (/\.(ts|tsx|js|jsx)$/.test(entry.name) && !entry.name.endsWith(".d.ts")) out.push(full);
+  }
+  return out;
+}
 
 /** 界面文案里不该出现的写法：[正则, 说明] */
 const RULES: Array<[RegExp, string]> = [
@@ -43,7 +53,7 @@ function chineseLiterals(source: string): Array<{ line: number; text: string }> 
 
 test("界面文案：符合 docs/UI_COPY.md 的词与标点规则", () => {
   const problems: string[] = [];
-  for (const file of FILES) {
+  for (const file of frontendSources().sort()) {
     const source = fs.readFileSync(file, "utf8");
     for (const literal of chineseLiterals(source)) {
       for (const [pattern, why] of RULES) {

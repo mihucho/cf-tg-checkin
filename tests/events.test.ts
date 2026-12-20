@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "./harness.ts";
-import { bucketDaily } from "../src/events.ts";
+import { bucketDaily } from "../backend/events.ts";
 
 const DAY = 86400 * 1000;
 // 本地时间 2026-10-24 12:00（UTC+8）
@@ -46,7 +46,7 @@ test("bucketDaily：窗口外的样本被忽略", () => {
 });
 
 /* ---------- 通知节流窗口 ---------- */
-import { throttleWindowMs, isFailureEvent } from "../src/notify/events.ts";
+import { throttleWindowMs, isFailureEvent } from "../backend/notify/events.ts";
 
 test("throttleWindowMs：默认 1 小时，存储/成功率告警按每天一次", () => {
   assert.equal(throttleWindowMs("run_failed"), 60 * 60_000);

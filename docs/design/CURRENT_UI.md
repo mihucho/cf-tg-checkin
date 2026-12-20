@@ -1,8 +1,8 @@
 # 当前前端界面现状（给设计同学的说明）
 
 > 版本：0.22.0（2026-12-20）
-> 范围：`public/` 下的管理界面（登录页 + 5 个主导航页面 + 弹窗/提示）。
-> 口径：以当前代码为准（`public/index.html`、`styles.css`、`app.js`、`editor.js`、`lib.js`、`theme.js`）。
+> 范围：`frontend/` 下的管理界面（登录页 + 5 个主导航页面 + 弹窗/提示）。
+> 口径：以当前代码为准（`frontend/src/` 与 `frontend/index.html`、`frontend/src/styles.css`）。
 > 文档里的示例数据全部是占位内容，不代表真实账号。
 
 ---
@@ -22,9 +22,9 @@ Telegram 自动签到系统「TG 签到台」的管理控制台。使用者是�
 
 ## 2. 技术边界（设计时需要考虑）
 
-- **纯静态前端**：原生 HTML + CSS + ES Module JS，无框架、无构建步骤、无 CDN、无外链字体 / 图片。
-- CSS 资源：`public/styles.css`（全局样式与令牌）、`public/_headers`（CSP：禁止内联脚本，除 Cloudflare Turnstile 外不加载外部资源）。
-- 图标：全部内联 SVG 描边图标（`lib.js` 的 `ICON_PATHS` + `index.html` 内联 SVG），没有图标字体或图标库。
+- **前端工程**：React 19 + Vite + TypeScript + Tailwind CSS v4 + shadcn/Radix，源码在 `frontend/src/`，构建产物输出到 `dist/web`，无 CDN、无外链字体 / 图片。
+- CSS 资源：`frontend/src/styles.css`（全局样式与设计令牌）、`frontend/src/index.css`（Tailwind 与 shadcn 适配）、`frontend/public/_headers`（CSP：禁止内联脚本，除 Cloudflare Turnstile 外不加载外部资源）。
+- 图标：全部内联 SVG 描边图标（`frontend/src/app/icons.tsx` 与组件内联 SVG），没有图标字体或图标库。
 - 交互约定：
   - **只用弹窗，不用抽屉**。弹窗分 `md`（540px）和 `lg`（760px，表单类）；窄屏下弹窗全屏。
   - 页面切换用 hash 路由：`#/overview`、`#/tasks`、`#/logs`、`#/account`、`#/settings`。
@@ -100,7 +100,7 @@ Telegram 自动签到系统「TG 签到台」的管理控制台。使用者是�
   4. 纯文字操作：青绿文字（看看怎么写指令、清空搜索等）
   5. 图标按钮：32px 桌面 / 44px 窄屏，悬停出底色；任务卡上「立即执行=绿、停用=红、删除=红」
   6. 危险按钮：浅红底红字（清空日志、确认删除）
-- 图标按钮悬停/键盘聚焦时出现全局悬浮提示（`data-tip` 由 `lib.js` 渲染在 `body` 的固定定位图层里，自动避开视口边缘，不会被卡片或滚动容器裁剪），触屏隐藏；图标按钮均有 `aria-label`。
+- 图标按钮悬停/键盘聚焦时出现全局悬浮提示（`components/ui/tooltip.tsx` 渲染在 `body` 的固定定位图层里，自动避开视口边缘，不会被卡片或滚动容器裁剪），触屏隐藏；图标按钮均有 `aria-label`。
 
 ---
 
@@ -378,11 +378,18 @@ Telegram 自动签到系统「TG 签到台」的管理控制台。使用者是�
 
 | 文件 | 内容 |
 | --- | --- |
-| `public/index.html` | 页面骨架：启动/登录/顶栏/导航/页脚/主题菜单/弹窗容器 |
-| `public/styles.css` | 设计令牌 + 全部组件与页面样式 + 响应式与环境偏好 |
-| `public/app.js` | 5 个页面渲染、弹窗、筛选/分页、主题菜单、事件处理 |
-| `public/editor.js` | 任务编辑器弹窗（步骤、调度、高级选项、等价指令） |
-| `public/lib.js` | DOM 构建 `el()`、图标、API、Toast、弹窗、确认框、操作菜单 `openMenu/toggleMenu`、时间格式化、空状态 |
-| `public/theme.js` | 首屏前应用已保存的外观选择（防止闪屏） |
+| `frontend/index.html` | 页面入口：挂载节点、首屏主题脚本、站点元信息 |
+| `frontend/src/styles.css` | 设计令牌 + 全部组件与页面样式 + 响应式与环境偏好（视觉基线） |
+| `frontend/src/index.css` | Tailwind CSS v4 与 shadcn/Radix 适配层（不引入 Preflight） |
+| `frontend/src/App.tsx` | 应用入口：路由、轮询、壳层与弹层挂载 |
+| `frontend/src/components/Shell.tsx` | 顶栏、导航、外观菜单、账号区域、页脚 |
+| `frontend/src/pages/` | 登录页与 5 个主导航页面 |
+| `frontend/src/features/tasks/` | 任务列表、编辑器弹窗（步骤、调度、高级选项、等价指令）、详情/实时执行/导入/批量/分组 |
+| `frontend/src/features/logs/` | 日志页筛选/分页、自然日分组与日志条目 |
+| `frontend/src/features/account/` | 账号卡片与登录向导 |
+| `frontend/src/features/settings/` | 设置页四个分组与表单校验/保存/试算/通知测试 |
+| `frontend/src/app/` | 共享应用层：外部 store、动作、API、反馈（Toast/弹窗/确认框）、时间格式化、覆盖层 |
+| `frontend/src/components/ui/` | shadcn/Radix 基础组件（Button / Dialog / DropdownMenu / Switch / Tabs / Tooltip / 表单） |
+| `frontend/public/theme.js` | 首屏前应用已保存的外观选择（防止闪屏） |
 | `docs/UI_COPY.md` | 界面文案规范 |
 | `docs/API.md` | 接口契约（字段含义、状态数据） |

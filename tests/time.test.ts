@@ -9,7 +9,7 @@ import {
   nextWindow,
   computeNextRun,
   isSameLocalDay,
-} from "../src/schedule/time.ts";
+} from "../backend/schedule/time.ts";
 
 // ---------------------------------------------------------------- 时间解析
 test("parseTimeOfDay：各种写法（正例）", () => {

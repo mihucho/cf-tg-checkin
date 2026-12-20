@@ -432,7 +432,7 @@ export default {
       return json({ error: "请求来源不被允许" }, 403);
     }
 
-    // 版本检查只依赖 Worker 自己的构建信息，不经过 DO（见 src/update.ts 顶部说明）
+    // 版本检查只依赖 Worker 自己的构建信息，不经过 DO（见 backend/update.ts 顶部说明）
     if (path === "/api/update-check" && request.method === "GET") {
       return json(await checkUpdate(env, url.searchParams.get("refresh") === "1"));
     }
