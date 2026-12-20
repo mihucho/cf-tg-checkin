@@ -175,8 +175,6 @@ npm run typecheck
 
 > 环境变量**优先于**设置页：两者都配时用环境变量，设置页里仍会显示 Site Key 供你核对。
 
-![设置页里的 Turnstile 配置](images/settings-turnstile.png)
-
 行为细节：
 
 - 只有 **Site Key 与 Secret Key 都齐** 才启用（只配一半视为没配，避免半残配置把人锁在门外）

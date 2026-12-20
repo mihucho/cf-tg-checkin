@@ -14,11 +14,6 @@
 It speaks MTProto via `cloudflare:sockets` (no always-on server), schedules with DO alarms, stores everything in
 DO SQLite, and configures tasks by sending a message like `9.30 签到` to Saved Messages. Admin dashboard included.</sub>
 
-<p align="center">
-  <img src="docs/images/overview.png" alt="概览" width="49%" />
-  <img src="docs/images/tasks.png" alt="任务" width="49%" />
-</p>
-
 ---
 
 ## 它能做什么
@@ -62,22 +57,6 @@ tg 9.30 签到 btn:"每日签到" #kw:签到成功
 
 > 不想用命令行？点最上面的 **Deploy to Cloudflare** 按钮，它会 fork 仓库、自动建 Durable Object、
 > 并提示你填 `ADMIN_PASSWORD`。四种部署方式的细节见 **[docs/DEPLOY.md](docs/DEPLOY.md)**。
-
----
-
-## 界面
-
-| 任务列表 | 任务编辑器（动作流水线） |
-| --- | --- |
-| ![任务](docs/images/tasks.png) | ![编辑器](docs/images/editor.png) |
-
-| 任务详情（最近运行 + 快捷操作） | 日志（来源 / 耗时 / 一次点开修复） |
-| --- | --- |
-| ![任务详情](docs/images/task-detail.png) | ![日志](docs/images/logs.png) |
-
-设置 → 人机验证（Turnstile 也可以在这里配，不用改环境变量）：
-
-![设置里的 Turnstile](docs/images/settings-turnstile.png)
 
 ---
 

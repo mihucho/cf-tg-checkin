@@ -274,7 +274,6 @@ title: v0.18.0 — 一句话标题
 | `docs/API.md` / `docs/DEPLOY.md` / `docs/UI_COPY.md` | 接口契约 / 部署与排查 / 文案规范 | 改契约同步 API.md |
 | `releases/unreleased.md` | 下一次发布的说明（改它即发版） | 格式与三种模式见「发版」一节 |
 | `scripts/release.mjs` | 解析发布文档、校验版本、写 CHANGELOG、归档 | 版本等于当前时按 tag 是否存在决定「完整发布」还是「只补说明」 |
-| `deliverables/` | 审计报告与产品评审（历史决策依据） | 不是运行时产物 |
 
 ---
 
@@ -282,7 +281,7 @@ title: v0.18.0 — 一句话标题
 
 | 要加的东西 | 改动路径（按顺序） |
 | --- | --- |
-| 新 API 端点 | `backend/agent.ts` 的 `fetch()` 路由 → `docs/API.md` → 前端 `lib.js` 的 `api()` 调用方（`app.js`/`editor.js`） |
+| 新 API 端点 | `backend/agent.ts` 的 `fetch()` 路由 → `docs/API.md` → 前端 `frontend/src/app/api.ts` 与对应 `actions.ts` / 组件 |
 | 任务新字段 | `backend/types.ts`（字段 + 默认）→ `backend/task.ts` 的 `normalizeTaskInput`（裁剪/校验）→ `backend/db.ts`（列 + 迁移 + `rowToTask`/读写）→ `API.md` → `frontend/src/app/types.ts` → `frontend/src/features/tasks/TaskEditorDialog.tsx` |
 | 新 Step 类型 | `backend/types.ts` 的 `StepType` → `backend/schedule/dsl.ts` 解析（含 `tokenize` 引号/转义）→ `telegram/executor.ts` 执行 + `taskBudgetMs` 估算 → `schedule/command.ts` 往返 → `frontend/src/features/tasks/TaskEditorDialog.tsx` 编辑 UI → `README.md` 语法表 → `tests/roundtrip.test.ts` |
 | 新触发语法/修饰符 | `backend/schedule/dsl.ts` → `backend/schedule/command.ts` → `tests/{dsl,roundtrip}.test.ts` → `README.md` |
