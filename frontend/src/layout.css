@@ -2132,6 +2132,11 @@ a.ov-status-card:hover {
   align-self: start;
 }
 
+.tk-card.is-featured .tk-metrics {
+  grid-column: 1;
+  align-self: start;
+}
+
 .tk-card.is-featured .tk-foot {
   grid-column: 2;
   grid-row: 2 / span 2;
@@ -2217,6 +2222,82 @@ a.ov-status-card:hover {
   font-size: 11.5px;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.tk-metrics {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.tk-metric-chip {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  max-width: 100%;
+  min-width: 0;
+  padding: 3px 9px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--text-2);
+  font-size: 11.5px;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
+.tk-metric-target,
+.tk-metric-name,
+.tk-metric-value,
+.tk-metric-change {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tk-metric-target {
+  max-width: 96px;
+  color: var(--text-3);
+}
+
+.tk-metric-value {
+  color: var(--text);
+  font-weight: 650;
+}
+
+.tk-metric-sep {
+  flex: none;
+  color: var(--text-3);
+}
+
+.tk-metric-change {
+  font-variant-numeric: tabular-nums;
+}
+
+.tk-metric-change.is-up {
+  color: var(--ok);
+}
+
+.tk-metric-change.is-down {
+  color: var(--fail);
+}
+
+.tk-metric-change.is-flat {
+  color: var(--text-3);
+}
+
+.tk-metric-more {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: var(--fill-2);
+  color: var(--text-3);
+  font-size: 11.5px;
+  line-height: 1.5;
 }
 
 .tk-foot {

@@ -34,6 +34,7 @@ import "./metric-orchestration.test.ts";
 import "./extract-editor.test.ts";
 import "./metric-chart-layout.test.ts";
 import "./metrics-overview.test.ts";
+import "./task-metrics-chart.test.ts";
 import "./flow.test.ts";
 import "./executor-branch.test.ts";
 import "./retry-store.test.ts";

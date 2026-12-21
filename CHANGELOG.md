@@ -98,6 +98,8 @@ push 后 `.github/workflows/release.yml` 会自动：跑检查 →（只有 `ver
 
 ## 界面
 
+- 任务卡片展示最新指标 chips（规则名、最新值、带正负号的涨跌变化与多目标任务标签，最多显示 4 个并用 `+N` 收起其余）。
+- 任务详情指标区域整合为统一面板：顶部一行系列切换与最新值，多系列共用一张图表、tooltip 宽度自适应，去掉重复图例与底部数值列表。
 - 任务页顶部「任务 / 模板 / 监控」页签显示各自总数，并在页签右侧统一展示数量汇总（任务总数/启用/停用、模板总数/内置/我的、监控总数/启用/停用/上限），创建、启停或删除后同步刷新；`/api/state` 的 `stats` 新增 `builtinTemplates`、`myTemplates`、`enabledMonitors`、`monitorLimit`，`totalTemplates` 为内置 + 我的（旧 `settings` 模板先迁移）。
 - 概览快速开始与任务详情的「执行日志」只认 auto / manual / trigger 三种来源，不再把 Webhook 通道管理与消息投递日志算成任务执行。
 

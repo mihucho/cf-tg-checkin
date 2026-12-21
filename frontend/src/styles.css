@@ -5483,6 +5483,168 @@ input[type="radio"] {
   fill: currentColor;
 }
 
+.task-metric-panel {
+  display: grid;
+  gap: 10px;
+  padding: 12px 14px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--fill-3);
+}
+
+.task-metric-tabs {
+  position: relative;
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 4px;
+  width: 100%;
+  max-width: 100%;
+  padding: 0 0 4px;
+  overflow-x: auto;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+  background: transparent;
+  scrollbar-width: none;
+}
+
+.task-metric-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.task-metric-tab-indicator {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 0;
+  border-radius: var(--radius-xs);
+  background: var(--accent-soft);
+  pointer-events: none;
+}
+
+.task-metric-tab {
+  position: relative;
+  z-index: 1;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  min-height: 30px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  font-size: 12.5px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color var(--dur) ease;
+}
+
+.task-metric-tab:hover {
+  color: var(--text);
+}
+
+.task-metric-tab.is-active {
+  color: var(--text);
+}
+
+.task-metric-tab-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.task-metric-tab-name {
+  color: inherit;
+}
+
+.task-metric-tab-value {
+  color: var(--text-2);
+  font-weight: 600;
+}
+
+.task-metric-tab.is-active .task-metric-tab-value {
+  color: var(--accent-text);
+}
+
+.task-metric-tab.is-active .metric-tab-dot {
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.metric-tab-dot {
+  flex: 0 0 auto;
+  width: 8px;
+  height: 8px;
+  border-radius: var(--radius-pill);
+}
+
+.task-metric-chart {
+  display: grid;
+  gap: 0;
+}
+
+.task-text-metrics {
+  display: grid;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.task-text-metrics-title {
+  color: var(--text-2);
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+
+.task-text-metrics .kv-list {
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--fill-3);
+}
+
+.metric-chart-hover-line {
+  stroke: var(--line-strong);
+  stroke-width: 1;
+  stroke-dasharray: 3 3;
+  pointer-events: none;
+}
+
+.metric-chart-hit {
+  fill: transparent;
+  stroke: none;
+  cursor: crosshair;
+}
+
+.metric-chart-hit:focus {
+  outline: none;
+}
+
+.metric-chart-hit:focus-visible {
+  stroke: var(--accent);
+  stroke-width: 1.5;
+}
+
+.metric-chart-tooltip-bg {
+  fill: var(--ink);
+  stroke: none;
+  filter: drop-shadow(0 8px 20px rgba(0, 0, 0, 0.18));
+}
+
+.metric-chart-tooltip-date {
+  fill: var(--ink-muted);
+  font-size: 10.5px;
+}
+
+.metric-chart-tooltip-value {
+  fill: var(--ink-text);
+  font-size: 11.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
 @media (max-width: 640px) {
   .metric-grid {
     grid-template-columns: 1fr;

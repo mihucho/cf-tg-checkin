@@ -16,10 +16,13 @@ import { Icon } from "@/app/icons";
 import { setState, useAppState } from "@/app/store";
 import type { LogEntry, MetricGroup, MetricsResponse, Task } from "@/app/types";
 import { Banner, EmptyState } from "@/components/PagePrimitives";
+import { SlidingTabs } from "@/components/SlidingTabs";
 import { Button } from "@/components/ui/button";
 import { reloadLogsFromFirstPage } from "@/features/logs/actions";
 import { isExecutionLog } from "@/features/logs/helpers";
 import { formatMetricValue } from "@/features/metrics/format";
+import { TaskMetricsChart } from "@/features/metrics/TaskMetricsChart";
+import { buildTaskMetricSeries } from "@/features/metrics/taskSeries";
 import { openLiveRun } from "./LiveRunDialog";
 import { openEditor } from "./openEditor";
 
@@ -54,6 +57,7 @@ function TaskDetailDialog({ task }: { task: Task }) {
   const [loading, setLoading] = useState(true);
   const [runs, setRuns] = useState<LogEntry[]>([]);
   const [metricGroups, setMetricGroups] = useState<MetricGroup[]>([]);
+  const [selectedMetricKey, setSelectedMetricKey] = useState("");
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -92,6 +96,17 @@ function TaskDetailDialog({ task }: { task: Task }) {
           .map((item) => (item.username ? `@${item.username}` : item.title || item.id))
           .join(" · ")
       : targetLabel(task.target);
+  const multiTarget =
+    new Set(metricGroups.map((item) => item.targetKey || item.targetLabel || "")).size > 1;
+  const numericSeries = buildTaskMetricSeries(metricGroups, multiTarget);
+  const activeSeries =
+    numericSeries.find((series) => series.key === selectedMetricKey) ?? numericSeries[0] ?? null;
+  const seriesGroupKeys = new Set(
+    numericSeries.map((series) => `${series.targetKey}\u0000${series.ruleId}`),
+  );
+  const textMetricGroups = metricGroups.filter(
+    (group) => !seriesGroupKeys.has(`${group.targetKey ?? ""}\u0000${group.ruleId ?? ""}`),
+  );
 
   return (
     <div className="task-detail">
@@ -123,30 +138,70 @@ function TaskDetailDialog({ task }: { task: Task }) {
         <section className="detail-section">
           <h3 className="detail-section-title">最新指标</h3>
           {metricGroups.length ? (
-            <div className="kv-list">
-              {metricGroups.map((group) => {
-                const latest = group.latest;
-                const at = toMillis(latest?.at);
-                const multiTarget = new Set(metricGroups.map((item) => item.targetKey || "")).size > 1;
-                const label = [group.ruleName || "指标", multiTarget ? group.targetLabel || "" : ""]
-                  .filter(Boolean)
-                  .join(" · ");
-                return (
-                  <Kv
-                    key={`${group.targetKey || ""}-${group.ruleId || ""}`}
-                    label={label}
-                    value={
-                      <span>
-                        {formatMetricValue(group, latest)}
-                        {at ? (
-                          <span className="muted small">{` · ${formatDateTime(at, tz)}`}</span>
-                        ) : null}
-                      </span>
-                    }
+            <>
+              {activeSeries ? (
+                <div className="task-metric-panel">
+                  <SlidingTabs
+                    activeKey={activeSeries.key}
+                    className="task-metric-tabs"
+                    indicatorClassName="task-metric-tab-indicator"
+                    itemClassName="task-metric-tab"
+                    activeItemClassName="is-active"
+                    role="tablist"
+                    ariaLabel="指标图表切换"
+                    items={numericSeries.map((series) => ({
+                      key: series.key,
+                      label: (
+                        <span className="task-metric-tab-label">
+                          <span
+                            className="metric-tab-dot"
+                            style={{ background: series.color }}
+                            aria-hidden="true"
+                          />
+                          <span className="task-metric-tab-name">{series.name}</span>
+                          <span className="task-metric-tab-value num">{series.latestLabel}</span>
+                        </span>
+                      ),
+                    }))}
+                    onChange={setSelectedMetricKey}
                   />
-                );
-              })}
-            </div>
+                  <div role="tabpanel" aria-label={activeSeries.name}>
+                    <TaskMetricsChart series={activeSeries} timezone={tz} />
+                  </div>
+                </div>
+              ) : null}
+              {textMetricGroups.length ? (
+                <div className="task-text-metrics">
+                  {activeSeries ? <div className="task-text-metrics-title">文本指标</div> : null}
+                  <div className="kv-list">
+                    {textMetricGroups.map((group) => {
+                      const latest = group.latest;
+                      const at = toMillis(latest?.at);
+                      const label = [
+                        group.ruleName || "指标",
+                        multiTarget ? group.targetLabel || "" : "",
+                      ]
+                        .filter(Boolean)
+                        .join(" · ");
+                      return (
+                        <Kv
+                          key={`${group.targetKey || ""}-${group.ruleId || ""}`}
+                          label={label}
+                          value={
+                            <span>
+                              {formatMetricValue(group, latest)}
+                              {at ? (
+                                <span className="muted small">{` · ${formatDateTime(at, tz)}`}</span>
+                              ) : null}
+                            </span>
+                          }
+                        />
+                      );
+                    })}
+                  </div>
+                </div>
+              ) : null}
+            </>
           ) : (
             <EmptyState inline iconName="info" title="还没有提取到指标数据" text="执行一次任务后出现。" />
           )}
