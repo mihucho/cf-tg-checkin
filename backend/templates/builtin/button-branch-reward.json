@@ -1,0 +1,31 @@
+{
+  "schema": "cf-tg-checkin/template@1",
+  "id": "button-branch-reward",
+  "name": "按按钮分组的奖励领取",
+  "description": "菜单里出现「领取奖励」就点它，回复包含「领取成功」时提前判成功",
+  "author": "example",
+  "version": "1.0.0",
+  "minAppVersion": "0.26.0",
+  "category": "签到",
+  "tags": ["条件", "按钮"],
+  "variables": [],
+  "task": {
+    "name": "按按钮分组的奖励领取",
+    "targetHint": "@example_bot",
+    "schedule": { "kind": "daily", "time": "12:00" },
+    "steps": [
+      { "type": "text", "text": "/start" },
+      {
+        "type": "branch",
+        "when": { "buttonExists": "领取奖励" },
+        "then": { "action": "click", "text": "领取奖励" }
+      },
+      {
+        "type": "branch",
+        "when": { "contains": "领取成功" },
+        "then": { "action": "stop-ok" }
+      }
+    ],
+    "successKeywords": ["领取成功"]
+  }
+}

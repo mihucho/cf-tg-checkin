@@ -1,4 +1,4 @@
-import { Icon } from "@/app/icons";
+import { filterIconName, Icon } from "@/app/icons";
 import { Button } from "@/components/ui/button";
 import { SlidingTabs } from "@/components/SlidingTabs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -16,25 +16,25 @@ export function TaskGroupRail({ groups, activeKey, onSelect, onRename }: TaskGro
   return (
     <SlidingTabs
       activeKey={activeKey || "all"}
-      className="tk-groups"
-      indicatorClassName="tk-gpill-indicator"
+      className="lg-seg tk-group-seg"
+      indicatorClassName="lg-seg-indicator"
       role="tablist"
       ariaLabel="任务分组"
       items={groups.map((item) => ({
         key: item.key || "all",
         label: item.label,
-        icon: <Icon name="list" size={13} />,
+        icon: <Icon name={filterIconName(item.key, item.label)} size={13} />,
         badge: <span className="tk-gpill-count num">{String(item.count)}</span>,
       }))}
       renderItem={(item, { active, ref, hoverProps }) => {
         const isAll = item.key === "all";
         const group = groups.find((entry) => (entry.key || "all") === item.key);
         return (
-          <span ref={ref} {...hoverProps} className={`tk-gpill-wrap${active ? " is-active" : ""}`}>
+          <span ref={ref} {...hoverProps} className={`lg-seg-item${active ? " is-active" : ""}`}>
             <Button
               variant="bare"
               type="button"
-              className="tk-gpill-main"
+              className={`lg-seg-btn${active ? " is-active" : ""}`}
               aria-pressed={active}
               onClick={() => onSelect(isAll ? "" : item.key)}
             >

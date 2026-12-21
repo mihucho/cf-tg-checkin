@@ -1,0 +1,29 @@
+{
+  "schema": "cf-tg-checkin/template@1",
+  "id": "ladder-menu-checkin",
+  "name": "阶梯菜单签到",
+  "description": "先判断是否已签到，未签到再点击「每日签到」按钮",
+  "author": "example",
+  "version": "1.0.0",
+  "minAppVersion": "0.26.0",
+  "category": "签到",
+  "tags": ["条件", "按钮", "每日"],
+  "variables": [
+    { "key": "time", "label": "签到时间", "default": "09:00" }
+  ],
+  "task": {
+    "name": "阶梯菜单签到",
+    "targetHint": "@example_bot",
+    "schedule": { "kind": "daily", "time": "{{time}}" },
+    "steps": [
+      { "type": "text", "text": "/start" },
+      {
+        "type": "branch",
+        "when": { "contains": "已签到" },
+        "then": { "action": "stop-ok" }
+      },
+      { "type": "click", "text": "每日签到" }
+    ],
+    "successKeywords": ["签到成功", "已签到"]
+  }
+}

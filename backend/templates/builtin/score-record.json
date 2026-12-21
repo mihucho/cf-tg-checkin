@@ -1,0 +1,30 @@
+{
+  "schema": "cf-tg-checkin/template@1",
+  "id": "score-record",
+  "name": "签到并记录积分",
+  "description": "每天签到并用提取规则记录「当前积分」，概览页可看趋势",
+  "author": "example",
+  "version": "1.0.0",
+  "minAppVersion": "0.25.0",
+  "category": "数据",
+  "tags": ["积分", "提取",
+    "每日"],
+  "variables": [
+    { "key": "time", "label": "签到时间", "default": "09:30" }
+  ],
+  "task": {
+    "name": "签到并记录积分",
+    "targetHint": "@example_bot",
+    "schedule": { "kind": "daily", "time": "{{time}}" },
+    "steps": [{ "type": "text", "text": "签到" }],
+    "successKeywords": ["签到成功", "已签到"],
+    "extractRules": [
+      {
+        "name": "积分",
+        "kind": "number",
+        "pattern": "当前积分[：:]\\s*([\\d,]+)",
+        "unit": "分"
+      }
+    ]
+  }
+}

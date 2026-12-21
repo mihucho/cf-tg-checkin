@@ -56,6 +56,29 @@ export function SectionCard({
   );
 }
 
+export interface CountSummaryItem {
+  label: string;
+  value: ReactNode;
+}
+
+/**
+ * 数量汇总条：页签内容顶部统一使用的「标签 + 数字」组件。
+ * @param items 数量项（label 唯一，value 交给 `.num` 等宽数字样式）
+ * @param label 无障碍分组名称
+ */
+export function CountSummary({ items, label }: { items: CountSummaryItem[]; label?: string }) {
+  return (
+    <dl className="count-summary" aria-label={label}>
+      {items.map((item) => (
+        <div className="count-summary-item" key={item.label}>
+          <dt className="count-summary-label">{item.label}</dt>
+          <dd className="count-summary-value num">{item.value}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
 export function Banner({
   kind,
   children,

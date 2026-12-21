@@ -138,6 +138,11 @@ if (test) {
     format: "cjs",
     platform: "node",
     target: "node22",
+    define: {
+      __APP_VERSION__: JSON.stringify(APP_VERSION),
+      __BUILD_ID__: JSON.stringify(BUILD_ID),
+      __GIT_COMMIT__: JSON.stringify(GIT_COMMIT),
+    },
     plugins: [stubCloudflare],
     logLevel: "warning",
   });

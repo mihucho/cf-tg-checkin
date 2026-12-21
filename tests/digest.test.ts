@@ -48,7 +48,17 @@ test("节流标记：周期性/噪音类事件才节流", () => {
   assert.equal(isThrottledEvent("run_success"), false);
   assert.deepEqual(
     NOTIFY_EVENTS.filter((item) => item.throttled).map((item) => item.id),
-    ["run_failed", "session_expired", "connection_error", "login_failed", "storage_warning", "success_rate_low"],
+    [
+      "run_failed",
+      "session_expired",
+      "connection_error",
+      "login_failed",
+      "storage_warning",
+      "success_rate_low",
+      "metric_changed",
+      "metric_threshold",
+      "monitor_hit",
+    ],
   );
 });
 

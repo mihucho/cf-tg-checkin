@@ -7,7 +7,7 @@
 import type { LogEntry, Task } from "../types";
 import { computeNextRun, isSameLocalDay } from "./time";
 
-export type SkipReason = "not-due" | "already-ran-today" | "too-soon";
+export type SkipReason = "not-due" | "already-ran-today" | "too-soon" | "disabled";
 
 /** 连续失败达到阈值就自动暂停任务，避免每天失败还一直试 */
 export const FAIL_STREAK_THRESHOLD = 3;
@@ -27,6 +27,8 @@ export interface RunDecision {
 export interface RunDecisionOptions {
   /** 手动触发（界面按钮 / Telegram 命令）：无条件执行 */
   manual?: boolean;
+  /** 到期重试（retry_at <= now）：跳过 already-ran-today / too-soon，仍要求任务启用 */
+  retry?: boolean;
   /** 同一任务两次执行的最小间隔（默认 45 秒，保护 interval 类任务） */
   minGapMs?: number;
 }
@@ -47,6 +49,11 @@ export function decideRun(
   options: RunDecisionOptions = {},
 ): RunDecision {
   if (options.manual) return { run: true };
+
+  if (options.retry) {
+    if (!task.enabled) return { run: false, reason: "disabled", detail: "任务已停用" };
+    return { run: true };
+  }
 
   if (task.nextRunAt === null || task.nextRunAt === undefined || task.nextRunAt > now) {
     return { run: false, reason: "not-due" };

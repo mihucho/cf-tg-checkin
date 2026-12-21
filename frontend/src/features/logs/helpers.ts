@@ -1,21 +1,16 @@
 import { serverNow, toMillis, timezoneOffset } from "@/app/format";
 import { getState } from "@/app/store";
 import type { LogEntry } from "@/app/types";
+export { isExecutionLog } from "./execution";
 
 export const LOG_SOURCE_LABEL: Record<string, string> = {
   auto: "自动",
   manual: "手动",
   trigger: "指令",
   system: "系统",
+  webhook: "Webhook",
+  monitor: "监控",
 };
-
-const SYSTEM_LOG_HINT = /跳过|登记目标|触发器|调度出错|管理员 ID|自动补全|首次轮询/;
-
-/** 是否是一次真正的执行（排除跳过/登记/调度报警这类系统事件；老日志没有 source 只能按文案判断） */
-export function isExecutionLog(log: LogEntry): boolean {
-  if (log.source) return log.source !== "system";
-  return !SYSTEM_LOG_HINT.test(log.message || "");
-}
 
 export interface LogFixAction {
   label: string;

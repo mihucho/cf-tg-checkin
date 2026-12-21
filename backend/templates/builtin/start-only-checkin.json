@@ -1,0 +1,21 @@
+{
+  "schema": "cf-tg-checkin/template@1",
+  "id": "start-only-checkin",
+  "name": "发送 /start 触发签到",
+  "description": "每天发送 /start，等待机器人弹出签到菜单或直接完成签到",
+  "author": "example",
+  "version": "1.0.0",
+  "minAppVersion": "0.24.0",
+  "category": "签到",
+  "tags": ["机器人", "每日"],
+  "variables": [
+    { "key": "time", "label": "执行时间", "default": "10:00" }
+  ],
+  "task": {
+    "name": "发送 /start 触发签到",
+    "targetHint": "@example_bot",
+    "schedule": { "kind": "daily", "time": "{{time}}" },
+    "steps": [{ "type": "text", "text": "/start" }],
+    "successKeywords": ["已签到", "签到成功"]
+  }
+}

@@ -1,0 +1,21 @@
+{
+  "schema": "cf-tg-checkin/template@1",
+  "id": "interval-reminder",
+  "name": "群定时提醒",
+  "description": "每隔 2 小时在群里发一条固定提醒",
+  "author": "example",
+  "version": "1.0.0",
+  "minAppVersion": "0.24.0",
+  "category": "提醒",
+  "tags": ["间隔", "群组"],
+  "variables": [
+    { "key": "message", "label": "提醒内容", "default": "记得喝水休息一下" }
+  ],
+  "task": {
+    "name": "群定时提醒",
+    "targetHint": "@example_group",
+    "schedule": { "kind": "interval", "intervalMinutes": 120, "jitterSeconds": 0 },
+    "steps": [{ "type": "text", "text": "{{message}}" }],
+    "successKeywords": []
+  }
+}

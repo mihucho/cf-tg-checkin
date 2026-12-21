@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import { test } from "./harness.ts";
 import { executeTask } from "../backend/telegram/executor.ts";
+import { BudgetExhaustedError } from "../backend/telegram/deadline.ts";
 import type { Task } from "../backend/types.ts";
 
 function makeTask(over: Partial<Task> = {}): Task {
@@ -952,6 +953,113 @@ test("执行器：点击失败后不再空等新菜单且不执行后续步骤",
   assert.match(outcome.detail, /无法点击/);
   assert.deepEqual(sent, [], "点击失败后不应继续执行后续步骤");
   assert.ok(Date.now() - start < 800, "点击失败后不应空等完整 stepWait");
+});
+
+test("执行器：最后一步发送前预算耗尽 → timeout 且 sideEffect=false", async () => {
+  const client = {
+    async getMessages() {
+      return [{ id: 100, out: false, message: "旧消息" }];
+    },
+    async sendMessage(): Promise<never> {
+      throw new BudgetExhaustedError(10);
+    },
+    async deleteMessages() {},
+    get connected() {
+      return true;
+    },
+  };
+  const outcome = await executeTask(
+    client as never,
+    makeTask({ steps: [{ type: "text", text: "签到" }], successKeywords: ["签到成功"] }),
+    {
+      entity: { id: 1, className: "User", bot: true } as never,
+      hooks: { log: () => undefined },
+      pollIntervalMs: 100,
+      stepWaitMs: 500,
+    },
+  );
+  assert.equal(outcome.ok, false);
+  assert.equal(outcome.failureKind, "timeout");
+  assert.equal(outcome.sideEffect, false, "RPC 未启动不能标记副作用");
+  assert.match(outcome.message, /超出时间预算/);
+});
+
+test("执行器：预算耗尽后立即结束，不再 sleep stepDelay", async () => {
+  let attempts = 0;
+  const client = {
+    async getMessages() {
+      return [{ id: 100, out: false, message: "旧消息" }];
+    },
+    async sendMessage(): Promise<never> {
+      attempts += 1;
+      throw new BudgetExhaustedError(5);
+    },
+    async deleteMessages() {},
+    get connected() {
+      return true;
+    },
+  };
+  const started = Date.now();
+  const outcome = await executeTask(
+    client as never,
+    makeTask({
+      steps: [{ type: "text", text: "签到" }, { type: "text", text: "后续步骤" }],
+      stepDelaySeconds: 4,
+    }),
+    {
+      entity: { id: 1, className: "User", bot: true } as never,
+      hooks: { log: () => undefined },
+      pollIntervalMs: 100,
+      stepWaitMs: 500,
+    },
+  );
+  const elapsed = Date.now() - started;
+  assert.equal(outcome.ok, false);
+  assert.equal(outcome.failureKind, "timeout");
+  assert.equal(outcome.sideEffect, false);
+  assert.equal(attempts, 1, "预算耗尽后不应继续执行后续步骤");
+  assert.ok(elapsed < 800, `预算耗尽后不应等待步骤间隔，实际 ${elapsed}ms`);
+});
+
+test("执行器：点击回调前预算耗尽 → timeout 且 sideEffect=false", async () => {
+  const menu = {
+    id: 101,
+    out: false,
+    message: "请选择操作",
+    replyMarkup: { rows: [{ buttons: [{ text: "立即签到", data: Buffer.from("sign") }] }] },
+  };
+  const client = {
+    async getMessages(_entity: unknown, params: { ids?: number[] } = {}) {
+      if (Array.isArray(params.ids)) return [menu].filter((item) => params.ids!.includes(item.id));
+      return [{ id: 100, out: false, message: "旧消息" }, menu];
+    },
+    async sendMessage() {
+      return { id: 150 };
+    },
+    async getInputEntity() {
+      return {};
+    },
+    async invoke(): Promise<never> {
+      throw new BudgetExhaustedError(5);
+    },
+    async deleteMessages() {},
+    get connected() {
+      return true;
+    },
+  };
+  const outcome = await executeTask(
+    client as never,
+    makeTask({ steps: [{ type: "click", text: "立即签到" }] }),
+    {
+      entity: { id: 1, className: "User", bot: true } as never,
+      hooks: { log: () => undefined },
+      pollIntervalMs: 100,
+      stepWaitMs: 500,
+    },
+  );
+  assert.equal(outcome.ok, false);
+  assert.equal(outcome.failureKind, "timeout");
+  assert.equal(outcome.sideEffect, false, "invoke 在预算检查阶段被拒绝，未真正点击");
 });
 
 test("执行器：两次点击时第一次的原地编辑不能冒充最后一次动作结果", async () => {

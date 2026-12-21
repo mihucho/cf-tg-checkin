@@ -31,7 +31,8 @@
 2. 确认 Worker 名字（默认 `cf-tg-checkin`）、仓库名
 3. 在 **Secrets** 一步填 `ADMIN_PASSWORD`（这是管理界面的登录口令；
    这个值来自仓库里的 `.dev.vars.example`，Cloudflare 会自动识别并提示填写）
-4. 等构建完成 → 点开分配的 `*.workers.dev` 域名
+4. 等构建完成 → 先按[「自定义域名」](#自定义域名)绑定自定义域名（登录前置），再用自定义域名打开并登录；
+   默认分配的 `*.workers.dev` 只放行 `/api/hook/<channelId>`，其余路径（含管理界面）一律 403
 
 部署完成后如果忘了填口令，见 [下面「补设置口令」](#设置-admin_password-的四种方法)。
 
@@ -98,13 +99,15 @@ npx wrangler secret put ADMIN_PASSWORD   # 管理口令
 npm run deploy                           # 打包 + 部署（wrangler 会先跑 build.command）
 ```
 
-输出里会给你 `https://cf-tg-checkin.<你的子域>.workers.dev`。
+输出里会给你 `https://cf-tg-checkin.<你的子域>.workers.dev`。该地址只用于调用入站 Webhook
+（`/api/hook/<channelId>`），管理界面、登录与 `/api/version` 一律 403；请先绑定自定义域名再访问。
 
 ---
 
 ## 部署后必做 3 步
 
-1. **打开域名**，用 `ADMIN_PASSWORD` 登录
+1. **打开绑定的自定义域名**（登录前置；`*.workers.dev` 只放行 `/api/hook/<channelId>`，
+   其余路径含管理界面与版本检查一律 403），用 `ADMIN_PASSWORD` 登录
 2. **账号页**填 `apiId` / `apiHash` / 手机号（含国家码，如 `+8613800000000`）→ 收验证码 →
    有两步验证的账号会再来一步密码
 3. **在 Telegram 收藏夹里**发一条配置，例如：
@@ -163,7 +166,7 @@ npm run typecheck
 给登录页加一层「我不是机器人」。免费，且不像 reCAPTCHA 那样要额外开关。
 
 **1. 先建一个 Widget**：Cloudflare 控制台 → **Turnstile** → **Add site**
-- 域名填你的 Worker 域名（`*.workers.dev` 或自定义域名都行）
+- 域名填你的自定义域名（`*.workers.dev` 只放行 `/api/hook/<channelId>`，不能用于管理界面登录）
 - Widget Mode 用默认的 **Managed**
 
 **2. 有两种配置方式（任选）**
@@ -203,38 +206,42 @@ Cloudflare Access 是 Zero Trust 里的"身份感知代理"：请求先经过 Cl
 
 免费版 50 个用户，个人用足够。步骤：
 
-1. **必须用自定义域名**：Access 只能保护你自己 zone 里的主机名，`*.workers.dev` 不支持
-   （先按下一节把自定义域名加上，例如 `checkin.example.com`）
+1. **必须先绑定自定义域名**（登录前置，见下一节「自定义域名」，例如 `checkin.example.com`）：
+   Access 只能保护你自己 zone 里的主机名，`*.workers.dev` 不支持
 2. Cloudflare 控制台 → **Zero Trust → Access → Applications → Add an application**
    → **Self-hosted**
 3. Application domain 填 `checkin.example.com`，路径 `/*`
 4. Policy：**Allow**，条件填你自己的邮箱；登录方式选 One-time PIN（最省事）或接 Google/GitHub
 5. 保存后用无痕窗口访问，应该先要求验证身份，然后才看到「TG 签到台」的登录页
 
-⚠️ **务必堵住 workers.dev 旁路**：Access 只保护了 `checkin.example.com`，
-但同一个 Worker 通常还能通过 `cf-tg-checkin.<你的子域>.workers.dev` 直接访问，等于绕过了 Access。
-二选一：
+⚠️ **堵住 workers.dev 旁路**：Access 只保护了 `checkin.example.com`。
+Worker 自身已把 `*.workers.dev` 限制为只放行精确匹配的 `/api/hook/<channelId>`，其余路径
+（管理界面、静态资源、`/api/version`、`/api/hook/` 与子路径等）一律 403；仍建议进一步收紧：
 
 ```bash
-# 方案 A：关掉 workers.dev 路由（推荐，配合自定义域名）
+# 方案 A：用 ALLOWED_HOSTS 限定为自定义域名（推荐，配合自定义域名）
 npx wrangler deploy --var ALLOWED_HOSTS:checkin.example.com
 
-# 方案 B：在 wrangler.jsonc 里彻底禁用
+# 方案 B：在 wrangler.jsonc 里彻底禁用 workers.dev 路由
 #   "workers_dev": false
 ```
 
-`ALLOWED_HOSTS` 是逗号分隔的白名单，配置后其它 Host 一律 403。
-它同时也是**唯一的 Host 校验**手段，所以别把它设成通配。
+`ALLOWED_HOSTS` 是逗号分隔的白名单，配置后其他 Host 一律 403；不要把它设成通配。
+如果外部系统确实要从 `*.workers.dev` 调用 `/api/hook/<channelId>`，需要把该主机名也加入白名单。
 
 Access 只影响 HTTP 管理面；定时签到走 DO alarm，不经过 Access，不受影响。
 
-## 自定义域名
+## 自定义域名（登录前置）
 
 Worker → **Settings → Domains & Routes → Add → Custom Domain**，
 填一个在你 Cloudflare 里的域名（如 `checkin.example.com`）即可，证书自动签发。
 
+**管理界面登录、`/api/version` 版本检查、Turnstile 都使用自定义域名。**
+`*.workers.dev` 只放行精确匹配的 `/api/hook/<channelId>`，包括 `/`、`/api/state`、`/api/version`、
+`/api/hook/`、`/api/hook/a/b` 在内的其余路径全部返回 403，不能作为登录入口。
+
 > **必须通过 HTTPS 访问**：登录 Cookie 恒带 `Secure` 标记，纯 HTTP 的反向代理 / 内网地址
-> 浏览器不会保存 Cookie，表现为登录成功但仍未登录。自定义域名或 `*.workers.dev` 都是 HTTPS，不受影响。
+> 浏览器不会保存 Cookie，表现为登录成功但仍未登录。自定义域名部署在 Cloudflare 上自动提供 HTTPS。
 
 ---
 
@@ -309,8 +316,10 @@ npx wrangler secret put ADMIN_PASSWORD   # 之后再设口令，不会动脚本
 
 ## 确认线上跑的是哪一版
 
+请使用自定义域名查询（`*.workers.dev` 只放行 `/api/hook/<channelId>`，`/api/version` 会返回 403）：
+
 ```bash
-curl -s https://cf-tg-checkin.<你的子域>.workers.dev/api/version
+curl -s https://checkin.example.com/api/version
 # {"version":"0.19.2","commit":"e0d50af","buildId":"2026-10-25T01:51:59Z","worker":"cf-tg-checkin"}
 ```
 

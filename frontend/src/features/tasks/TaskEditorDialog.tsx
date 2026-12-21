@@ -1,10 +1,10 @@
 import { Children, createElement, useEffect, useRef, useState, type InputHTMLAttributes, type ReactNode } from "react";
+import { refreshState } from "@/app/actions";
 import { api } from "@/app/api";
 import { closeModal, copyText, openModal, toast, withLoading } from "@/app/feedback";
 import { peerKindLabel, targetLabel } from "@/app/format";
 import { Icon } from "@/app/icons";
-import { useAppState } from "@/app/store";
-import type { Task, TaskSchedule, TaskStep, Target, TaskTemplate } from "@/app/types";
+import type { Task, TaskSchedule, TaskStep, Target, TemplatePackage } from "@/app/types";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
@@ -22,12 +22,22 @@ import {
 } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
+import { buildRetryPolicyPayload } from "./retry";
 import { taskGroupNames } from "./group";
 import {
-  removeTemplate,
-  saveTemplateFromCommand,
-  TASK_TEMPLATES,
-  type TaskTemplateDef,
+  buildExtractRulesPayload,
+  defaultExtractRule,
+  EXTRACT_PRESETS,
+  extractRuleDrafts,
+  fromExtractRule,
+  ruleFromPreset,
+  testExtractRule,
+  type ExtractRuleModel,
+} from "./extract";
+import {
+  deleteTemplate,
+  refreshTemplateLibrary,
+  useTemplateLibrary,
 } from "./templates";
 
 const STEP_TYPES = [
@@ -36,6 +46,37 @@ const STEP_TYPES = [
   { value: "click", label: "点击按钮" },
   { value: "number", label: "发送数字" },
   { value: "wait", label: "等待" },
+  { value: "branch", label: "条件" },
+];
+
+const MAX_BRANCH_STEPS = 5;
+
+const BRANCH_CONDITIONS = [
+  { value: "contains", label: "回复包含" },
+  { value: "notContains", label: "回复不包含" },
+  { value: "regex", label: "回复匹配正则" },
+  { value: "buttonExists", label: "当前按钮包含" },
+];
+
+const BRANCH_ACTIONS = [
+  { value: "stop-ok", label: "判成功并停止" },
+  { value: "stop-fail", label: "判失败并停止" },
+  { value: "click", label: "点指定按钮后继续" },
+  { value: "send", label: "发指定文本后继续" },
+  { value: "retry-task", label: "稍后重试整任务" },
+  { value: "skip-next", label: "跳过下一步" },
+];
+
+const DEFAULT_RETRY_ON = ["timeout", "no-reply", "button-missing", "busy"];
+const RETRY_ON_OPTIONS = [
+  { value: "timeout", label: "超时" },
+  { value: "no-reply", label: "无回复" },
+  { value: "button-missing", label: "按钮缺失" },
+  { value: "busy", label: "繁忙 / FloodWait" },
+  { value: "rejected", label: "被拒绝" },
+  { value: "auth", label: "会话失效" },
+  { value: "config", label: "配置错误" },
+  { value: "any", label: "任意失败（any）" },
 ];
 
 const SCHEDULE_KINDS = [
@@ -77,6 +118,8 @@ interface StepModel {
   column?: number;
   value?: string;
   seconds?: number;
+  when?: { kind: string; value: string };
+  then?: { action: string; text?: string; row?: number; column?: number; _mode?: string };
 }
 
 function defaultStep(type: string): StepModel {
@@ -89,6 +132,8 @@ function defaultStep(type: string): StepModel {
       return { type, value: "" };
     case "wait":
       return { type, seconds: 3 };
+    case "branch":
+      return { type, when: { kind: "contains", value: "" }, then: { action: "stop-ok", text: "" } };
     default:
       return { type: "text", text: "" };
   }
@@ -114,6 +159,32 @@ function fromStep(step: TaskStep | null | undefined): StepModel {
       return { type: "number", value: String(step.value ?? "") };
     case "wait":
       return { type: "wait", seconds: Number(step.seconds) || 0 };
+    case "branch": {
+      const when = step.when || {};
+      const kind =
+        typeof when.contains === "string"
+          ? "contains"
+          : typeof when.notContains === "string"
+            ? "notContains"
+            : typeof when.regex === "string"
+              ? "regex"
+              : typeof when.buttonExists === "string"
+                ? "buttonExists"
+                : "contains";
+      const value = String((when as Record<string, unknown>)[kind] ?? "");
+      const then = step.then || {};
+      return {
+        type: "branch",
+        when: { kind, value },
+        then: {
+          action: String(then.action || "stop-ok"),
+          _mode: then.row !== undefined && then.column !== undefined ? "pos" : "text",
+          text: String(then.text ?? step.text ?? ""),
+          ...((then.row ?? step.row) !== undefined ? { row: Number(then.row ?? step.row) } : {}),
+          ...((then.column ?? step.column) !== undefined ? { column: Number(then.column ?? step.column) } : {}),
+        },
+      };
+    }
     default:
       return { type: "text", text: step.text || "" };
   }
@@ -157,12 +228,39 @@ interface EditorModel {
   stepDelaySeconds: number;
   deleteAfterSeconds: number;
   cleanupPrevious: boolean;
-  autoRetry: boolean;
+  retryEnabled: boolean;
+  retryMaxAttempts: number;
+  retryBackoff: string;
+  retryOn: string[];
+  retryAllowSideEffect: boolean;
+  extractRules: ExtractRuleModel[];
   /** 用户是否手动改过任务名（决定以后目标补全时能不能自动改名） */
   nameTouched: boolean;
   group: string;
   /** 多目标：第一个是主目标，其余放在这里（`|` 分隔） */
   extraTargets: string;
+}
+
+/** 从最近一次运行的详情里抠出最后一条机器人回复原文，作为试算样本 */
+function lastReplyFromDetail(detail: unknown): string {
+  const text = String(detail || "");
+  if (!text) return "";
+  const marker = /收到(?:机器人|用户|群组|频道)回复 #\d+：/g;
+  let lastIndex = -1;
+  let match: RegExpExecArray | null;
+  while ((match = marker.exec(text))) lastIndex = match.index;
+  if (lastIndex < 0) return "";
+  const lines = text.slice(lastIndex).split("\n");
+  const head = lines[0].replace(/^.*?：/, "").trim();
+  if (head) return head;
+  const body: string[] = [];
+  for (let index = 1; index < lines.length; index += 1) {
+    const line = lines[index];
+    if (line.startsWith("  ")) body.push(line.replace(/^  /, ""));
+    else if (!line.trim() && body.length) body.push("");
+    else break;
+  }
+  return body.join("\n").trim();
 }
 
 function buildExtraTargetsFrom(value: string): Target[] {
@@ -230,6 +328,8 @@ function buildScheduleFrom(model: EditorModel): TaskSchedule {
 
 function buildStepsFrom(model: EditorModel): TaskStep[] {
   if (model.steps.length === 0) throw new Error("至少需要一个动作");
+  const branchCount = model.steps.filter((step) => step.type === "branch").length;
+  if (branchCount > MAX_BRANCH_STEPS) throw new Error(`条件步骤最多 ${MAX_BRANCH_STEPS} 个`);
   return model.steps.map((step, index) => {
     const label = `第 ${index + 1} 步`;
     if (step.type === "text") {
@@ -262,6 +362,35 @@ function buildStepsFrom(model: EditorModel): TaskStep[] {
       const seconds = Number(step.seconds);
       if (!Number.isFinite(seconds) || seconds <= 0) throw new Error(`${label}：等待秒数必须大于 0`);
       return { type: "wait", seconds: Math.min(600, seconds) };
+    }
+    if (step.type === "branch") {
+      const whenKind = step.when?.kind || "contains";
+      const rawValue = String(step.when?.value || "");
+      const value = whenKind === "regex" ? rawValue : rawValue.trim();
+      if (!value.trim()) throw new Error(`${label}：请填写条件内容`);
+      const whenField =
+        whenKind === "notContains" ? "notContains" : whenKind === "regex" ? "regex" : whenKind === "buttonExists" ? "buttonExists" : "contains";
+      const action = step.then?.action || "stop-ok";
+      if (!BRANCH_ACTIONS.some((item) => item.value === action)) throw new Error(`${label}：未知的条件动作`);
+      const then: { action: string; text?: string; row?: number; column?: number } = { action };
+      if (action === "click") {
+        if (step.then?._mode === "pos") {
+          const row = clampInt(step.then.row, 0, 99, -1);
+          const column = clampInt(step.then.column, 0, 99, -1);
+          if (row < 0 || column < 0) throw new Error(`${label}：行列必须是 ≥ 0 的整数`);
+          then.row = row;
+          then.column = column;
+        } else {
+          const text = String(step.then?.text || "").trim();
+          if (!text) throw new Error(`${label}：按钮文本不能为空`);
+          then.text = text;
+        }
+      } else if (action === "send") {
+        const text = String(step.then?.text || "").trim();
+        if (!text) throw new Error(`${label}：发送内容不能为空`);
+        then.text = text;
+      }
+      return { type: "branch", when: { [whenField]: value }, then };
     }
     throw new Error(`${label}：未知的动作类型`);
   });
@@ -348,7 +477,8 @@ export interface TaskEditorOptions {
   defaultTarget?: string;
   defaultGroup?: string;
   onSaved?: (task?: unknown) => void | Promise<void>;
-  onApplyTemplate?: (template: TaskTemplateDef) => void;
+  onApplyTemplate?: (template: TemplatePackage) => void;
+  onSaveAsTemplate?: (task: Task) => void;
 }
 
 interface EditorController {
@@ -359,7 +489,8 @@ interface EditorController {
 interface TaskEditorDialogProps extends Required<Pick<TaskEditorOptions, "defaultTarget" | "defaultGroup">> {
   task: Task | null;
   onSaved?: (task?: unknown) => void | Promise<void>;
-  onApplyTemplate?: (template: TaskTemplateDef) => void;
+  onApplyTemplate?: (template: TemplatePackage) => void;
+  onSaveAsTemplate?: (task: Task) => void;
   controller: EditorController;
 }
 
@@ -369,6 +500,7 @@ function TaskEditorDialog({
   defaultGroup,
   onSaved,
   onApplyTemplate,
+  onSaveAsTemplate,
   controller,
 }: TaskEditorDialogProps) {
   const isEdit = Boolean(task && task.id);
@@ -419,7 +551,32 @@ function TaskEditorDialog({
       stepDelaySeconds: task?.stepDelaySeconds ?? 3,
       deleteAfterSeconds: task?.deleteAfterSeconds ?? 0,
       cleanupPrevious: task ? Boolean(task.cleanupPrevious) : true,
-      autoRetry: task ? Boolean(task.autoRetry) : false,
+      ...(() => {
+        const policy =
+          task?.retryPolicy ??
+          (task?.autoRetry
+            ? {
+                maxAttempts: 2,
+                backoffMinutes: [0],
+                retryOn: ["any"],
+                allowSideEffectRetry: true,
+              }
+            : null);
+        return {
+          retryEnabled: Boolean(policy && Number(policy.maxAttempts ?? 1) > 1),
+          retryMaxAttempts: Number(policy?.maxAttempts ?? 3),
+          retryBackoff: (policy?.backoffMinutes?.length ? policy.backoffMinutes : [5, 15, 45]).join(","),
+          retryOn: policy?.retryOn?.length ? [...policy.retryOn] : [...DEFAULT_RETRY_ON],
+          retryAllowSideEffect: Boolean(
+            policy?.allowSideEffectRetry === true ||
+              (task?.autoRetry && !task?.retryPolicy),
+          ),
+        };
+      })(),
+      extractRules: (() => {
+        const sample = lastReplyFromDetail(task?.lastDetail);
+        return (task?.extractRules ?? []).map((rule) => fromExtractRule(rule, sample));
+      })(),
       nameTouched: task ? task.nameAuto === false : false,
       group: currentGroup,
       extraTargets: initialExtraTargets,
@@ -442,6 +599,9 @@ function TaskEditorDialog({
   const [targetMessage, setTargetMessage] = useState("");
   const [command, setCommand] = useState("");
   const [commandText, setCommandText] = useState("填写目标与动作后自动生成");
+  const [commandHint, setCommandHint] = useState("");
+  const [extractTests, setExtractTests] = useState<Record<string, { ok: boolean; text: string }>>({});
+  const [extractTesting, setExtractTesting] = useState<string>("");
 
   const targetInputRef = useRef<HTMLInputElement>(null);
   const groupNewRef = useRef<HTMLInputElement>(null);
@@ -449,14 +609,12 @@ function TaskEditorDialog({
   const nameInputRef = useRef<HTMLInputElement>(null);
   const commandSeqRef = useRef(0);
 
-  const serverTemplates = useAppState((state) => state.data?.settings?.templates);
-  const customTemplates = Array.isArray(serverTemplates)
-    ? serverTemplates.filter((item): item is TaskTemplate => Boolean(item && item.command))
-    : [];
-  const templates: TaskTemplateDef[] = [
-    ...TASK_TEMPLATES,
-    ...customTemplates.map((item) => ({ ...item, custom: true })),
-  ];
+  const templateLibrary = useTemplateLibrary();
+  const allTemplates: TemplatePackage[] = [...templateLibrary.mine, ...templateLibrary.catalog];
+  const templates = allTemplates.slice(0, 8);
+  useEffect(() => {
+    if (!isEdit) void refreshTemplateLibrary();
+  }, [isEdit]);
 
   const setField = <K extends keyof EditorModel>(key: K, value: EditorModel[K]) => {
     setModel((current) => ({ ...current, [key]: value }));
@@ -490,6 +648,71 @@ function TaskEditorDialog({
   const removeStep = (index: number) => {
     setModel((current) => ({ ...current, steps: current.steps.filter((_, i) => i !== index) }));
   };
+
+  const addExtractRule = (rule: ExtractRuleModel) => {
+    setModel((current) => {
+      if (current.extractRules.length >= 8) return current;
+      return { ...current, extractRules: [...current.extractRules, rule] };
+    });
+  };
+
+  const updateExtractRule = (index: number, patch: Partial<ExtractRuleModel>) => {
+    setModel((current) => ({
+      ...current,
+      extractRules: current.extractRules.map((rule, i) => (i === index ? { ...rule, ...patch } : rule)),
+    }));
+  };
+
+  const updateExtractAlert = (index: number, patch: Partial<ExtractRuleModel["alert"]>) => {
+    setModel((current) => ({
+      ...current,
+      extractRules: current.extractRules.map((rule, i) =>
+        i === index ? { ...rule, alert: { ...rule.alert, ...patch } } : rule,
+      ),
+    }));
+  };
+
+  const removeExtractRule = (index: number) => {
+    setModel((current) => {
+      const removed = current.extractRules[index];
+      if (removed) {
+        setExtractTests((previous) => {
+          if (!(removed.id in previous)) return previous;
+          const next = { ...previous };
+          delete next[removed.id];
+          return next;
+        });
+      }
+      return { ...current, extractRules: current.extractRules.filter((_, i) => i !== index) };
+    });
+  };
+
+  const applyExtractPreset = (index: number, presetName: string) => {
+    const preset = EXTRACT_PRESETS.find((item) => item.name === presetName);
+    if (!preset) return;
+    updateExtractRule(index, {
+      name: preset.name,
+      kind: preset.kind,
+      pattern: preset.pattern,
+      unit: preset.unit,
+    });
+  };
+
+  async function runExtractTest(rule: ExtractRuleModel) {
+    setExtractTesting(rule.id);
+    setModel((current) => ({
+      ...current,
+      extractRules: current.extractRules.map((item) =>
+        item.id === rule.id ? { ...item, sampleAuto: false } : item,
+      ),
+    }));
+    const result = await testExtractRule(rule, rule.sample);
+    setExtractTests((previous) => ({
+      ...previous,
+      [rule.id]: { ok: result.matched, text: result.message },
+    }));
+    setExtractTesting("");
+  }
 
   async function doResolve(event: React.MouseEvent<HTMLButtonElement>) {
     const query = targetQueryCleanOf(model.targetQuery);
@@ -528,10 +751,12 @@ function TaskEditorDialog({
         .split(/[,，、\n]+/)
         .map((item) => item.trim())
         .filter(Boolean),
+      extractRules: extractRuleDrafts(m.extractRules),
       timeoutSeconds: clampInt(m.timeoutSeconds, 5, 90, 30),
       stepDelaySeconds: clampInt(m.stepDelaySeconds, 0, 60, 3),
       deleteAfterSeconds: clampInt(m.deleteAfterSeconds, 0, 3600, 0),
       cleanupPrevious: Boolean(m.cleanupPrevious),
+      retryPolicy: buildRetryPolicyPayload(m),
       group: String(m.group || "").trim() || undefined,
       threadId: null,
       source: "ui",
@@ -542,13 +767,18 @@ function TaskEditorDialog({
     const seq = ++commandSeqRef.current;
     try {
       const payload = buildCommandPayload(m);
-      const res = await api<{ command?: string }>("/api/command", { method: "POST", body: payload });
+      const res = await api<{ command?: string; hint?: string | null }>("/api/command", {
+        method: "POST",
+        body: payload,
+      });
       if (seq !== commandSeqRef.current) return;
       const text = String(res.command || "");
       setCommand(text);
+      setCommandHint(String(res.hint || ""));
       setCommandText(text || "（还不能生成：检查目标和动作）");
     } catch (error) {
       if (seq !== commandSeqRef.current) return;
+      setCommandHint("");
       setCommandText(`（暂时无法生成：${(error as Error).message || "草稿不完整"}）`);
     }
   }
@@ -587,6 +817,8 @@ function TaskEditorDialog({
         const extraTargets = buildExtraTargetsFrom(model.extraTargets);
         const schedule = buildScheduleFrom(model);
         const steps = buildStepsFrom(model);
+        const extractRules = await buildExtractRulesPayload(model.extractRules);
+        const retryPolicy = buildRetryPolicyPayload(model);
         const keywords = String(model.successKeywords || "")
           .split(/[,，、\n]+/)
           .map((item) => item.trim())
@@ -601,11 +833,13 @@ function TaskEditorDialog({
           schedule,
           steps,
           successKeywords: keywords,
+          extractRules,
           timeoutSeconds: clampInt(model.timeoutSeconds, 5, 90, 30),
           stepDelaySeconds: clampInt(model.stepDelaySeconds, 0, 60, 3),
           deleteAfterSeconds: clampInt(model.deleteAfterSeconds, 0, 3600, 0),
           cleanupPrevious: Boolean(model.cleanupPrevious),
-          autoRetry: Boolean(model.autoRetry),
+          autoRetry: false,
+          retryPolicy,
           group: String(model.group ?? currentGroup).trim(),
         };
         if (task && task.threadId) payload.threadId = task.threadId;
@@ -640,6 +874,9 @@ function TaskEditorDialog({
 
   function renderTargetState() {
     const query = targetQueryCleanOf(model.targetQuery);
+    const threadMatch = /#(\d{1,12})$/.exec(model.targetQuery.trim());
+    const queryThreadId = threadMatch && Number(threadMatch[1]) > 0 ? Number(threadMatch[1]) : null;
+    const resolvedThreadId = model.resolved?.threadId && model.resolved.threadId > 0 ? model.resolved.threadId : null;
     if (!query) {
       return (
         <p className="field-hint">
@@ -655,6 +892,9 @@ function TaskEditorDialog({
         <div className="resolved-chip">
           <Icon name="check" size={14} />
           <span>{targetLabel(model.resolved)}</span>
+          {resolvedThreadId || queryThreadId ? (
+            <span className="tag">{`话题 ${resolvedThreadId || queryThreadId}`}</span>
+          ) : null}
           {peerKind ? <span className={`tag tag-peer is-${peerKind}`}>{peerKindLabel(peerKind)}</span> : null}
           {model.resolved.kind ? (
             <span className="muted small">
@@ -665,9 +905,16 @@ function TaskEditorDialog({
       );
     }
     return (
-      <p className={targetMessage ? "field-hint is-error" : "field-hint"}>
-        {targetMessage || "未解析。保存时会按原值写入目标，服务端发送时再解析。"}
-      </p>
+      <>
+        {queryThreadId ? (
+          <div className="resolved-chip">
+            <span className="tag">{`话题 ${queryThreadId}`}</span>
+          </div>
+        ) : null}
+        <p className={targetMessage ? "field-hint is-error" : "field-hint"}>
+          {targetMessage || "未解析。保存时会按原值写入目标，服务端发送时再解析。"}
+        </p>
+      </>
     );
   }
 
@@ -834,6 +1081,7 @@ function TaskEditorDialog({
                     className="input"
                     id={fieldId(`${prefix}-row`)}
                     min="0"
+                    max="99"
                     step="1"
                     value={step.row ?? 0}
                     onChange={(row) => updateStep(index, { row })}
@@ -848,6 +1096,7 @@ function TaskEditorDialog({
                     className="input"
                     id={fieldId(`${prefix}-column`)}
                     min="0"
+                    max="99"
                     step="1"
                     value={step.column ?? 0}
                     onChange={(column) => updateStep(index, { column })}
@@ -911,7 +1160,383 @@ function TaskEditorDialog({
         />
       );
     }
+    if (step.type === "branch") {
+      const when = step.when ?? { kind: "contains", value: "" };
+      const then = step.then ?? { action: "stop-ok", text: "" };
+      return (
+        <>
+          <div className="input-row">
+            <span className="field-label">如果</span>
+            <Select
+              value={when.kind}
+              onValueChange={(kind) => updateStep(index, { when: { ...when, kind } })}
+            >
+              <SelectTrigger className="step-type" aria-label={`第 ${index + 1} 步的条件类型`}>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {BRANCH_CONDITIONS.map((item) => (
+                  <SelectItem key={item.value} value={item.value}>
+                    {item.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <Input
+              aria-label={`第 ${index + 1} 步的条件内容`}
+              value={when.value}
+              placeholder={
+                when.kind === "regex"
+                  ? "^已签到"
+                  : when.kind === "buttonExists"
+                    ? "每日签到"
+                    : "已签到"
+              }
+              spellCheck={false}
+              onChange={(event) => updateStep(index, { when: { ...when, value: event.target.value } })}
+            />
+          </div>
+          <div className="input-row">
+            <span className="field-label">就</span>
+            <Select
+              value={then.action}
+              onValueChange={(next) => updateStep(index, { then: { ...then, action: next } })}
+            >
+              <SelectTrigger className="step-type" aria-label={`第 ${index + 1} 步的条件动作`}>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {BRANCH_ACTIONS.map((item) => (
+                  <SelectItem key={item.value} value={item.value}>
+                    {item.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+          {then.action === "click" ? (
+            <>
+              <Field
+                id={fieldId(`${prefix}-branch-click-mode`)}
+                label="按钮定位方式"
+                control={
+                  <Select
+                    value={then._mode === "pos" ? "pos" : "text"}
+                    onValueChange={(_mode) =>
+                      updateStep(index, {
+                        then: {
+                          ...then,
+                          _mode,
+                          ...(_mode === "pos"
+                            ? { row: then.row ?? 0, column: then.column ?? 0 }
+                            : {}),
+                        },
+                      })
+                    }
+                  >
+                    <SelectTrigger id={fieldId(`${prefix}-branch-click-mode`)}>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="text">按按钮文本</SelectItem>
+                      <SelectItem value="pos">按行列位置</SelectItem>
+                    </SelectContent>
+                  </Select>
+                }
+              />
+              {then._mode === "pos" ? (
+                <FieldRow>
+                  <Field
+                    id={fieldId(`${prefix}-branch-row`)}
+                    label="行（从 0 开始）"
+                    control={
+                      <NumberInput
+                        className="input"
+                        id={fieldId(`${prefix}-branch-row`)}
+                        min="0"
+                        max="99"
+                        step="1"
+                        value={then.row ?? 0}
+                        onChange={(row) => updateStep(index, { then: { ...then, row } })}
+                      />
+                    }
+                  />
+                  <Field
+                    id={fieldId(`${prefix}-branch-column`)}
+                    label="列（从 0 开始）"
+                    control={
+                      <NumberInput
+                        className="input"
+                        id={fieldId(`${prefix}-branch-column`)}
+                        min="0"
+                        max="99"
+                        step="1"
+                        value={then.column ?? 0}
+                        onChange={(column) => updateStep(index, { then: { ...then, column } })}
+                      />
+                    }
+                  />
+                </FieldRow>
+              ) : (
+                <Field
+                  id={fieldId(`${prefix}-branch-click-text`)}
+                  label="按钮文本"
+                  control={
+                    <Input
+                      id={fieldId(`${prefix}-branch-click-text`)}
+                      value={then.text ?? ""}
+                      placeholder="关注频道"
+                      onChange={(event) => updateStep(index, { then: { ...then, text: event.target.value } })}
+                    />
+                  }
+                  hint="按按钮文字定位：优先完全一致，其次包含匹配；像「0,1」这样的文本会自动加引号。"
+                />
+              )}
+            </>
+          ) : null}
+          {then.action === "send" ? (
+            <Field
+              id={fieldId(`${prefix}-branch-send-text`)}
+              label="发送内容"
+              control={
+                <Input
+                  id={fieldId(`${prefix}-branch-send-text`)}
+                  value={then.text ?? ""}
+                  placeholder="已关注"
+                  onChange={(event) => updateStep(index, { then: { ...then, text: event.target.value } })}
+                />
+              }
+            />
+          ) : null}
+          <p className="field-hint">
+            条件看「上一步回复 + 当前按钮」；没有上一步回复按不命中处理并记日志。单任务最多 {MAX_BRANCH_STEPS} 个条件，不能嵌套。
+          </p>
+        </>
+      );
+    }
     return null;
+  }
+
+  function renderExtractRule(rule: ExtractRuleModel, index: number) {
+    const prefix = `extract-${index}`;
+    const matchedPreset = EXTRACT_PRESETS.find(
+      (preset) =>
+        preset.name === rule.name.trim() && preset.kind === rule.kind && preset.pattern === rule.pattern,
+    );
+    const testState = extractTests[rule.id];
+    return (
+      <div key={rule.id} className="step" data-index={String(index)}>
+        <div className="step-head">
+          <span className="step-index">{String(index + 1)}</span>
+          <span className="tag">{`规则 ${index + 1}`}</span>
+          <div className="step-tools">
+            <Button
+              variant="icon"
+              size="xs"
+              className="is-danger"
+              type="button"
+              title={`删除规则 ${index + 1}`}
+              aria-label={`删除规则 ${index + 1}`}
+              onClick={() => removeExtractRule(index)}
+            >
+              <Icon name="trash" size={14} />
+            </Button>
+          </div>
+        </div>
+        <div className="step-fields">
+          <FieldRow>
+            <Field
+              id={fieldId(`${prefix}-name`)}
+              label="规则名称"
+              control={
+                <Input
+                  id={fieldId(`${prefix}-name`)}
+                  value={rule.name}
+                  maxLength={40}
+                  placeholder="积分"
+                  onChange={(event) => updateExtractRule(index, { name: event.target.value })}
+                />
+              }
+            />
+            <Field
+              id={fieldId(`${prefix}-preset`)}
+              label="预设"
+              control={
+                <Select
+                  value={matchedPreset ? matchedPreset.name : "__custom"}
+                  onValueChange={(value) => {
+                    if (value !== "__custom") applyExtractPreset(index, value);
+                  }}
+                >
+                  <SelectTrigger id={fieldId(`${prefix}-preset`)}>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="__custom">自定义</SelectItem>
+                    {EXTRACT_PRESETS.map((preset) => (
+                      <SelectItem key={preset.name} value={preset.name}>
+                        {preset.name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              }
+            />
+          </FieldRow>
+          <FieldRow>
+            <Field
+              id={fieldId(`${prefix}-kind`)}
+              label="类型"
+              control={
+                <Select
+                  value={rule.kind}
+                  onValueChange={(kind) =>
+                    updateExtractRule(index, { kind: kind === "text" ? "text" : "number" })
+                  }
+                >
+                  <SelectTrigger id={fieldId(`${prefix}-kind`)}>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="number">数字</SelectItem>
+                    <SelectItem value="text">文本</SelectItem>
+                  </SelectContent>
+                </Select>
+              }
+            />
+            <Field
+              id={fieldId(`${prefix}-unit`)}
+              label="单位（可选）"
+              control={
+                <Input
+                  id={fieldId(`${prefix}-unit`)}
+                  value={rule.unit}
+                  maxLength={10}
+                  placeholder="分"
+                  onChange={(event) => updateExtractRule(index, { unit: event.target.value })}
+                />
+              }
+            />
+          </FieldRow>
+          <Field
+            id={fieldId(`${prefix}-pattern`)}
+            label="正则表达式（捕获组 1 为值）"
+            control={
+              <Input
+                id={fieldId(`${prefix}-pattern`)}
+                className="code-input"
+                value={rule.pattern}
+                maxLength={200}
+                placeholder="当前积分[：:]\\s*([\\d,]+)"
+                spellCheck={false}
+                onChange={(event) => updateExtractRule(index, { pattern: event.target.value })}
+              />
+            }
+            hint={matchedPreset?.hint || "最多 200 字符；输入最多截断 4000 字符；不允许反向引用与嵌套量词。"}
+          />
+          <Field
+            id={fieldId(`${prefix}-sample`)}
+            label="样本试算"
+            control={
+              <Textarea
+                id={fieldId(`${prefix}-sample`)}
+                rows={2}
+                value={rule.sample}
+                placeholder="粘贴机器人回复原文，或使用最近一条回复"
+                onChange={(event) =>
+                  updateExtractRule(index, { sample: event.target.value, sampleAuto: false })
+                }
+              />
+            }
+            hint={
+              rule.sampleAuto && rule.sample
+                ? "已自动填入最近一次回复，仅作预览；修改样本或点击试算后才会参与保存校验。"
+                : undefined
+            }
+          />
+          <div className="input-row">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              loading={extractTesting === rule.id}
+              onClick={() => void runExtractTest(rule)}
+            >
+              <Icon name="play" size={14} />
+              <span>试算</span>
+            </Button>
+            {testState ? (
+              <span className={testState.ok ? "field-hint" : "field-hint is-error"}>
+                {testState.text}
+              </span>
+            ) : (
+              <span className="field-hint">修改或显式试算过的样本会在保存前重新试算，不通过不能保存。</span>
+            )}
+          </div>
+          <div className="stack-sm">
+            <div className="check-row">
+              <Checkbox
+                id={fieldId(`${prefix}-onchange`)}
+                checked={rule.alert.onChange}
+                onCheckedChange={(checked) => updateExtractAlert(index, { onChange: checked === true })}
+              />
+              <Label htmlFor={fieldId(`${prefix}-onchange`)}>
+                值变化时通知（同一规则 1 小时最多一条）
+              </Label>
+            </div>
+            {rule.kind === "number" ? (
+              <>
+                <FieldRow>
+                  <Field
+                    id={fieldId(`${prefix}-above`)}
+                    label="高于（告警）"
+                    control={
+                      <Input
+                        id={fieldId(`${prefix}-above`)}
+                        type="number"
+                        inputMode="decimal"
+                        value={rule.alert.thresholdAbove}
+                        placeholder="不限"
+                        onChange={(event) => updateExtractAlert(index, { thresholdAbove: event.target.value })}
+                      />
+                    }
+                  />
+                  <Field
+                    id={fieldId(`${prefix}-below`)}
+                    label="低于（告警）"
+                    control={
+                      <Input
+                        id={fieldId(`${prefix}-below`)}
+                        type="number"
+                        inputMode="decimal"
+                        value={rule.alert.thresholdBelow}
+                        placeholder="不限"
+                        onChange={(event) => updateExtractAlert(index, { thresholdBelow: event.target.value })}
+                      />
+                    }
+                  />
+                </FieldRow>
+                <Field
+                  id={fieldId(`${prefix}-delta`)}
+                  label="最小变化幅度"
+                  control={
+                    <Input
+                      id={fieldId(`${prefix}-delta`)}
+                      type="number"
+                      inputMode="decimal"
+                      min="0"
+                      value={rule.alert.deltaAtLeast}
+                      placeholder="任意变化"
+                      onChange={(event) => updateExtractAlert(index, { deltaAtLeast: event.target.value })}
+                    />
+                  }
+                />
+              </>
+            ) : null}
+          </div>
+        </div>
+      </div>
+    );
   }
 
   function renderStepRow(step: StepModel, index: number) {
@@ -972,14 +1597,14 @@ function TaskEditorDialog({
             <span className="template-label">套用模板</span>
             {templates.map((template) => {
               const apply = () => onApplyTemplate(template);
-              if (!template.custom) {
+              if (template.source === "builtin") {
                 return (
                   <Button
-                    key={template.id}
+                    key={`${template.source}-${template.id}`}
                     variant="bare"
                     className="chip chip-button"
                     type="button"
-                    title={template.desc}
+                    title={template.description}
                     onClick={apply}
                   >
                     <Icon name="terminal" size={12} />
@@ -988,12 +1613,12 @@ function TaskEditorDialog({
                 );
               }
               return (
-                <span key={template.id} className="chip chip-custom">
+                <span key={`${template.source}-${template.id}`} className="chip chip-custom">
                   <Button
                     variant="bare"
                     className="chip-button"
                     type="button"
-                    title={template.command}
+                    title={template.description}
                     onClick={apply}
                   >
                     <Icon name="terminal" size={12} />
@@ -1005,7 +1630,11 @@ function TaskEditorDialog({
                     type="button"
                     aria-label={`删除模板 ${template.name}`}
                     onClick={() => {
-                      void removeTemplate(template.id).then(() => closeModal());
+                      void deleteTemplate(template.id)
+                        .then(() =>
+                          Promise.all([refreshTemplateLibrary(true), refreshState({ silent: true })]),
+                        )
+                        .catch((error) => toast((error as Error).message || "删除模板失败", { kind: "error" }));
                     }}
                   >
                     <Icon name="x" size={12} />
@@ -1013,6 +1642,10 @@ function TaskEditorDialog({
                 </span>
               );
             })}
+            {!allTemplates.length ? <span className="hint">模板加载中…</span> : null}
+            {allTemplates.length > templates.length ? (
+              <span className="hint">更多模板见任务页「模板」页签</span>
+            ) : null}
           </div>
         ) : null}
         <div className="editor-top">
@@ -1132,6 +1765,9 @@ function TaskEditorDialog({
               </Button>
             </div>
             <div className="target-state">{renderTargetState()}</div>
+            <p className="field-hint">
+              要发到群话题时写成 <code>@群组#12</code>；模板带入的话题会显示为「话题 N」，保存时保留。
+            </p>
             <Field
               id={fieldId("extraTargets")}
               label="其他目标（可选）"
@@ -1175,24 +1811,73 @@ function TaskEditorDialog({
           </div>
           <div className="steps-add">
             <span className="steps-add-label">添加动作</span>
-            {STEP_TYPES.map((type) => (
+            {STEP_TYPES.map((type) => {
+              const branchCount = model.steps.filter((step) => step.type === "branch").length;
+              const disabled = type.value === "branch" && branchCount >= MAX_BRANCH_STEPS;
+              return (
+                <Button
+                  key={type.value}
+                  variant="ghost"
+                  size="xs"
+                  type="button"
+                  disabled={disabled}
+                  title={disabled ? `条件步骤最多 ${MAX_BRANCH_STEPS} 个` : undefined}
+                  onClick={() =>
+                    setModel((current) => ({
+                      ...current,
+                      steps: [...current.steps, defaultStep(type.value)],
+                    }))
+                  }
+                >
+                  <Icon name="plus" size={13} />
+                  <span>{type.label}</span>
+                </Button>
+              );
+            })}
+          </div>
+          <p className="field-hint">
+            {`条件步骤最多 ${MAX_BRANCH_STEPS} 个，展示为「如果回复包含 [已签到]，就 [判成功并停止]」；分支不嵌套。`}
+          </p>
+        </section>
+        <section className="editor-section">
+          <h3 className="editor-section-title">数据提取</h3>
+          <p className="editor-section-desc">
+            从机器人回复里提取数字或文本指标，按目标记录趋势；提取失败只记警告日志，不影响任务成败。
+          </p>
+          {model.extractRules.length === 0 ? (
+            <p className="steps-empty">还没有提取规则。可选一个预设快速开始，或添加自定义规则。</p>
+          ) : null}
+          <div className="steps-list">{model.extractRules.map((rule, index) => renderExtractRule(rule, index))}</div>
+          <div className="steps-add">
+            <span className="steps-add-label">添加规则</span>
+            {EXTRACT_PRESETS.map((preset) => (
               <Button
-                key={type.value}
+                key={preset.name}
                 variant="ghost"
                 size="xs"
                 type="button"
-                onClick={() =>
-                  setModel((current) => ({
-                    ...current,
-                    steps: [...current.steps, defaultStep(type.value)],
-                  }))
-                }
+                disabled={model.extractRules.length >= 8}
+                title={preset.hint}
+                onClick={() => addExtractRule(ruleFromPreset(preset))}
               >
                 <Icon name="plus" size={13} />
-                <span>{type.label}</span>
+                <span>{preset.name}</span>
               </Button>
             ))}
+            <Button
+              variant="ghost"
+              size="xs"
+              type="button"
+              disabled={model.extractRules.length >= 8}
+              onClick={() => addExtractRule(defaultExtractRule())}
+            >
+              <Icon name="plus" size={13} />
+              <span>自定义规则</span>
+            </Button>
           </div>
+          <p className="field-hint">
+            {`最多 8 条规则（当前 ${model.extractRules.length} / 8）；单位与告警属于附属配置，不写入指令，请用导出获取完整配置。`}
+          </p>
         </section>
         <Collapsible className="editor-advanced">
           <CollapsibleTrigger className="editor-advanced-trigger">高级选项</CollapsibleTrigger>
@@ -1271,14 +1956,98 @@ function TaskEditorDialog({
             </div>
             <div className="check-row">
               <Checkbox
-                id={fieldId("auto-retry")}
-                checked={model.autoRetry}
-                onCheckedChange={(autoRetry) => setField("autoRetry", autoRetry === true)}
+                id={fieldId("retry-enabled")}
+                checked={model.retryEnabled}
+                onCheckedChange={(checked) => setField("retryEnabled", checked === true)}
               />
-              <Label htmlFor={fieldId("auto-retry")}>
-                定时执行失败后自动重试一次（会重新执行一遍步骤，命令会再发一次；对重复发送敏感的机器人不要开）
+              <Label htmlFor={fieldId("retry-enabled")}>
+                启用智能重试（失败后按失败分类与退避重新执行整任务）
               </Label>
             </div>
+            {model.retryEnabled ? (
+              <div className="step-fields">
+                <FieldRow>
+                  <Field
+                    id={fieldId("retry-attempts")}
+                    label="总尝试次数（含首次）"
+                    control={
+                      <NumberInput
+                        className="input"
+                        id={fieldId("retry-attempts")}
+                        min="1"
+                        max="10"
+                        step="1"
+                        value={model.retryMaxAttempts}
+                        onChange={(retryMaxAttempts) => setField("retryMaxAttempts", retryMaxAttempts)}
+                      />
+                    }
+                    hint="1 = 不重试；3 = 首次失败后再重试 2 次。"
+                  />
+                  <Field
+                    id={fieldId("retry-backoff")}
+                    label="退避（分钟，逗号分隔）"
+                    control={
+                      <Input
+                        id={fieldId("retry-backoff")}
+                        value={model.retryBackoff}
+                        placeholder="5,15,45"
+                        spellCheck={false}
+                        onChange={(event) => setField("retryBackoff", event.target.value)}
+                      />
+                    }
+                    hint="列表不足时沿用最后一项；0 = 本轮调度内立即再跑（仍受时间预算约束）。"
+                  />
+                </FieldRow>
+                <Field
+                  id={fieldId("retry-on")}
+                  label="重试条件"
+                  control={
+                    <div className="form-row">
+                      {RETRY_ON_OPTIONS.map((option) => {
+                        const id = fieldId(`retry-on-${option.value}`);
+                        const checked = model.retryOn.includes(option.value);
+                        return (
+                          <div className="check-row" key={option.value}>
+                            <Checkbox
+                              id={id}
+                              checked={checked}
+                              onCheckedChange={(next) => {
+                                const enabled = next === true;
+                                setModel((current) => {
+                                  let list = enabled
+                                    ? [...current.retryOn, option.value]
+                                    : current.retryOn.filter((item) => item !== option.value);
+                                  if (enabled && option.value === "any") list = ["any"];
+                                  else if (enabled) list = list.filter((item) => item !== "any");
+                                  return { ...current, retryOn: [...new Set(list)] };
+                                });
+                              }}
+                            />
+                            <Label htmlFor={id}>{option.label}</Label>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  }
+                  hint="只有勾选的失败分类才会自动重试；「任意失败」覆盖全部分类（旧版自动重试会显示为 2 次、退避 0、any、允许副作用重复）。"
+                />
+                <div className="check-row">
+                  <Checkbox
+                    id={fieldId("retry-allow-side-effect")}
+                    checked={model.retryAllowSideEffect}
+                    onCheckedChange={(checked) =>
+                      setField("retryAllowSideEffect", checked === true)
+                    }
+                  />
+                  <Label htmlFor={fieldId("retry-allow-side-effect")}>
+                    允许已产生副作用的失败也自动重试（可能重复发送消息或重复点击按钮）
+                  </Label>
+                </div>
+                <p className="field-hint">
+                  默认关闭：已成功发出文本或尝试点击按钮的失败不自动重试，除非任务含「条件 → 判成功并停止」或配置了成功关键词作为幂等兜底。开启后存在重复副作用风险，仅在任务本身幂等时使用（旧版 autoRetry 迁移默认开启）。
+                </p>
+              </div>
+            ) : null}
           </CollapsibleContent>
         </Collapsible>
       </div>
@@ -1290,7 +2059,7 @@ function TaskEditorDialog({
           type="button"
           onClick={async () => {
             const text = command;
-            if (text) await copyText(text, "指令已复制");
+            if (text) await copyText(text, commandHint ? `指令已复制。${commandHint}` : "指令已复制");
           }}
         >
           <Icon name="copy" size={14} />
@@ -1300,19 +2069,24 @@ function TaskEditorDialog({
           size="sm"
           type="button"
           onClick={() => {
-            void saveTemplateFromCommand(model.name.trim() || "我的模板", command);
+            if (isEdit && task?.id) {
+              onSaveAsTemplate?.(task);
+              return;
+            }
+            toast("先保存任务，再到任务卡片菜单存为模板", { kind: "info" });
           }}
         >
           <Icon name="plus" size={14} />
           <span>存为模板</span>
         </Button>
       </div>
+      {commandHint ? <p className="field-hint">{commandHint}</p> : null}
     </div>
   );
 }
 
 export function openTaskEditor(options: TaskEditorOptions = {}): void {
-  const { task = null, defaultTarget = "", defaultGroup = "", onSaved, onApplyTemplate } = options;
+  const { task = null, defaultTarget = "", defaultGroup = "", onSaved, onApplyTemplate, onSaveAsTemplate } = options;
   const isEdit = Boolean(task && task.id);
   const controller: EditorController = { save: () => {}, cancel: () => {} };
   openModal({
@@ -1325,6 +2099,7 @@ export function openTaskEditor(options: TaskEditorOptions = {}): void {
       defaultGroup,
       onSaved,
       onApplyTemplate,
+      onSaveAsTemplate,
       controller,
     }),
     footer: createElement(

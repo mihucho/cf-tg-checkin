@@ -119,6 +119,29 @@ test("decideRun：lastRunSource 缺省时按定时执行处理", () => {
   assert.equal(decideRun(task, now, TZ).reason, "already-ran-today");
 });
 
+test("decideRun：retry 选项跳过 already-ran-today / too-soon，但仍检查 enabled", () => {
+  const alreadyRan = makeTask({
+    schedule: { kind: "daily", time: "09:00", jitterSeconds: 0 },
+    nextRunAt: now + 3600_000,
+    lastRunAt: local(2026, 10, 24, 9, 0),
+    lastRunSource: "auto",
+  });
+  assert.equal(decideRun(alreadyRan, now, TZ).run, false);
+  assert.equal(decideRun(alreadyRan, now, TZ, { retry: true }).run, true);
+
+  const tooSoon = makeTask({
+    schedule: { kind: "interval", intervalMinutes: 1, jitterSeconds: 0 },
+    nextRunAt: now + 60_000,
+    lastRunAt: now - 1_000,
+  });
+  assert.equal(decideRun(tooSoon, now, TZ, { retry: true }).run, true);
+
+  const disabled = makeTask({ enabled: false });
+  const decision = decideRun(disabled, now, TZ, { retry: true });
+  assert.equal(decision.run, false);
+  assert.equal(decision.reason, "disabled");
+});
+
 /* ---------- 链式重试 ---------- */
 
 function runLog(taskId: number | null, ok: boolean): LogEntry {

@@ -1,0 +1,30 @@
+{
+  "schema": "cf-tg-checkin/template@1",
+  "id": "retry-smart-checkin",
+  "name": "带智能重试的签到",
+  "description": "发送 /start 后点击「签到」，遇到无回复或繁忙按 5/15/45 分钟退避重试",
+  "author": "example",
+  "version": "1.0.0",
+  "minAppVersion": "0.26.0",
+  "category": "签到",
+  "tags": ["重试", "按钮"],
+  "variables": [
+    { "key": "time", "label": "签到时间", "default": "09:00" }
+  ],
+  "task": {
+    "name": "带智能重试的签到",
+    "targetHint": "@example_bot",
+    "schedule": { "kind": "daily", "time": "{{time}}" },
+    "steps": [
+      { "type": "text", "text": "/start" },
+      { "type": "click", "text": "签到" }
+    ],
+    "successKeywords": ["签到成功"],
+    "retryPolicy": {
+      "maxAttempts": 3,
+      "backoffMinutes": [5, 15, 45],
+      "retryOn": ["timeout", "no-reply", "button-missing", "busy"],
+      "allowSideEffectRetry": false
+    }
+  }
+}

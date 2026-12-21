@@ -3,6 +3,7 @@ import { closeModal, confirmDialog, copyText, toast, withLoading } from "@/app/f
 import { setServerNow } from "@/app/format";
 import { getState, setState, type View } from "@/app/store";
 import { initTheme } from "@/app/theme";
+import { clearTemplateLibraryCache } from "@/features/tasks/templates";
 import type {
   AppData,
   BuildInfo,
@@ -78,6 +79,7 @@ export async function initApp(): Promise<void> {
   setUnauthorizedHandler(() => {
     const needsSetup = Boolean(getState().session?.needsSetup);
     clearTurnstileToken();
+    clearTemplateLibraryCache();
     closeModal(true);
     setState({
       phase: "login",
@@ -295,6 +297,7 @@ export async function loginWithPassword(
       }
       await api("/api/login", { method: "POST", body: payload, auth: false });
       clearTurnstileToken();
+      clearTemplateLibraryCache();
       setState({
         session: { authenticated: true, needsSetup: false },
         logs: null,
@@ -358,6 +361,7 @@ export async function onLogout(button?: Element | null): Promise<void> {
       }
     }
     clearTurnstileToken();
+    clearTemplateLibraryCache();
     closeModal(true);
     setState({
       phase: "login",

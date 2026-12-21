@@ -168,16 +168,6 @@ export function LogsPage() {
 
   const filters = (
     <div className={`card lg-toolbar${filtersExpanded ? " is-expanded" : " is-collapsed"}`}>
-      <Input
-        icon={<Icon name="search" size={15} />}
-        wrapClassName="lg-search"
-        id="log-search"
-        type="search"
-        placeholder="搜索日志内容…"
-        aria-label="搜索日志"
-        value={searchText}
-        onChange={handleSearchChange}
-      />
       <SlidingTabs
         className="lg-seg"
         indicatorClassName="lg-seg-indicator"
@@ -235,6 +225,16 @@ export function LogsPage() {
       <span className="lg-total num" id="log-total">
         {totalKnown ? `共 ${state.logsTotal} 条` : "共 — 条"}
       </span>
+      <Input
+        icon={<Icon name="search" size={15} />}
+        wrapClassName="lg-search"
+        id="log-search"
+        type="search"
+        placeholder="搜索日志内容…"
+        aria-label="搜索日志"
+        value={searchText}
+        onChange={handleSearchChange}
+      />
       <Button
         variant="icon"
         className="m-filter-toggle"

@@ -1,0 +1,23 @@
+{
+  "schema": "cf-tg-checkin/template@1",
+  "id": "number-keypad-checkin",
+  "name": "数字键盘签到",
+  "description": "按数字菜单依次发送 1、等待后发送 2 完成签到",
+  "author": "example",
+  "version": "1.0.0",
+  "minAppVersion": "0.24.0",
+  "category": "签到",
+  "tags": ["数字", "键盘"],
+  "variables": [],
+  "task": {
+    "name": "数字键盘签到",
+    "targetHint": "@example_bot",
+    "schedule": { "kind": "daily", "time": "08:00" },
+    "steps": [
+      { "type": "number", "value": "1" },
+      { "type": "wait", "seconds": 2 },
+      { "type": "number", "value": "2" }
+    ],
+    "successKeywords": ["签到成功"]
+  }
+}

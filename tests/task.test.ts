@@ -130,8 +130,20 @@ test("taskFingerprint：同目标/调度/动作/话题 → 相同；任一项不
     taskFingerprint({ ...base, schedule: { kind: "daily", time: "10:30" } }),
   );
   assert.notEqual(taskFingerprint(base), taskFingerprint({ ...base, steps: [{ type: "text", text: "打卡" }] }));
-  // autoRetry 不参与指纹：触发配置重发 / 导入必须稳定命中已有任务防连发
-  assert.equal(taskFingerprint(base), taskFingerprint({ ...base, autoRetry: true }));
+  // 重试策略属于可执行配置：旧 autoRetry 归一化映射为 allowSideEffectRetry=true 的策略后同样参与指纹
+  assert.notEqual(taskFingerprint(base), taskFingerprint({ ...base, autoRetry: true }));
+  assert.equal(
+    taskFingerprint({ ...base, autoRetry: true }),
+    taskFingerprint({
+      ...base,
+      retryPolicy: { maxAttempts: 2, backoffMinutes: [0], retryOn: ["any"], allowSideEffectRetry: true },
+    }),
+  );
+  assert.notEqual(
+    taskFingerprint({ ...base, autoRetry: true }),
+    taskFingerprint({ ...base, retryPolicy: { maxAttempts: 2, backoffMinutes: [0], retryOn: ["any"] } }),
+    "同数值但默认不拦副作用的行为不同，指纹应不同",
+  );
   // 目标用 username 兜底（大小写不敏感）
   assert.equal(
     taskFingerprint({ ...base, target: { kind: "user", id: "9", username: "BOT" } }),

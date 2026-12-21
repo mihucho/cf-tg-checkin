@@ -1,0 +1,31 @@
+{
+  "schema": "cf-tg-checkin/template@1",
+  "id": "multi-button-reward",
+  "name": "多按钮领取奖励",
+  "description": "窗口时间内依次点击「每日任务」和「领取奖励」，并用条件步骤确认领取成功",
+  "author": "example",
+  "version": "1.0.0",
+  "minAppVersion": "0.26.0",
+  "category": "签到",
+  "tags": ["窗口", "按钮", "条件"],
+  "variables": [
+    { "key": "start", "label": "窗口开始", "default": "08:30" },
+    { "key": "end", "label": "窗口结束", "default": "09:30" }
+  ],
+  "task": {
+    "name": "多按钮领取奖励",
+    "targetHint": "@example_bot",
+    "schedule": { "kind": "window", "time": "{{start}}", "windowEnd": "{{end}}" },
+    "steps": [
+      { "type": "text", "text": "/start" },
+      { "type": "click", "text": "每日任务" },
+      { "type": "click", "text": "领取奖励" },
+      {
+        "type": "branch",
+        "when": { "contains": "领取成功" },
+        "then": { "action": "stop-ok" }
+      }
+    ],
+    "successKeywords": ["领取成功"]
+  }
+}

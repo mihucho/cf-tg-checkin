@@ -1,6 +1,49 @@
 /** 共享类型：前端契约见 docs/API.md */
 
-export type StepType = "text" | "random" | "click" | "number" | "wait";
+export type StepType = "text" | "random" | "click" | "number" | "wait" | "branch";
+
+export type BranchAction = "stop-ok" | "stop-fail" | "click" | "send" | "retry-task" | "skip-next";
+
+/** 条件步骤的判定条件：有且只有一项生效 */
+export interface BranchWhen {
+  contains?: string;
+  notContains?: string;
+  regex?: string;
+  buttonExists?: string;
+}
+
+/** 条件步骤命中后执行的动作；text 同时用于 click 的按钮文本与 send 的发送内容 */
+export interface BranchThen {
+  action: BranchAction;
+  text?: string;
+  row?: number;
+  column?: number;
+}
+
+export type FailureKind =
+  | "timeout"
+  | "no-reply"
+  | "button-missing"
+  | "busy"
+  | "rejected"
+  | "auth"
+  | "config";
+
+export type RetryOn = FailureKind | "any";
+
+export interface RetryPolicy {
+  /** 总尝试次数（含首次执行） */
+  maxAttempts: number;
+  /** 每次重试前的等待分钟数，按 retry_attempt 取值，列表不足时沿用最后一项 */
+  backoffMinutes: number[];
+  /** 哪些失败分类允许自动重试；any 表示全部 */
+  retryOn: RetryOn[];
+  /**
+   * 是否允许已产生副作用的失败自动重试（默认 false）。
+   * 旧 autoRetry=true 服务端迁移时置为 true；显式策略/DSL 可主动开启，存在重复发送/操作风险。
+   */
+  allowSideEffectRetry?: boolean;
+}
 
 export interface Step {
   type: StepType;
@@ -15,6 +58,10 @@ export interface Step {
   value?: string;
   /** wait 用 */
   seconds?: number;
+  /** branch 条件 */
+  when?: BranchWhen;
+  /** branch 命中后的动作 */
+  then?: BranchThen;
 }
 
 export type TargetKind = "user" | "chat" | "channel";
@@ -50,6 +97,29 @@ export interface Schedule {
   jitterSeconds?: number;
 }
 
+export type ExtractKind = "number" | "text";
+
+export interface ExtractAlert {
+  /** 指标值变化时通知（数字可按 deltaAtLeast 过滤小幅波动） */
+  onChange: boolean;
+  /** 数字大于该值告警（null = 不启用） */
+  thresholdAbove: number | null;
+  /** 数字小于该值告警（null = 不启用） */
+  thresholdBelow: number | null;
+  /** 变化告警的最小变化幅度（null = 任意变化） */
+  deltaAtLeast: number | null;
+}
+
+export interface ExtractRule {
+  id: string;
+  name: string;
+  kind: ExtractKind;
+  pattern: string;
+  /** 附属配置（不写入 DSL，随 JSON 导出/导入） */
+  unit?: string;
+  alert?: ExtractAlert;
+}
+
 export type TaskSource = "ui" | "trigger";
 
 export interface Task {
@@ -76,8 +146,20 @@ export interface Task {
   stepDelaySeconds: number;
   deleteAfterSeconds: number;
   cleanupPrevious: boolean;
-  /** 定时执行失败后立刻再跑一次（默认关闭；重试会重新执行一遍步骤，命令会再发一次） */
+  /** 定时执行失败后立刻再跑一次（旧开关；归一化时映射为 retryPolicy = maxAttempts:2 / [0] / any） */
   autoRetry?: boolean;
+  /** 智能重试策略（失败分类 + 退避 + 是否允许副作用重试） */
+  retryPolicy?: RetryPolicy;
+  /** 回复数据提取规则：执行后从回复里提取指标并记录时间序列 */
+  extractRules?: ExtractRule[];
+  /** 重试链运行态：待重试时间（独立于 nextRunAt） */
+  retryAt?: number | null;
+  /** 当前重试链内已安排的重试次数（0 = 初始执行） */
+  retryAttempt?: number;
+  /** 每日重试计数对应的本地日（yyyy-mm-dd） */
+  retryDay?: string | null;
+  /** 当日已发起重试次数（跨日或成功时归零） */
+  retryCountDay?: number;
   /** 任务分组（自由文本，空 = 未分组）；列表按它折叠 */
   group?: string;
   nextRunAt: number | null;
@@ -101,13 +183,19 @@ export interface Task {
   updatedAt: number;
 }
 
+/** null 表示显式清除重试策略（PATCH/保存时覆盖旧开关映射出的策略） */
 export type TaskInput = Omit<
   Task,
-  "id" | "nextRunAt" | "lastRunAt" | "lastResult" | "lastMessage" | "createdAt" | "updatedAt"
-> &
+  "id" | "nextRunAt" | "lastRunAt" | "lastResult" | "lastMessage" | "createdAt" | "updatedAt" | "retryPolicy"
+> & {
+  retryPolicy?: RetryPolicy | null;
+} &
   Partial<Pick<Task, "id" | "nextRunAt" | "lastRunAt" | "lastResult" | "lastMessage">>;
 
-export type LogSource = "auto" | "manual" | "trigger" | "system";
+/** normalizeTaskInput 的输出：retryPolicy 已被解析/清除，不存在 null */
+export type NormalizedTaskInput = Omit<TaskInput, "retryPolicy"> & { retryPolicy?: RetryPolicy };
+
+export type LogSource = "auto" | "manual" | "trigger" | "system" | "webhook" | "monitor";
 
 export interface LogEntry {
   id: number;
@@ -180,7 +268,7 @@ export interface Settings {
   notifyWebhookConfigured?: boolean;
   /** 只读标记：接口返回时告知前端「管理员 ID 已配置」（值本身已脱敏） */
   adminUserIdConfigured?: boolean;
-  /** 自定义模板（最多 20 个） */
+  /** 旧版自定义模板字段（兼容读取/保存；实际存储已迁到 templates 表，上限 50） */
   templates: TaskTemplate[];
   /** Turnstile 站点 key（公开，会下发前端） */
   turnstileSiteKey: string;
@@ -188,6 +276,39 @@ export interface Settings {
   turnstileSecretKey: string;
   /** 只读标记：接口返回时告知前端"密钥已配置" */
   turnstileSecretConfigured?: boolean;
+}
+
+export interface MetricPoint {
+  id: number;
+  taskId: number;
+  targetKey: string;
+  ruleId: string;
+  ruleName: string;
+  valueNum: number | null;
+  valueText: string | null;
+  raw: string | null;
+  at: number;
+  logId: number | null;
+}
+
+export interface MetricOverviewCard {
+  taskId: number;
+  taskName: string;
+  targetKey: string;
+  targetLabel: string;
+  ruleId: string;
+  ruleName: string;
+  kind: ExtractKind;
+  unit?: string;
+  latest: {
+    valueNum: number | null;
+    valueText: string | null;
+    raw: string | null;
+    at: number;
+  } | null;
+  dayChange: number | null;
+  weekChange: number | null;
+  series: Array<{ at: number; valueNum: number | null; valueText: string | null }>;
 }
 
 export interface AccountInfo {
@@ -213,12 +334,22 @@ export interface AgentState {
   stats: {
     totalTasks: number;
     enabledTasks: number;
+    totalTemplates: number;
+    builtinTemplates: number;
+    myTemplates: number;
+    totalMonitors: number;
+    enabledMonitors: number;
+    monitorLimit: number;
     nextRunAt: number | null;
     lastRunAt: number | null;
   };
   now: number;
   /** 前端渲染「通知类型」多选用的目录（服务端是唯一来源） */
   notifyCatalog?: Array<{ id: string; label: string; hint: string; throttled: boolean }>;
+  /** 概览页指标卡片（服务端聚合；完整时间序列走 /api/metrics） */
+  metrics?: {
+    cards: MetricOverviewCard[];
+  };
   events?: {
     trend?: Array<{ date: string; ok: number; fail: number }>;
     firstLoginAt: number | null;
@@ -256,7 +387,14 @@ export const DEFAULT_SETTINGS: Settings = {
   cleanupPrevious: true,
   triggerPrefix: "tg",
   notifyOnFailure: true,
-  notifyEvents: ["run_failed", "auto_paused", "session_expired", "connection_error", "daily_digest"],
+  notifyEvents: [
+    "run_failed",
+    "auto_paused",
+    "session_expired",
+    "connection_error",
+    "daily_digest",
+    "monitor_hit",
+  ],
   digestHour: 22,
   digestWeekday: 0,
   weeklyHour: 22,

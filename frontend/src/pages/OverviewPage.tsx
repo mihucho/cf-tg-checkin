@@ -22,8 +22,11 @@ import {
 } from "@/app/format";
 import { Icon } from "@/app/icons";
 import { useAppState } from "@/app/store";
-import type { AppEvents, LogEntry, Settings, Task } from "@/app/types";
+import type { AppEvents, LogEntry, MetricOverviewCard, Settings, Task } from "@/app/types";
 import { LOG_SOURCE_LABEL, isExecutionLog } from "@/features/logs/helpers";
+import { openMetricChartDialog } from "@/features/metrics/MetricChartDialog";
+import { MetricSparkline } from "@/features/metrics/MetricSparkline";
+import { formatMetricChange, formatMetricValue, metricChangeTone } from "@/features/metrics/format";
 import { Banner } from "@/components/PagePrimitives";
 import { Button } from "@/components/ui/button";
 
@@ -240,6 +243,7 @@ export function OverviewPage({ now }: { now: number }) {
   const events: AppEvents | null = data.events || null;
   const tasks: Task[] = Array.isArray(data.tasks) ? data.tasks : [];
   const logs = Array.isArray(data.logs) ? data.logs.slice(0, 4) : [];
+  const metricCards: MetricOverviewCard[] = Array.isArray(data.metrics?.cards) ? data.metrics.cards : [];
   const timezone = timezoneOffset(settings);
 
   const nextRunAt = toMillis(stats.nextRunAt) || null;
@@ -410,6 +414,53 @@ export function OverviewPage({ now }: { now: number }) {
           </span>
         </a>
       </div>
+
+      {metricCards.length ? (
+        <motion.section className="ov-section" {...REVEAL}>
+          <div className="ov-section-head">
+            <div>
+              <span className="eyebrow">数据提取</span>
+              <h2 className="ov-section-title">指标看板</h2>
+              <p className="ov-section-desc">任务回复里提取的最新指标与最近趋势，点开看 30 / 90 天走势。</p>
+            </div>
+          </div>
+          <div className="metric-grid">
+            {metricCards.map((card) => {
+              const label = `${card.ruleName || "指标"} · ${card.taskName || `任务 #${card.taskId}`}`;
+              return (
+                <Button
+                  key={`${card.taskId}-${card.targetKey}-${card.ruleId}`}
+                  variant="bare"
+                  type="button"
+                  className="card ov-status-card metric-card"
+                  aria-label={`查看指标详情：${label}`}
+                  onClick={() => openMetricChartDialog(card)}
+                >
+                  <span className="upcoming-main">
+                    <span className="upcoming-name">{card.ruleName || "指标"}</span>
+                    <span className="upcoming-meta">
+                      {[card.taskName || `任务 #${card.taskId}`, card.targetLabel].filter(Boolean).join(" · ")}
+                    </span>
+                  </span>
+                  <span className="ov-stat-value num">{formatMetricValue(card, card.latest)}</span>
+                  <span
+                    className={`status ${
+                      metricChangeTone(card.dayChange) === "up"
+                        ? "is-ok"
+                        : metricChangeTone(card.dayChange) === "down"
+                          ? "is-fail"
+                          : "is-idle"
+                    }`}
+                  >
+                    {formatMetricChange(card.dayChange, card.unit)}
+                  </span>
+                  <MetricSparkline points={card.series || []} />
+                </Button>
+              );
+            })}
+          </div>
+        </motion.section>
+      ) : null}
 
       <motion.section className="ov-section" {...REVEAL}>
         <div className="ov-section-head">

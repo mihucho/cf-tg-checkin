@@ -9,6 +9,7 @@ import { TgAgent } from "./agent";
 import { BUILD } from "./version";
 import { checkUpdate } from "./update";
 import type { Env } from "./env";
+import { HOOK_PATH_PATTERN, shouldBlockWorkersDevHost } from "./gateway";
 
 export { TgAgent };
 
@@ -17,6 +18,8 @@ const COOKIE_NAME = "tg_checkin";
 const TOKEN_TTL_MS = 7 * 24 * 3600 * 1000;
 /** API 请求体上限 */
 const MAX_BODY_BYTES = 64 * 1024;
+/** 入站 Webhook 请求体上限（独立于管理接口的 64 KB） */
+const HOOK_MAX_BODY_BYTES = 16 * 1024;
 
 const SECURITY_HEADERS: Record<string, string> = {
   "x-content-type-options": "nosniff",
@@ -90,12 +93,12 @@ function readCookie(request: Request, name: string): string | null {
 }
 
 /**
- * 按字节流读取请求体并封顶，超出上限立即停止。
+ * 按字节流读取请求体并封顶，超出上限立即停止；返回原始字节（不解码，供 HMAC 校验）。
  */
-async function readBodyLimited(request: Request, maxBytes: number): Promise<{ ok: true; body: string } | { ok: false }> {
+async function readBytesLimited(request: Request, maxBytes: number): Promise<{ ok: true; body: Uint8Array } | { ok: false }> {
   const declared = Number(request.headers.get("content-length") ?? 0);
   if (Number.isFinite(declared) && declared > maxBytes) return { ok: false };
-  if (!request.body) return { ok: true, body: "" };
+  if (!request.body) return { ok: true, body: new Uint8Array(0) };
   const reader = request.body.getReader();
   const chunks: Uint8Array[] = [];
   let size = 0;
@@ -116,7 +119,16 @@ async function readBodyLimited(request: Request, maxBytes: number): Promise<{ ok
     merged.set(chunk, offset);
     offset += chunk.byteLength;
   }
-  return { ok: true, body: new TextDecoder().decode(merged) };
+  return { ok: true, body: merged };
+}
+
+/**
+ * 按字节流读取请求体并封顶，超出上限立即停止。
+ */
+async function readBodyLimited(request: Request, maxBytes: number): Promise<{ ok: true; body: string } | { ok: false }> {
+  const limited = await readBytesLimited(request, maxBytes);
+  if (!limited.ok) return limited;
+  return { ok: true, body: new TextDecoder().decode(limited.body) };
 }
 
 async function isAuthenticated(request: Request, env: Env): Promise<boolean> {
@@ -313,9 +325,14 @@ async function proxyToAgent(request: Request, env: Env, url: URL): Promise<Respo
     },
   };
   if (request.method !== "GET" && request.method !== "HEAD") {
-    const limited = await readBodyLimited(request, MAX_BODY_BYTES);
+    // 模板导入预览 / 确认按「文件 ≤64 KB」在 DO 里校验解码后的文本；外层 JSON 包装（引号/换行转义）留足余量
+    const limit =
+      url.pathname === "/api/templates/import" || url.pathname === "/api/templates"
+        ? MAX_BODY_BYTES * 4
+        : MAX_BODY_BYTES;
+    const limited = await readBodyLimited(request, limit);
     if (!limited.ok) {
-      return json({ error: `请求体过大（上限 ${Math.round(MAX_BODY_BYTES / 1024)} KB）` }, 413);
+      return json({ error: `请求体过大（上限 ${Math.round(limit / 1024)} KB）` }, 413);
     }
     init.body = limited.body;
   }
@@ -326,9 +343,55 @@ async function proxyToAgent(request: Request, env: Env, url: URL): Promise<Respo
   return new Response(response.body, { status: response.status, headers });
 }
 
+/**
+ * 入站 Webhook 代理：不走登录 Cookie / Origin 校验，只做方法、16 KB 体积上限与 no-store。
+ * 使用独立转发路径：原始字节 body 原样转发（不经过字符串解码重编码，保证 HMAC 能校验原始字节），
+ * 只透传白名单请求头；通道 token / HMAC 校验由 DO 在 serialize() 内完成。
+ */
+async function proxyHookToAgent(request: Request, env: Env, url: URL): Promise<Response> {
+  if (request.method !== "POST") {
+    return json({ error: "仅支持 POST 请求" }, 405, { allow: "POST" });
+  }
+  const limited = await readBytesLimited(request, HOOK_MAX_BODY_BYTES);
+  if (!limited.ok) {
+    return json({ error: `请求体过大（上限 ${Math.round(HOOK_MAX_BODY_BYTES / 1024)} KB）` }, 413);
+  }
+  const headers: Record<string, string> = {};
+  for (const name of [
+    "content-type",
+    "authorization",
+    "x-hook-token",
+    "idempotency-key",
+    "x-hook-signature",
+    "x-hook-timestamp",
+  ]) {
+    const value = request.headers.get(name);
+    if (value !== null) headers[name] = value;
+  }
+  const colo = request.cf?.colo ? String(request.cf.colo) : request.headers.get("x-cf-colo");
+  if (colo) headers["x-cf-colo"] = colo;
+  const clientIp = request.headers.get("cf-connecting-ip");
+  if (clientIp) headers["x-hook-client-ip"] = clientIp.slice(0, 64);
+  const doPath = url.pathname.replace(/^\/api/, "");
+  const response = await agentStub(env).fetch(`https://agent${doPath}${url.search}`, {
+    method: "POST",
+    headers,
+    body: limited.body,
+  });
+  const responseHeaders = new Headers(response.headers);
+  responseHeaders.set("cache-control", "no-store");
+  responseHeaders.delete("expires");
+  return new Response(response.body, { status: response.status, headers: responseHeaders });
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
+
+    // 走 workers.dev 时只放行 /api/hook/*（管理界面与静态资源一律拒绝），避免绕过 Cloudflare Access
+    if (shouldBlockWorkersDevHost(url.hostname, url.pathname)) {
+      return json({ error: "该域名仅允许访问入站 Webhook 接口" }, 403);
+    }
 
     // 只允许指定 Host（配置了 ALLOWED_HOSTS 时）：防止绕过 Cloudflare Access 直连 workers.dev
     const allowedHosts = (env.ALLOWED_HOSTS ?? "")
@@ -344,6 +407,16 @@ export default {
     }
 
     const path = url.pathname;
+
+    // 入站 Webhook：路径精确匹配，在登录校验之前放行，不走 Cookie / Origin 校验，由 DO 校验通道 token
+    if (HOOK_PATH_PATTERN.test(path)) {
+      try {
+        return await proxyHookToAgent(request, env, url);
+      } catch (error) {
+        console.error("proxy hook to agent failed", error);
+        return json({ error: "服务暂时不可用，请稍后重试" }, 502);
+      }
+    }
 
     // 公开：用来确认线上跑的是哪一版（不暴露任何配置）
     if (path === "/api/version") {

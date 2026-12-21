@@ -1,0 +1,24 @@
+{
+  "schema": "cf-tg-checkin/template@1",
+  "id": "once-event-checkin",
+  "name": "一次性活动签到",
+  "description": "只在指定时间执行一次：发送 /start 后点击「立即参与」",
+  "author": "example",
+  "version": "1.0.0",
+  "minAppVersion": "0.24.0",
+  "category": "签到",
+  "tags": ["一次性", "活动"],
+  "variables": [
+    { "key": "time", "label": "执行时间", "default": "10:00" }
+  ],
+  "task": {
+    "name": "一次性活动签到",
+    "targetHint": "@example_bot",
+    "schedule": { "kind": "once", "time": "{{time}}" },
+    "steps": [
+      { "type": "text", "text": "/start" },
+      { "type": "click", "text": "立即参与" }
+    ],
+    "successKeywords": ["参与成功"]
+  }
+}

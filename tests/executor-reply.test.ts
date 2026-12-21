@@ -80,6 +80,9 @@ test("执行器：多行回复在摘要里折成一行，详情保留换行", as
   assert.equal(outcome.replyId, 200);
   assert.equal(outcome.replyText, "签到成功！ / 当前积分 3 点", "回复摘要要折成一行");
   assert.equal(outcome.replyFullText, MULTI_LINE, "完整回复保留原始换行");
+  assert.equal(outcome.replies.length, 1, "replies[] 记录每步回复全文");
+  assert.equal(outcome.replies[0].text, MULTI_LINE);
+  assert.equal(outcome.replies[0].stepIndex, 0);
   const replyLines = outcome.detail.split("\n").filter((line) => line.includes("收到机器人回复"));
   assert.equal(replyLines.length, 1, "回复只该记一条");
   assert.match(replyLines[0], /收到机器人回复 #200：$/);
@@ -215,6 +218,10 @@ test("执行器：只有 callback 回应时也作为「收到回复」", async (
   assert.equal(outcome.ok, true);
   assert.equal(outcome.replyText, answer);
   assert.equal(outcome.replyFullText, answer);
+  assert.ok(
+    outcome.replies.some((item) => item.stepIndex === 0 && item.text === answer),
+    JSON.stringify(outcome.replies),
+  );
   assert.match(outcome.message, /收到回复/);
   assert.doesNotMatch(outcome.detail, /没有等到新的按钮菜单/);
 });
@@ -232,4 +239,306 @@ test("执行器：callback 回应也能命中成功关键词", async () => {
   );
   assert.equal(outcome.ok, true);
   assert.match(outcome.message, /命中关键词/);
+});
+
+/* ---------- 多步文本回复与原地编辑 ---------- */
+
+test("执行器：连续两个文本步骤分别记录各自回复", async () => {
+  const history: Array<{ id: number; out: boolean; message: string }> = [
+    { id: 100, out: false, message: "旧消息" },
+  ];
+  let sends = 0;
+  const client = {
+    async getMessages() {
+      return history.slice().sort((a, b) => a.id - b.id);
+    },
+    async sendMessage(_entity: unknown, params: { message: string }) {
+      sends += 1;
+      const id = 100 + sends * 2 - 1;
+      history.push({ id, out: true, message: params.message });
+      history.push({
+        id: id + 1,
+        out: false,
+        message: sends === 1 ? "第一步回复：积分 10" : "第二步回复：积分 20",
+      });
+      return { id };
+    },
+    async deleteMessages() {
+      return undefined;
+    },
+    get connected() {
+      return true;
+    },
+  };
+  const outcome = await executeTask(
+    client as never,
+    makeTask({
+      steps: [
+        { type: "text", text: "第一步" },
+        { type: "text", text: "第二步" },
+      ],
+    }),
+    {
+      entity: { id: 1, username: "bot", className: "User", bot: true } as never,
+      hooks: { log: () => undefined },
+      pollIntervalMs: 100,
+      stepWaitMs: 500,
+    },
+  );
+  assert.equal(outcome.ok, true);
+  assert.equal(outcome.replies.length, 2, JSON.stringify(outcome.replies));
+  assert.deepEqual(
+    outcome.replies.map((item) => [item.stepIndex, item.text]),
+    [
+      [0, "第一步回复：积分 10"],
+      [1, "第二步回复：积分 20"],
+    ],
+  );
+  assert.equal(outcome.replyFullText, "第二步回复：积分 20");
+});
+
+test("执行器：文本→等待→文本，等待期间到达的回复归到前一个文本步骤", async () => {
+  const history: Array<{ id: number; out: boolean; message: string }> = [
+    { id: 100, out: false, message: "旧消息" },
+  ];
+  let sends = 0;
+  const client = {
+    async getMessages() {
+      return history.slice().sort((a, b) => a.id - b.id);
+    },
+    async sendMessage(_entity: unknown, params: { message: string }) {
+      sends += 1;
+      const id = 100 + sends * 2 - 1;
+      history.push({ id, out: true, message: params.message });
+      if (sends === 1) {
+        // 模拟等待期间机器人回复第一条消息
+        setTimeout(() => {
+          history.push({ id: id + 1, out: false, message: "等待期间回复：积分 7" });
+        }, 30);
+      } else {
+        history.push({ id: id + 1, out: false, message: "第二条回复：积分 9" });
+      }
+      return { id };
+    },
+    async deleteMessages() {
+      return undefined;
+    },
+    get connected() {
+      return true;
+    },
+  };
+  const outcome = await executeTask(
+    client as never,
+    makeTask({
+      steps: [
+        { type: "text", text: "签到" },
+        { type: "wait", seconds: 0.12 },
+        { type: "text", text: "查询" },
+      ],
+    }),
+    {
+      entity: { id: 1, username: "bot", className: "User", bot: true } as never,
+      hooks: { log: () => undefined },
+      pollIntervalMs: 100,
+      stepWaitMs: 500,
+    },
+  );
+  assert.equal(outcome.ok, true);
+  assert.equal(outcome.replies.length, 2, JSON.stringify(outcome.replies));
+  assert.deepEqual(
+    outcome.replies.map((item) => [item.stepIndex, item.text]),
+    [
+      [0, "等待期间回复：积分 7"],
+      [2, "第二条回复：积分 9"],
+    ],
+  );
+});
+
+test("执行器：点击后原地编辑消息且无关键词时也作为步骤回复与最终回复", async () => {
+  type MenuMessage = {
+    id: number;
+    out: boolean;
+    message: string;
+    replyMarkup?: unknown;
+  };
+  const store: MenuMessage[] = [
+    { id: 100, out: false, message: "旧消息" },
+    {
+      id: 101,
+      out: false,
+      message: "请选择操作",
+      replyMarkup: { rows: [{ buttons: [{ text: "签到", data: Buffer.from("sign") }] }] },
+    },
+  ];
+  const client = {
+    async getMessages(_entity: unknown, params: { limit?: number; ids?: number[] } = {}) {
+      if (Array.isArray(params.ids)) return store.filter((item) => params.ids!.includes(item.id));
+      return store.slice().sort((a, b) => a.id - b.id);
+    },
+    async getInputEntity() {
+      return { id: 1 };
+    },
+    async invoke() {
+      // 无 callback 弹窗，只原地编辑菜单消息
+      const menu = store.find((item) => item.id === 101);
+      if (menu) {
+        menu.message = "✅ 签到成功，积分 88";
+        delete menu.replyMarkup;
+      }
+      return {};
+    },
+    async sendMessage() {
+      return { id: 110 };
+    },
+    async deleteMessages() {
+      return undefined;
+    },
+    get connected() {
+      return true;
+    },
+  };
+  const outcome = await executeTask(
+    client as never,
+    makeTask({ steps: [{ type: "click", text: "签到" }] }),
+    {
+      entity: { id: 1, className: "User", bot: true } as never,
+      hooks: { log: () => undefined },
+      pollIntervalMs: 50,
+      stepWaitMs: 300,
+    },
+  );
+  assert.equal(outcome.ok, true, outcome.detail);
+  assert.ok(
+    outcome.replies.some((item) => item.stepIndex === 0 && item.text.includes("积分 88")),
+    JSON.stringify(outcome.replies),
+  );
+  assert.equal(outcome.replyFullText, "✅ 签到成功，积分 88");
+  assert.match(outcome.message, /收到回复/);
+});
+
+/* ---------- 连续多条回复 ---------- */
+
+test("执行器：连续多条回复全部按 id 升序写入 replies[]，最终回复取最后一条", async () => {
+  const history: Array<{ id: number; out: boolean; message: string }> = [
+    { id: 100, out: false, message: "旧消息" },
+  ];
+  const client = {
+    async getMessages() {
+      return history.slice().sort((a, b) => a.id - b.id);
+    },
+    async sendMessage(_entity: unknown, params: { message: string }) {
+      history.push({ id: 101, out: true, message: params.message });
+      history.push({ id: 102, out: false, message: "签到成功" });
+      history.push({ id: 103, out: false, message: "当前积分：123" });
+      return { id: 101 };
+    },
+    async deleteMessages() {
+      return undefined;
+    },
+    get connected() {
+      return true;
+    },
+  };
+  const outcome = await executeTask(
+    client as never,
+    makeTask({ successKeywords: ["签到成功"] }),
+    {
+      entity: { id: 1, username: "bot", className: "User", bot: true } as never,
+      hooks: { log: () => undefined },
+      pollIntervalMs: 30,
+      stepWaitMs: 400,
+    },
+  );
+  assert.equal(outcome.ok, true, outcome.detail);
+  assert.deepEqual(
+    outcome.replies.map((item) => [item.stepIndex, item.text]),
+    [
+      [0, "签到成功"],
+      [0, "当前积分：123"],
+    ],
+  );
+  assert.equal(outcome.replyId, 103);
+  assert.equal(outcome.replyText, "当前积分：123");
+  assert.equal(outcome.replyFullText, "当前积分：123");
+});
+
+test("执行器：首条回复为空文本时继续等待并记录后续非空回复", async () => {
+  const history: Array<{ id: number; out: boolean; message: string }> = [
+    { id: 100, out: false, message: "旧消息" },
+  ];
+  const client = {
+    async getMessages() {
+      return history.slice().sort((a, b) => a.id - b.id);
+    },
+    async sendMessage(_entity: unknown, params: { message: string }) {
+      history.push({ id: 101, out: true, message: params.message });
+      history.push({ id: 102, out: false, message: "" });
+      setTimeout(() => {
+        history.push({ id: 103, out: false, message: "当前积分：456" });
+      }, 20);
+      return { id: 101 };
+    },
+    async deleteMessages() {
+      return undefined;
+    },
+    get connected() {
+      return true;
+    },
+  };
+  const outcome = await executeTask(client as never, makeTask(), {
+    entity: { id: 1, username: "bot", className: "User", bot: true } as never,
+    hooks: { log: () => undefined },
+    pollIntervalMs: 30,
+    stepWaitMs: 500,
+  });
+  assert.equal(outcome.ok, true, outcome.detail);
+  assert.deepEqual(
+    outcome.replies.map((item) => [item.stepIndex, item.text]),
+    [[0, "当前积分：456"]],
+  );
+  assert.equal(outcome.replyId, 103);
+  assert.equal(outcome.replyText, "当前积分：456");
+  assert.equal(outcome.replyFullText, "当前积分：456");
+});
+
+test("执行器：首条回复到达后再异步补发第二条时继续收齐", async () => {
+  const history: Array<{ id: number; out: boolean; message: string }> = [
+    { id: 100, out: false, message: "旧消息" },
+  ];
+  const client = {
+    async getMessages() {
+      return history.slice().sort((a, b) => a.id - b.id);
+    },
+    async sendMessage(_entity: unknown, params: { message: string }) {
+      history.push({ id: 101, out: true, message: params.message });
+      history.push({ id: 102, out: false, message: "签到成功" });
+      setTimeout(() => {
+        history.push({ id: 103, out: false, message: "当前积分：789" });
+      }, 20);
+      return { id: 101 };
+    },
+    async deleteMessages() {
+      return undefined;
+    },
+    get connected() {
+      return true;
+    },
+  };
+  const outcome = await executeTask(client as never, makeTask(), {
+    entity: { id: 1, username: "bot", className: "User", bot: true } as never,
+    hooks: { log: () => undefined },
+    pollIntervalMs: 30,
+    stepWaitMs: 500,
+  });
+  assert.equal(outcome.ok, true, outcome.detail);
+  assert.deepEqual(
+    outcome.replies.map((item) => [item.stepIndex, item.text]),
+    [
+      [0, "签到成功"],
+      [0, "当前积分：789"],
+    ],
+  );
+  assert.equal(outcome.replyId, 103);
+  assert.equal(outcome.replyText, "当前积分：789");
+  assert.equal(outcome.replyFullText, "当前积分：789");
 });

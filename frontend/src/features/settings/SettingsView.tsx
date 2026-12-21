@@ -14,6 +14,7 @@ import { SlidingTabs } from "@/components/SlidingTabs";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent } from "@/components/ui/tabs";
 import { AboutPanel } from "./AboutPanel";
+import { HookPanel } from "./HookPanel";
 import { SchedulePanel } from "./SchedulePanel";
 import { SecurityPanel } from "./SecurityPanel";
 import { TriggerPanel } from "./TriggerPanel";
@@ -25,6 +26,7 @@ const SETTINGS_TAB_ICONS: Record<string, IconName> = {
   schedule: "clock",
   trigger: "terminal",
   security: "target",
+  hooks: "send",
   about: "info",
 };
 
@@ -151,11 +153,14 @@ export function SettingsView() {
                 catalog={catalog}
               />
             </SettingsPanel>
+            <SettingsPanel id="hooks" active={activeTab === "hooks"}>
+              <HookPanel />
+            </SettingsPanel>
             <SettingsPanel id="about" active={activeTab === "about"}>
               <AboutPanel />
             </SettingsPanel>
           </div>
-          <div className="st-actions">
+          <div className="st-actions" hidden={activeTab === "hooks"}>
             <Button type="button" onClick={handleReset}>
               <Icon name="refresh" size={15} />
               <span>撤销更改</span>

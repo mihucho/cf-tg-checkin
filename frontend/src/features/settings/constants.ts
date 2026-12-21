@@ -38,5 +38,6 @@ export const SETTINGS_TABS: Array<{ id: string; title: string }> = [
   { id: "schedule", title: "执行" },
   { id: "trigger", title: "消息指令" },
   { id: "security", title: "登录与安全" },
+  { id: "hooks", title: "入站 Webhook" },
   { id: "about", title: "关于" },
 ];

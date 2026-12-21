@@ -1,0 +1,28 @@
+{
+  "schema": "cf-tg-checkin/template@1",
+  "id": "level-record",
+  "name": "等级记录",
+  "description": "每天查看个人资料并提取文字型「等级」指标",
+  "author": "example",
+  "version": "1.0.0",
+  "minAppVersion": "0.25.0",
+  "category": "数据",
+  "tags": ["等级", "提取"],
+  "variables": [
+    { "key": "time", "label": "查询时间", "default": "22:00" }
+  ],
+  "task": {
+    "name": "等级记录",
+    "targetHint": "@example_bot",
+    "schedule": { "kind": "daily", "time": "{{time}}" },
+    "steps": [{ "type": "text", "text": "/profile" }],
+    "successKeywords": ["等级"],
+    "extractRules": [
+      {
+        "name": "等级",
+        "kind": "text",
+        "pattern": "等级[：:]\\s*(\\S+)"
+      }
+    ]
+  }
+}

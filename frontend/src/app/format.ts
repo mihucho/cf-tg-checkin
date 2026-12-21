@@ -140,6 +140,36 @@ export function stepSummary(step: TaskStep | null | undefined): string {
       return `数字 ${step.value ?? "—"}`;
     case "wait":
       return `等待 ${step.seconds ?? "—"}s`;
+    case "branch": {
+      const when = step.when || {};
+      const then = step.then || {};
+      const condition = when.contains
+        ? `回复包含「${truncate(when.contains, 12)}」`
+        : when.notContains
+          ? `回复不包含「${truncate(when.notContains, 12)}」`
+          : when.regex
+            ? `回复匹配 /${truncate(when.regex, 16)}/`
+            : when.buttonExists
+              ? `按钮「${truncate(when.buttonExists, 12)}」`
+              : "条件";
+      const action =
+        then.action === "stop-ok"
+          ? "判成功并停止"
+          : then.action === "stop-fail"
+            ? "判失败并停止"
+            : then.action === "click"
+              ? then.text
+                ? `点击「${truncate(then.text, 12)}」`
+                : `点击 [${then.row ?? "?"},${then.column ?? "?"}]`
+              : then.action === "send"
+                ? `发送「${truncate(then.text, 12)}」`
+                : then.action === "retry-task"
+                  ? "稍后重试"
+                  : then.action === "skip-next"
+                    ? "跳过下一步"
+                    : "动作";
+      return `如果${condition}就${action}`;
+    }
     default:
       return String(step.type || "—");
   }

@@ -14,6 +14,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { openTemplateFromTaskDialog } from "@/features/templates/actions";
 import { cloneTask, deleteTask, openEditor, openTaskDetail, runTask, toggleTask } from "./actions";
 
 /**
@@ -163,6 +164,22 @@ export function TaskCard({
               <DropdownMenuItem onSelect={() => openEditor(task)}>
                 <Icon name="pencil" size={15} />
                 <span className="menu-item-label">编辑任务</span>
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                onSelect={() => {
+                  void openTemplateFromTaskDialog(task, "save");
+                }}
+              >
+                <Icon name="plus" size={15} />
+                <span className="menu-item-label">存为模板</span>
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                onSelect={() => {
+                  void openTemplateFromTaskDialog(task, "export");
+                }}
+              >
+                <Icon name="download" size={15} />
+                <span className="menu-item-label">导出为模板</span>
               </DropdownMenuItem>
               <DropdownMenuSeparator />
               <DropdownMenuItem

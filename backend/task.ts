@@ -4,12 +4,34 @@
  * 这里集中做「边界收敛」：所有来自 HTTP / 触发消息的字段都在这里被裁剪，
  * 避免超长字符串、非法类型、越界数字进数据库或进调度。
  */
-import type { Schedule, Step, Target, Task, TaskInput } from "./types";
+import type {
+  BranchAction,
+  BranchThen,
+  BranchWhen,
+  ExtractRule,
+  NormalizedTaskInput,
+  RetryPolicy,
+  Schedule,
+  Step,
+  Target,
+  Task,
+  TaskInput,
+} from "./types";
 import { defaultName, targetIdentityKey } from "./schedule/dsl";
+import { normalizeExtractRules } from "./metrics";
+import {
+  BRANCH_ACTIONS,
+  MAX_BRANCH_STEPS,
+  legacyPolicy,
+  normalizeRetryPolicy,
+  validateBranchRegex,
+} from "./flow";
 
 const MAX_NAME = 80;
 const MAX_HANDLE = 80;
 const MAX_STEP_TEXT = 500;
+/** 按钮行列坐标上限（前后端统一：0–99） */
+const MAX_BUTTON_COORDINATE = 99;
 const MAX_KEYWORDS = 20;
 const MAX_GROUP = 20;
 /** interval 上限：7 天（与 time.ts 的 MAX_INTERVAL_MINUTES 保持一致） */
@@ -66,7 +88,7 @@ function normalizeTarget(input: TaskInput | Task): Target {
   };
 }
 
-export function normalizeTaskInput(input: TaskInput | Task): TaskInput {
+export function normalizeTaskInput(input: TaskInput | Task): NormalizedTaskInput {
   const schedule = { ...input.schedule };
   // 未知 kind（导入/旧数据）先收敛成 daily，后面才能拿到默认时间
   if (!["daily", "window", "interval", "once"].includes(String(schedule.kind))) schedule.kind = "daily";
@@ -81,9 +103,10 @@ export function normalizeTaskInput(input: TaskInput | Task): TaskInput {
   // window 的随机时刻已经在窗口内铺开，jitter 不叠加（归一化层清掉，避免指令往返/展示带出无效值）
   schedule.jitterSeconds = schedule.kind === "window" ? 0 : clampNumber(schedule.jitterSeconds, 0, 3600, 0);
 
+  let branchCount = 0;
   const steps = (Array.isArray(input.steps) ? input.steps : [])
     .slice(0, 20)
-    .map((step) => {
+    .map((step): Step => {
       if (step.type === "wait") {
         return { type: "wait" as const, seconds: clampNumber(step.seconds, 0, 600, 3) };
       }
@@ -97,11 +120,22 @@ export function normalizeTaskInput(input: TaskInput | Task): TaskInput {
         return {
           type: "click" as const,
           text: clampText(step.text, MAX_STEP_TEXT),
-          row: Number.isFinite(Number(step.row)) ? Math.max(0, Math.min(50, Number(step.row))) : undefined,
-          column: Number.isFinite(Number(step.column)) ? Math.max(0, Math.min(50, Number(step.column))) : undefined,
+          row: Number.isFinite(Number(step.row))
+            ? Math.max(0, Math.min(MAX_BUTTON_COORDINATE, Number(step.row)))
+            : undefined,
+          column: Number.isFinite(Number(step.column))
+            ? Math.max(0, Math.min(MAX_BUTTON_COORDINATE, Number(step.column)))
+            : undefined,
         };
       }
       if (step.type === "number") return { type: "number" as const, value: clampText(step.value, 20) };
+      if (step.type === "branch") {
+        branchCount += 1;
+        if (branchCount > MAX_BRANCH_STEPS) {
+          throw new Error(`条件步骤最多 ${MAX_BRANCH_STEPS} 个`);
+        }
+        return normalizeBranchStep(step);
+      }
       return { type: "text" as const, text: clampText(step.text, MAX_STEP_TEXT) };
     })
     .filter((step) => {
@@ -124,6 +158,14 @@ export function normalizeTaskInput(input: TaskInput | Task): TaskInput {
     effectiveThreadId,
   );
 
+  const extractRules = normalizeExtractRules(input.extractRules);
+  // 显式 retryPolicy:null 表示清除重试（优先级高于旧 autoRetry 开关，避免旧开关把策略映射回来）
+  const retryPolicyCleared = input.retryPolicy === null;
+  const explicitPolicy = normalizeRetryPolicy(input.retryPolicy);
+  // 旧 autoRetry=true 仅在没有显式 retryPolicy 时由服务端迁移为等价策略（含 allowSideEffectRetry=true）
+  const retryPolicy =
+    explicitPolicy ?? (!retryPolicyCleared && input.autoRetry === true ? legacyPolicy() : undefined);
+
   return {
     name: clampText(input.name, MAX_NAME).trim() || "未命名任务",
     nameAuto: input.nameAuto === true,
@@ -141,7 +183,9 @@ export function normalizeTaskInput(input: TaskInput | Task): TaskInput {
     stepDelaySeconds: clampNumber(input.stepDelaySeconds, 0, 60, 3),
     deleteAfterSeconds: clampNumber(input.deleteAfterSeconds, 0, MAX_DELETE_AFTER_SECONDS, 0),
     cleanupPrevious: input.cleanupPrevious !== false,
-    autoRetry: input.autoRetry === true,
+    autoRetry: retryPolicyCleared ? false : input.autoRetry === true,
+    ...(retryPolicy ? { retryPolicy } : {}),
+    extractRules,
     group: clampText(input.group, MAX_GROUP).trim() || undefined,
     source: input.source ?? "ui",
     nextRunAt: input.nextRunAt ?? null,
@@ -149,6 +193,63 @@ export function normalizeTaskInput(input: TaskInput | Task): TaskInput {
     lastResult: input.lastResult ?? null,
     lastMessage: input.lastMessage ?? null,
   };
+}
+
+/**
+ * 规范化条件步骤：有且只有一个条件；动作合法；正则走安全校验；
+ * click / send 复用现有 Step 的 text/row/column 字段并限制长度。
+ */
+function normalizeBranchStep(step: Step): Step {
+  const whenRaw = (step.when && typeof step.when === "object" ? step.when : {}) as BranchWhen;
+  const keys = (["contains", "notContains", "regex", "buttonExists"] as const).filter((key) => {
+    const value = whenRaw[key];
+    return typeof value === "string" && value.trim().length > 0;
+  });
+  if (keys.length !== 1) {
+    throw new Error("条件步骤必须有且只有一个条件（contains / notContains / regex / buttonExists）");
+  }
+  const key = keys[0];
+  // 正则首尾空格属于模式本身，不能 trim；只有关键词条件裁剪首尾空白
+  let value =
+    key === "regex"
+      ? String(whenRaw[key] ?? "")
+      : clampText(whenRaw[key], MAX_STEP_TEXT).trim();
+  if (!value) throw new Error("条件步骤的条件内容不能为空");
+  if (key === "regex") {
+    const validated = validateBranchRegex(value);
+    if (!validated.ok) throw new Error(`条件步骤正则不合法：${validated.error}`);
+    value = validated.pattern;
+  }
+  const when: BranchWhen = { [key]: value };
+
+  const thenRaw = (step.then && typeof step.then === "object" ? step.then : {}) as Partial<BranchThen>;
+  const action = String(thenRaw.action ?? "") as BranchAction;
+  if (!BRANCH_ACTIONS.includes(action)) {
+    throw new Error("条件步骤的动作必须是 stop-ok / stop-fail / click / send / retry-task / skip-next");
+  }
+  const then: BranchThen = { action };
+  if (action === "click") {
+    const text = clampText(thenRaw.text ?? step.text, MAX_STEP_TEXT).trim();
+    const rowRaw = thenRaw.row ?? step.row;
+    const columnRaw = thenRaw.column ?? step.column;
+    const row = Number.isFinite(Number(rowRaw))
+      ? Math.max(0, Math.min(MAX_BUTTON_COORDINATE, Number(rowRaw)))
+      : undefined;
+    const column = Number.isFinite(Number(columnRaw))
+      ? Math.max(0, Math.min(MAX_BUTTON_COORDINATE, Number(columnRaw)))
+      : undefined;
+    if (!text && (row === undefined || column === undefined)) {
+      throw new Error("条件步骤的 click 动作需要按钮文本或行列位置");
+    }
+    if (text) then.text = text;
+    if (row !== undefined) then.row = row;
+    if (column !== undefined) then.column = column;
+  } else if (action === "send") {
+    const text = clampText(thenRaw.text ?? step.text, MAX_STEP_TEXT).trim();
+    if (!text) throw new Error("条件步骤的 send 动作需要发送文本");
+    then.text = text;
+  }
+  return { type: "branch", when, then };
 }
 
 /**
@@ -257,6 +358,8 @@ export function taskToExport(task: Task): TaskInput {
     deleteAfterSeconds: task.deleteAfterSeconds,
     cleanupPrevious: task.cleanupPrevious,
     autoRetry: task.autoRetry === true,
+    ...(task.retryPolicy ? { retryPolicy: task.retryPolicy } : {}),
+    extractRules: task.extractRules,
     group: task.group,
     source: task.source,
   };
@@ -287,8 +390,10 @@ export function shouldMigrateLegacySentKey(input: {
 
 /**
  * 判定"是不是同一个任务"用的指纹（不含 name，name 单独比较）。
- * 故意不含 autoRetry：触发配置重发、导入等场景必须稳定命中已有任务防连发，
- * 开关被去重吞掉时 createTask 会记 warn 日志并返回 existing，用户可见可纠正。
+ *
+ * 契约：指纹覆盖全部可执行配置 —— 目标、话题、调度、步骤、提取规则的可执行字段、
+ * 归一化后的重试策略（含 allowSideEffectRetry；旧 autoRetry 迁移出的等价策略同样参与）。
+ * 只有行为相同的配置才判重复：例如旧开关策略（allowSideEffectRetry=true）与显式关闭该开关的同数值策略指纹不同。
  */
 export function taskFingerprint(input: {
   target?: Target | null;
@@ -296,15 +401,31 @@ export function taskFingerprint(input: {
   schedule?: Schedule | null;
   steps?: Step[] | null;
   threadId?: number | null;
+  extractRules?: ExtractRule[] | null;
+  retryPolicy?: RetryPolicy | null;
+  autoRetry?: boolean;
 }): string {
   // 多目标任务要连附加目标一起算，否则「主目标相同、附加目标不同」会被误判成重复
   const targetsKey = (input.targets ?? [])
     .map((target) => targetIdentityKey(target, input.threadId))
     .join(",");
+  // 提取规则只把可执行字段（名称/类型/正则）纳入指纹：unit / alert 等附属配置不同不影响去重
+  const extractKey = (input.extractRules ?? []).map((rule) => ({
+    name: rule.name,
+    kind: rule.kind,
+    pattern: rule.pattern,
+  }));
+  // 重试策略属于可执行配置：归一化后参与指纹（旧 autoRetry 映射为等价 retryPolicy）
+  const retryPolicyCleared = input.retryPolicy === null;
+  const retryKey =
+    normalizeRetryPolicy(input.retryPolicy) ??
+    (!retryPolicyCleared && input.autoRetry === true ? legacyPolicy() : null);
   return [
     targetIdentityKey(input.target, input.threadId),
     targetsKey,
     JSON.stringify(input.schedule ?? {}),
     JSON.stringify(input.steps ?? []),
+    JSON.stringify(extractKey),
+    JSON.stringify(retryKey),
   ].join("|");
 }

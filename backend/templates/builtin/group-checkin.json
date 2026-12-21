@@ -1,0 +1,21 @@
+{
+  "schema": "cf-tg-checkin/template@1",
+  "id": "group-checkin",
+  "name": "群签到",
+  "description": "每天在群里发送 /checkin 完成群内签到",
+  "author": "example",
+  "version": "1.0.0",
+  "minAppVersion": "0.24.0",
+  "category": "群组",
+  "tags": ["群组", "每日"],
+  "variables": [
+    { "key": "time", "label": "签到时间", "default": "07:30" }
+  ],
+  "task": {
+    "name": "群签到",
+    "targetHint": "@example_group",
+    "schedule": { "kind": "daily", "time": "{{time}}" },
+    "steps": [{ "type": "text", "text": "/checkin" }],
+    "successKeywords": ["签到成功", "今日已签到"]
+  }
+}

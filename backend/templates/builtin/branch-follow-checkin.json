@@ -1,0 +1,27 @@
+{
+  "schema": "cf-tg-checkin/template@1",
+  "id": "branch-follow-checkin",
+  "name": "关注后继续签到",
+  "description": "回复提示「请先关注」时先点「关注频道」，再继续点击「签到」",
+  "author": "example",
+  "version": "1.0.0",
+  "minAppVersion": "0.26.0",
+  "category": "签到",
+  "tags": ["条件", "按钮"],
+  "variables": [],
+  "task": {
+    "name": "关注后继续签到",
+    "targetHint": "@example_bot",
+    "schedule": { "kind": "daily", "time": "09:10" },
+    "steps": [
+      { "type": "text", "text": "/start" },
+      {
+        "type": "branch",
+        "when": { "contains": "请先关注" },
+        "then": { "action": "click", "text": "关注频道" }
+      },
+      { "type": "click", "text": "签到" }
+    ],
+    "successKeywords": ["签到成功", "已签到"]
+  }
+}

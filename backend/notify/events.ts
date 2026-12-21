@@ -17,6 +17,9 @@ export const NOTIFY_EVENT_IDS = [
   "weekly_digest",
   "storage_warning",
   "success_rate_low",
+  "metric_changed",
+  "metric_threshold",
+  "monitor_hit",
 ] as const;
 
 export type NotifyEventId = (typeof NOTIFY_EVENT_IDS)[number];
@@ -111,6 +114,26 @@ export const NOTIFY_EVENTS: NotifyEventMeta[] = [
     throttleMinutes: 24 * 60,
     failure: true,
   },
+  {
+    id: "metric_changed",
+    label: "指标变化",
+    hint: "提取规则开启变化告警且数值变化时提醒（同一规则 1 小时最多一条）",
+    throttled: true,
+  },
+  {
+    id: "metric_threshold",
+    label: "指标阈值告警",
+    hint: "提取数值超过上限或低于下限时提醒（同一规则 1 小时最多一条）",
+    throttled: true,
+    failure: true,
+  },
+  {
+    id: "monitor_hit",
+    label: "监控命中",
+    hint: "关键词监控命中并转发时提醒（同一监控 1 小时最多一条）",
+    defaultOn: true,
+    throttled: true,
+  },
 ];
 
 export function isNotifyEventId(value: unknown): value is NotifyEventId {
@@ -147,6 +170,22 @@ export function throttleWindowMs(id: NotifyEventId): number {
 /** 这条通知是否属于「出问题」（通用 Webhook 的 ok 字段用 false） */
 export function isFailureEvent(id: NotifyEventId): boolean {
   return Boolean(notifyEventMeta(id).failure);
+}
+
+/**
+ * 通知节流键：`notify:<事件>:<主体键或任务 id 或 global>:at`。
+ * metric 告警等按主体键（如 `task:<id>:rule:<id>`）独立节流，互不压制。
+ */
+export function notifyThrottleKey(
+  type: NotifyEventId,
+  subject: string | number | null | undefined,
+): string {
+  return `notify:${type}:${subject ?? "global"}:at`;
+}
+
+/** 节流窗口内是否还要压住这条通知 */
+export function isThrottleActive(lastAt: number, now: number, type: NotifyEventId): boolean {
+  return lastAt > 0 && now - lastAt < throttleWindowMs(type);
 }
 
 /**

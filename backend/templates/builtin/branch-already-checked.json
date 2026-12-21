@@ -1,0 +1,27 @@
+{
+  "schema": "cf-tg-checkin/template@1",
+  "id": "branch-already-checked",
+  "name": "已签到直接判成功",
+  "description": "发送 /start 后，回复包含「已签到」时直接判成功，否则发送签到指令",
+  "author": "example",
+  "version": "1.0.0",
+  "minAppVersion": "0.26.0",
+  "category": "签到",
+  "tags": ["条件", "幂等"],
+  "variables": [],
+  "task": {
+    "name": "已签到直接判成功",
+    "targetHint": "@example_bot",
+    "schedule": { "kind": "daily", "time": "09:15" },
+    "steps": [
+      { "type": "text", "text": "/start" },
+      {
+        "type": "branch",
+        "when": { "contains": "已签到" },
+        "then": { "action": "stop-ok" }
+      },
+      { "type": "text", "text": "签到" }
+    ],
+    "successKeywords": ["签到成功", "已签到"]
+  }
+}

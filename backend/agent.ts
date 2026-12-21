@@ -9,12 +9,17 @@
 import { Api } from "teleproto";
 import { password as PasswordModule } from "teleproto";
 import type { TelegramClient } from "teleproto";
+import bigInt from "big-integer";
 import { Store } from "./db";
 import type {
   AccountInfo,
   AgentState,
+  ExtractKind,
+  ExtractRule,
   LogEntry,
   LogSource,
+  MetricOverviewCard,
+  MetricPoint,
   Settings,
   Target,
   Task,
@@ -43,9 +48,10 @@ import {
   NOTIFY_EVENTS,
   isFailureEvent,
   isNotifyEventId,
+  isThrottleActive,
   isThrottledEvent,
   normalizeNotifyEvents,
-  throttleWindowMs,
+  notifyThrottleKey,
 } from "./notify/events";
 import type { NotifyEventId } from "./notify/events";
 import {
@@ -59,9 +65,19 @@ import {
   webhookUrlFromToken,
 } from "./notify/webhook";
 import { createTgClient, createTgClientOnDc, errorMessage, isConnectionError, migrateDcFromError } from "./telegram/client";
+import { isBudgetExhaustedError, raceWithDeadline, withDeadlineClient, MIN_RPC_BUDGET_MS, BudgetExhaustedError } from "./telegram/deadline";
 import { classifyPeer, executeTask, resolveEntity, type EntityLike, type ExecHooks } from "./telegram/executor";
 import { computeNextRun, formatInTimezone, localDayElapsedMs, localDayStart } from "./schedule/time";
-import { decideRun, pickRetryTasks, shouldAutoPause } from "./schedule/guard";
+import {
+  classifyFailureMessage,
+  decideRetry,
+  describeDelay,
+  failureKindLabel,
+  isLegacyAutoRetryPolicy,
+  mergeDueTasks,
+} from "./flow";
+import type { FailureKind } from "./types";
+import { decideRun, shouldAutoPause } from "./schedule/guard";
 import { taskToCommand } from "./schedule/command";
 import {
   defaultName,
@@ -89,7 +105,40 @@ import {
   taskToExport,
 } from "./task";
 import { BUILD } from "./version";
+import {
+  EXTRACT_AUXILIARY_HINT,
+  MAX_EXTRACT_INPUT,
+  extractRuleFromReplies,
+  extractRulesHaveAuxiliary,
+  groupMetricsByTarget,
+  metricPruneDeadline,
+  nextMetricMaintenanceAt,
+  processTaskMetrics,
+  pruneMetricsUntilDone,
+  roundMetric,
+  validateExtractPattern,
+} from "./metrics";
 import { affectsAlarmSchedule, maskValue, redactLog, redactSettingsForClient, redactState, redactTarget, redactTask, scrubSensitiveText, shouldAutoFillAdminId } from "./settings";
+import {
+  MAX_USER_TEMPLATES,
+  applyTemplate,
+  commitTemplateImport,
+  findBuiltinTemplate,
+  forgetLegacyTemplateOrigin,
+  isReservedTemplateId,
+  legacySettingsTemplates,
+  listBuiltinTemplates,
+  migrateLegacyTemplates,
+  packageOf,
+  previewTemplateImport,
+  saveTemplatePackage,
+  syncLegacySettingsTemplates,
+  templateFromTask,
+  validateTemplatePackage,
+  type PublicTemplate,
+  type StoredTaskTemplate,
+  type TaskTemplatePackage,
+} from "./templates";
 import {
   addOwnIds,
   addPendingOwn,
@@ -102,6 +151,69 @@ import {
   type OwnRange,
   type PendingOwnMessage,
 } from "./ownMessages";
+import {
+  MAX_MONITORS,
+  MONITOR_HIT_PRUNE_BATCH,
+  MONITOR_HIT_RETENTION_MS,
+  deliverMonitorHit,
+  matchMonitorText,
+  normalizeMonitorInput,
+  normalizeMonitorPatch,
+  pollDueMonitors,
+  publicMonitorHit,
+  publicMonitorTargets,
+  sameMonitorTarget,
+  validateMonitorTargets,
+  type Monitor,
+  type MonitorForwardTo,
+  type MonitorMessage,
+  type MonitorPatch,
+  type MonitorPollDeps,
+  type MonitorTelegramPort,
+} from "./monitor";
+import {
+  HOOK_GLOBAL_RATE_PER_DAY,
+  HOOK_INVALID_AUTH_LIMIT_PER_MINUTE,
+  HOOK_MAX_BODY_BYTES,
+  HOOK_QUEUE_BATCH,
+  HOOK_QUEUE_PRUNE_BATCH,
+  HOOK_QUEUE_RETENTION_MS,
+  TICK_BUDGET_MS,
+  TICK_OTHER_WORK_RESERVE_MS,
+  bumpChannelRate,
+  bumpGlobalRate,
+  bumpInvalidAuthRate,
+  checkInvalidAuthRate,
+  chooseAlarmTarget,
+  consumeHookQueue,
+  contentDedupeSince,
+  decideHookIdempotency,
+  evaluateHookRateLimits,
+  extractHookToken,
+  generateHookChannelId,
+  generateHookToken,
+  hashHookToken,
+  hookContentHash,
+  hookQueueDeadline,
+  hookQueueText,
+  isHookRetryableError,
+  isHookTimestampFresh,
+  mergeHookTargetPatch,
+  normalizeHookChannelCreate,
+  normalizeHookChannelPatch,
+  parseHookPayload,
+  parseIdempotencyKey,
+  publicHookChannel,
+  registerHookFailure,
+  renderHookTemplate,
+  serializeHookQueuePayload,
+  verifyHookSignature,
+  verifyHookToken,
+  type HookChannelRecord,
+  type HookQueueDeps,
+  type HookQueueRecord,
+  type HookQueueRunResult,
+} from "./gateway";
 
 interface Credentials {
   apiId: number | null;
@@ -165,6 +277,8 @@ const RUN_ALL_BATCH = 8;
 const RUN_ALL_BATCH_BUDGET_MS = 80_000;
 /** 定时批次耗到这个时间就不再补跑链式重试，避免一次 alarm 拖太久 */
 const CHAIN_RETRY_MAX_ELAPSED_MS = 5 * 60_000;
+/** 连接/会话不可用时，未尝试的到期重试顺延多久（避免 retry_at 过期造成 5 秒 alarm 风暴） */
+const RETRY_CONNECTION_POSTPONE_MS = 60_000;
 /**
  * 实体缓存（[markedId, accessHash, username, phone, name]）。
  * teleproto 把这份缓存放在 session 对象里，StringSession.save() 不会带上它，
@@ -185,10 +299,10 @@ const CLIENT_IDLE_REUSE_MS = 30_000;
 
 const REPLY_MARKERS = ["✅", "❌", "⚠️", "📋", "💡", "⚙️", "🔧", "📝", "🚀", "⏰", "🗑️"];
 
-function json(data: unknown, status = 200): Response {
+function json(data: unknown, status = 200, headers: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(data), {
     status,
-    headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" },
+    headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", ...headers },
   });
 }
 
@@ -256,9 +370,45 @@ function intParam(value: unknown, fallback: number, min: number, max: number): n
   return Math.max(min, Math.min(max, parsed));
 }
 
+function normalizePeerIdValue(value: unknown): string {
+  if (value === null || value === undefined) return "";
+  if (typeof value === "string" || typeof value === "number" || typeof value === "bigint") {
+    return String(value).replace(/^-100/, "").replace(/^-/, "");
+  }
+  if (typeof value === "object") {
+    const record = value as { userId?: unknown; channelId?: unknown; chatId?: unknown; id?: unknown };
+    const picked = record.userId ?? record.channelId ?? record.chatId ?? record.id;
+    return picked === null || picked === undefined ? "" : String(picked).replace(/^-100/, "").replace(/^-/, "");
+  }
+  return "";
+}
+
 function isOwnReply(text: string): boolean {
   const trimmed = text.trimStart();
   return REPLY_MARKERS.some((marker) => trimmed.startsWith(marker));
+}
+
+/** 队列记录的对外摘要：不返回原始 payload，只给前 200 字预览 */
+function publicHookDelivery(record: HookQueueRecord) {
+  return {
+    id: record.id,
+    status: record.status,
+    attempts: record.attempts,
+    nextAttemptAt: record.nextAttemptAt,
+    createdAt: record.createdAt,
+    sentAt: record.sentAt,
+    error: record.error,
+    preview: hookQueueText(record.payload).replace(/\s+/g, " ").slice(0, 200),
+  };
+}
+
+function publicStoredTemplate(template: StoredTaskTemplate): PublicTemplate {
+  return {
+    ...packageOf(template),
+    source: template.source,
+    createdAt: template.createdAt,
+    updatedAt: template.updatedAt,
+  };
 }
 
 export class TgAgent implements DurableObject {
@@ -286,13 +436,27 @@ export class TgAgent implements DurableObject {
   }
 
   /** 串行化所有会改状态的操作（DO 里仍可能并发交错 await） */
-  private serialize<T>(fn: () => Promise<T>): Promise<T> {
+  private serialize<T>(fn: () => T | Promise<T>): Promise<T> {
     const run = this.queue.then(fn, fn);
     this.queue = run.then(
       () => undefined,
       () => undefined,
     );
     return run;
+  }
+
+  /** 模板校验/套用共用的当前构建版本（minAppVersion 比较口径） */
+  private templateOptions(): { currentVersion: string } {
+    return { currentVersion: BUILD.version };
+  }
+
+  /** 首次读取模板相关数据时把旧 Settings.templates 迁到 templates 表（幂等） */
+  private ensureTemplatesMigrated(): void {
+    migrateLegacyTemplates(this.store, this.templateOptions());
+  }
+
+  private publicTemplates(): PublicTemplate[] {
+    return this.store.listTemplates().map(publicStoredTemplate);
   }
 
   async fetch(request: Request): Promise<Response> {
@@ -318,8 +482,12 @@ export class TgAgent implements DurableObject {
           clearNotifyWebhook,
           clearAdminUserId,
           notifyWebhookToken,
+          templates: templatesPatch,
           ...rest
         } = body;
+        if (templatesPatch !== undefined && !Array.isArray(templatesPatch)) {
+          return jsonError("templates 必须是数组", 400);
+        }
         const patch: Partial<Settings> = { ...rest };
         // 地址回传时是脱敏的：留空或带 ****（直接调 API 回传脱敏值）都表示"不修改"，要清空请勾「清除 Webhook」
         if (
@@ -356,6 +524,14 @@ export class TgAgent implements DurableObject {
         this.store.saveSettings(sanitizeSettings(patch));
         if (clearTurnstileSecret) this.store.saveSettings({ turnstileSecretKey: "" });
         if (clearNotifyWebhookSecret) this.store.saveSettings({ notifyWebhookSecret: "" });
+        // 旧版接口仍可能通过 templates 字段保存自定义模板：按 ID 增量合并，保留现代模板完整包与导入来源
+        if (templatesPatch !== undefined) {
+          this.ensureTemplatesMigrated();
+          syncLegacySettingsTemplates(this.store, templatesPatch, {
+            prefix: this.store.getSettings().triggerPrefix ?? "tg",
+            ...this.templateOptions(),
+          });
+        }
         // 只粘了 token / 少了 https:// 的地址，按渠道补全（再存一次）
         const effective = this.store.getSettings();
         const normalizedUrl = normalizeWebhookUrl(effective.notifyWebhook ?? "", effective.notifyWebhookKind ?? "generic");
@@ -365,9 +541,767 @@ export class TgAgent implements DurableObject {
         const after = this.store.getSettings();
         if (before.controlChat !== after.controlChat) {
           this.resetTriggerCursor([before.controlChat || "self", after.controlChat || "self"]);
+          const disabledCount = this.revalidateMonitorsForControlChat(after);
+          if (disabledCount > 0) await this.scheduleNextAlarm();
         }
         if (affectsAlarmSchedule(before, after)) await this.scheduleNextAlarm();
-        return json({ settings: redactSettingsForClient(after) });
+        this.ensureTemplatesMigrated();
+        return json({
+          settings: redactSettingsForClient({
+            ...after,
+            templates: legacySettingsTemplates(this.store.listTemplates()),
+          }),
+        });
+      }
+
+      if (path === "/metrics" && method === "GET") {
+        const taskId = intParam(url.searchParams.get("taskId"), 0, 0, Number.MAX_SAFE_INTEGER) || null;
+        const targetKey = (url.searchParams.get("targetKey") ?? "").trim() || null;
+        const ruleId = (url.searchParams.get("ruleId") ?? "").trim().slice(0, 40) || null;
+        const days = intParam(url.searchParams.get("days"), 30, 1, 365);
+        return json(this.metricsResponse({ taskId, targetKey, ruleId, days }));
+      }
+      if (path === "/metrics/overview" && method === "GET") {
+        return json(this.buildMetricsOverview());
+      }
+      if (path === "/extract/test" && method === "POST") {
+        const body = await readJson<unknown>(request);
+        if (!isObjectRecord(body)) return jsonError("请求体必须是对象", 400);
+        const validated = validateExtractPattern(body.pattern);
+        if (!validated.ok) return jsonError(validated.error, 400);
+        const kind: ExtractKind = body.kind === "text" ? "text" : "number";
+        const rawInput = String(body.input ?? body.text ?? body.sample ?? "");
+        const truncated = rawInput.length > MAX_EXTRACT_INPUT;
+        const input = rawInput.slice(0, MAX_EXTRACT_INPUT);
+        const startedAt = Date.now();
+        const result = extractRuleFromReplies(
+          { id: "test", name: "试算", kind, pattern: validated.pattern },
+          [{ text: input, at: startedAt }],
+          startedAt,
+        );
+        const elapsedMs = Math.max(0, Date.now() - startedAt);
+        if (result.ok) {
+          return json({
+            ok: true,
+            matched: true,
+            raw: result.value.raw,
+            valueNum: result.value.valueNum,
+            valueText: result.value.valueText,
+            error: null,
+            elapsedMs,
+            truncated,
+          });
+        }
+        return json({
+          ok: true,
+          matched: false,
+          raw: null,
+          valueNum: null,
+          valueText: null,
+          error: result.reason,
+          elapsedMs,
+          truncated,
+        });
+      }
+
+      // ---------- 关键词监控 ----------
+      if (path === "/monitors" && method === "GET") {
+        return json(this.listMonitorsResponse());
+      }
+      if (path === "/monitors" && method === "POST") {
+        const body = await readJson<unknown>(request);
+        const settings = this.store.getSettings();
+        const parsed = normalizeMonitorInput(body, {
+          controlChat: settings.controlChat,
+          me: this.monitorMe(),
+        });
+        if (!parsed.ok) return jsonError(parsed.error, 400);
+        return await this.serialize(async () => {
+          if (this.store.countMonitors() >= MAX_MONITORS) {
+            return jsonError(`监控数量已达上限（${MAX_MONITORS}）`, 400);
+          }
+          const now = Date.now();
+          let source = this.hydratePrivateTarget(parsed.value.source);
+          let forwardTo = parsed.value.forwardTo;
+          if (this.session()) {
+            source = await this.withClient(
+              (client) => this.resolveMonitorTarget(client, source, "source"),
+              { replay: true },
+            );
+            if (typeof forwardTo !== "string") {
+              forwardTo = await this.withClient(
+                (client) => this.resolveMonitorTarget(client, forwardTo as Target, "forwardTo"),
+                { replay: true },
+              );
+            }
+          } else if (typeof forwardTo !== "string") {
+            forwardTo = this.hydratePrivateTarget(forwardTo);
+          }
+          const loopError = validateMonitorTargets(source, forwardTo, {
+            controlChat: settings.controlChat,
+            me: this.monitorMe(),
+          });
+          if (loopError) return jsonError(loopError, 400);
+          const created = this.store.createMonitor(
+            {
+              ...parsed.value,
+              id: 0,
+              source,
+              forwardTo,
+              baselinePending: true,
+              lastMessageId: null,
+              lastPollAt: null,
+              nextPollAt: parsed.value.enabled ? now + parsed.value.pollMinutes * 60_000 : null,
+              backoffUntil: null,
+              generation: 1,
+              createdAt: now,
+              updatedAt: now,
+            },
+            now,
+          );
+          this.store.addLog({
+            taskId: null,
+            taskName: created.name,
+            at: now,
+            ok: true,
+            level: "info",
+            message: `已创建监控「${created.name}」`,
+            detail: `来源：${created.source.username ? `@${created.source.username}` : created.source.title || created.source.id}`,
+            source: "monitor",
+          });
+          await this.scheduleNextAlarm();
+          return json({ monitor: this.publicMonitor(created) });
+        });
+      }
+      if (path === "/monitors/test" && method === "POST") {
+        const body = await readJson<unknown>(request);
+        if (!isObjectRecord(body)) return jsonError("请求体必须是对象", 400);
+        return await this.serialize(async () => {
+          const now = Date.now();
+          const until = this.store.getMonitorCooldownUntil();
+          if (until !== null && until > now) {
+            const seconds = Math.max(1, Math.ceil((until - now) / 1000));
+            return json({ error: `监控处于 FloodWait 冷却中，请 ${seconds} 秒后再试` }, 429, {
+              "retry-after": String(seconds),
+            });
+          }
+          return this.testMonitor(body);
+        });
+      }
+
+      const monitorHitAction = /^\/monitors\/(\d+)\/hits\/(\d+)\/(forward|ignore)$/.exec(path);
+      if (monitorHitAction && method === "POST") {
+        const monitorId = Number(monitorHitAction[1]);
+        const hitId = Number(monitorHitAction[2]);
+        const action = monitorHitAction[3];
+        return await this.serialize(async () => {
+          const monitor = this.store.getMonitor(monitorId);
+          if (!monitor) return jsonError("监控不存在", 404);
+          const hit = this.store.getMonitorHit(hitId);
+          if (!hit || hit.monitorId !== monitorId) return jsonError("命中记录不存在", 404);
+          if (action === "ignore") {
+            if (hit.status === "confirmed" && hit.forwarded) {
+              return jsonError("这条命中已经转发，无需忽略", 400);
+            }
+            this.store.markMonitorHitConfirmed(hit.id, 0);
+            this.store.addLog({
+              taskId: null,
+              taskName: monitor.name,
+              at: Date.now(),
+              ok: true,
+              level: "info",
+              message: `监控「${monitor.name}」已忽略命中 #${hit.sourceMsgId}`,
+              detail: null,
+              source: "monitor",
+            });
+            const updated = this.store.getMonitorHit(hit.id) ?? hit;
+            return json({ ok: true, hit: publicMonitorHit(updated, monitor) });
+          }
+          if (hit.status !== "uncertain" && hit.status !== "pending") {
+            return jsonError("只有待核对或未发送的命中可以手动转发", 400);
+          }
+          const cooldown = this.store.getMonitorCooldownUntil();
+          if (cooldown !== null && cooldown > Date.now()) {
+            const seconds = Math.max(1, Math.ceil((cooldown - Date.now()) / 1000));
+            return json({ error: `监控处于 FloodWait 冷却中，请 ${seconds} 秒后再试` }, 429, {
+              "retry-after": String(seconds),
+            });
+          }
+          const settings = this.store.getSettings();
+          const hitSnapshotSource = hit.source ?? monitor.source;
+          const manualLoopError = validateMonitorTargets(hitSnapshotSource, monitor.forwardTo, {
+            controlChat: settings.controlChat,
+            me: this.monitorMe(),
+          });
+          if (manualLoopError) {
+            return jsonError(`手动转发已阻止：${manualLoopError}`, 409);
+          }
+          const deadline = Date.now() + TICK_BUDGET_MS;
+          let result: Awaited<ReturnType<typeof deliverMonitorHit>> | null = null;
+          const logs: string[] = [];
+          try {
+            await this.withClient(
+              async (client) => {
+                const bounded = withDeadlineClient(client, deadline);
+                const deps = this.monitorDeps(bounded, deadline, logs);
+                let text = hit.excerpt ?? "";
+                const hitSource = hit.source ?? monitor.source;
+                if (deps.port.fetchMessage) {
+                  try {
+                    const original = await deps.port.fetchMessage(hitSource, hit.sourceMsgId);
+                    if (original?.message) text = original.message;
+                  } catch {
+                    /* 取不到原消息就用摘要 */
+                  }
+                }
+                result = await deliverMonitorHit(monitor, hit, text, {
+                  store: this.store,
+                  port: deps.port,
+                  now: () => Date.now(),
+                  timezone: settings.timezone ?? 8,
+                  onForwarded: (_m, dest, messageId) => this.recordMonitorOwn(dest, messageId),
+                });
+                if (result.floodWaitSeconds !== undefined) {
+                  const now = Date.now();
+                  const until = now + Math.max(1, result.floodWaitSeconds) * 1000;
+                  this.store.updateMonitor(monitorId, { backoffUntil: until, lastPollAt: now }, now);
+                  this.store.setMonitorCooldown(until);
+                }
+              },
+              { deadline },
+            );
+          } catch (error) {
+            if (isConnectionError(error)) {
+              await this.dropClient();
+            }
+            return jsonError(error, 400);
+          }
+          const delivered = result as Awaited<ReturnType<typeof deliverMonitorHit>> | null;
+          const updated = this.store.getMonitorHit(hit.id) ?? hit;
+          const fresh = this.store.getMonitor(monitorId) ?? monitor;
+          if (delivered?.limitReached) {
+            this.store.addLog({
+              taskId: null,
+              taskName: monitor.name,
+              at: Date.now(),
+              ok: false,
+              level: "warn",
+              message: `监控「${monitor.name}」达到每日转发上限（${monitor.dailyCap}），手动转发未执行`,
+              detail: `命中 #${hit.sourceMsgId}`,
+              source: "monitor",
+            });
+          } else if (delivered?.status === "confirmed") {
+            this.store.addLog({
+              taskId: null,
+              taskName: monitor.name,
+              at: Date.now(),
+              ok: true,
+              level: "info",
+              message: `监控「${monitor.name}」手动转发命中 #${hit.sourceMsgId}`,
+              detail: delivered.via === "copy" ? "来源禁止转发，已复制文本并附原消息链接" : null,
+              source: "monitor",
+            });
+          }
+          await this.scheduleNextAlarm();
+          return json({
+            ok: delivered?.status === "confirmed",
+            result: delivered,
+            hit: publicMonitorHit(updated, fresh),
+            monitor: this.publicMonitor(fresh),
+          });
+        });
+      }
+
+      if (/^\/monitors\/\d+\/hits$/.test(path) && method === "GET") {
+        const id = Number(/^\/monitors\/(\d+)\/hits$/.exec(path)?.[1] ?? 0);
+        const monitor = this.store.getMonitor(id);
+        if (!monitor) return jsonError("监控不存在", 404);
+        const limit = intParam(url.searchParams.get("limit"), 50, 1, 200);
+        return await this.serialize(() => {
+          // 崩溃遗留的 sending 命中读取时也标记为待核对，避免界面一直显示发送中
+          this.store.markStaleMonitorSendingUncertain(id);
+          const fresh = this.store.getMonitor(id) ?? monitor;
+          return json({
+            monitor: this.publicMonitor(fresh),
+            hits: this.store.listMonitorHits(id, limit).map((hit) => publicMonitorHit(hit, fresh)),
+          });
+        });
+      }
+
+      const monitorMatch = /^\/monitors\/(\d+)(\/run)?$/.exec(path);
+      if (monitorMatch) {
+        const id = Number(monitorMatch[1]);
+        const suffix = monitorMatch[2];
+        const monitor = this.store.getMonitor(id);
+        if (!monitor) return jsonError("监控不存在", 404);
+        if (suffix === "/run" && method === "POST") {
+          return await this.serialize(async () => {
+            const cooldown = this.store.getMonitorCooldownUntil();
+            if (cooldown !== null && cooldown > Date.now()) {
+              const seconds = Math.max(1, Math.ceil((cooldown - Date.now()) / 1000));
+              return json({ error: `监控处于 FloodWait 冷却中，请 ${seconds} 秒后再试` }, 429, {
+                "retry-after": String(seconds),
+              });
+            }
+            return json(await this.runMonitorNow(id));
+          });
+        }
+        if (!suffix && method === "GET") {
+          return json({ monitor: this.publicMonitor(monitor) });
+        }
+        if (!suffix && (method === "PATCH" || method === "PUT")) {
+          const body = await readJson<unknown>(request);
+          return await this.serialize(async () => {
+            const current = this.store.getMonitor(id);
+            if (!current) return jsonError("监控不存在", 404);
+            const settings = this.store.getSettings();
+            const parsed = normalizeMonitorPatch(body, current, {
+              controlChat: settings.controlChat,
+              me: this.monitorMe(),
+            });
+            if (!parsed.ok) return jsonError(parsed.error, 400);
+            const patch: MonitorPatch = { ...parsed.value };
+            if (patch.source && !sameMonitorTarget(current.source, patch.source)) {
+              patch.source = this.session()
+                ? await this.withClient(
+                    (client) => this.resolveMonitorTarget(client, patch.source as Target, "source"),
+                    { replay: true },
+                  )
+                : this.hydratePrivateTarget(patch.source);
+            }
+            if (patch.forwardTo !== undefined && typeof patch.forwardTo !== "string") {
+              const currentForward = current.forwardTo;
+              const identitySame =
+                typeof currentForward !== "string" && sameMonitorTarget(currentForward, patch.forwardTo);
+              if (!identitySame) {
+                patch.forwardTo = this.session()
+                  ? await this.withClient(
+                      (client) => this.resolveMonitorTarget(client, patch.forwardTo as Target, "forwardTo"),
+                      { replay: true },
+                    )
+                  : this.hydratePrivateTarget(patch.forwardTo);
+              }
+            }
+            const effectiveSource = patch.source ?? current.source;
+            const effectiveForwardTo = patch.forwardTo ?? current.forwardTo;
+            const loopError = validateMonitorTargets(effectiveSource, effectiveForwardTo, {
+              controlChat: settings.controlChat,
+              me: this.monitorMe(),
+            });
+            if (loopError) return jsonError(loopError, 400);
+            const now = Date.now();
+            const enabling = !current.enabled && patch.enabled === true;
+            const disabling = current.enabled && patch.enabled === false;
+            const sourceChanged = Boolean(patch.source && !sameMonitorTarget(current.source, patch.source));
+            const previousSource = current.source;
+            const pollChanged = patch.pollMinutes !== undefined && patch.pollMinutes !== current.pollMinutes;
+            const nextEnabled = patch.enabled ?? current.enabled;
+            const nextPollMinutes = patch.pollMinutes ?? current.pollMinutes;
+            let finalizedPending = 0;
+            if (enabling) {
+              finalizedPending = this.store.finalizePendingMonitorHits(id);
+              patch.baselinePending = true;
+              patch.lastMessageId = null;
+              patch.backoffUntil = null;
+              patch.nextPollAt = now + nextPollMinutes * 60_000;
+            } else if (disabling) {
+              finalizedPending = this.store.finalizePendingMonitorHits(id);
+              patch.baselinePending = true;
+              patch.nextPollAt = null;
+              patch.backoffUntil = null;
+            } else if (pollChanged && nextEnabled) {
+              patch.nextPollAt = now + nextPollMinutes * 60_000;
+            }
+            // 来源变更的代次递增独立于启停分支：同次 PATCH 改来源 + 启停也必须换代
+            if (sourceChanged) {
+              patch.generation = Math.max(1, current.generation ?? 1) + 1;
+              patch.baselinePending = true;
+              patch.lastMessageId = null;
+              patch.backoffUntil = null;
+              patch.nextPollAt = nextEnabled ? now + nextPollMinutes * 60_000 : null;
+            }
+            const updated = this.store.updateMonitor(id, patch, now) ?? current;
+            if (sourceChanged) this.cleanupMonitorOwnForSource(previousSource);
+            const detailBits = [
+              enabling ? "重新启用：将忽略停用期间的新消息，从最新消息开始" : null,
+              disabling ? "已停用" : null,
+              sourceChanged ? `来源已变更：代次 #${updated.generation}，旧命中保留原来源快照` : null,
+              finalizedPending > 0 ? `旧待发送命中 ${finalizedPending} 条已转为未转发终态` : null,
+            ].filter(Boolean);
+            this.store.addLog({
+              taskId: null,
+              taskName: updated.name,
+              at: now,
+              ok: true,
+              level: "info",
+              message: `已更新监控「${updated.name}」`,
+              detail: detailBits.length ? detailBits.join("；") : null,
+              source: "monitor",
+            });
+            await this.scheduleNextAlarm();
+            return json({ monitor: this.publicMonitor(updated) });
+          });
+        }
+        if (!suffix && method === "DELETE") {
+          return await this.serialize(async () => {
+            const removed = this.store.deleteMonitor(id);
+            if (!removed) return jsonError("监控不存在", 404);
+            this.cleanupMonitorOwnForSource(monitor.source);
+            this.store.addLog({
+              taskId: null,
+              taskName: monitor.name,
+              at: Date.now(),
+              ok: true,
+              level: "info",
+              message: `已删除监控「${monitor.name}」`,
+              detail: "关联命中记录已一并删除",
+              source: "monitor",
+            });
+            await this.scheduleNextAlarm();
+            return json({ ok: true });
+          });
+        }
+        return jsonError("不支持的请求方法", 405);
+      }
+
+      // ---------- 任务模板库 ----------
+      if (path === "/templates/catalog" && method === "GET") {
+        return json({ templates: listBuiltinTemplates(this.templateOptions()) });
+      }
+      if (path === "/templates/import" && method === "POST") {
+        const body = await readJson<unknown>(request);
+        if (!isObjectRecord(body)) return jsonError("请求体必须是对象", 400);
+        const text =
+          typeof body.text === "string"
+            ? body.text
+            : typeof body.json === "string"
+              ? body.json
+              : Array.isArray(body.templates)
+                ? JSON.stringify(body.templates)
+                : typeof body.schema === "string"
+                  ? JSON.stringify(body)
+                  : "";
+        this.ensureTemplatesMigrated();
+        const existingIds = new Set<string>([
+          ...this.store.listTemplates().map((item) => item.id),
+          ...listBuiltinTemplates(this.templateOptions()).map((item) => item.id),
+        ]);
+        const preview = previewTemplateImport(text, { ...this.templateOptions(), existingIds });
+        if (!preview.ok) return jsonError(preview.error, preview.status);
+        return json(preview);
+      }
+      if (path === "/templates/apply" && method === "POST") {
+        const body = await readJson<unknown>(request);
+        if (!isObjectRecord(body)) return jsonError("请求体必须是对象", 400);
+        const id = typeof body.id === "string" ? body.id.trim() : "";
+        if (!id) return jsonError("缺少模板 ID", 400);
+        const source = body.source;
+        const onlyBuiltin = source === "builtin";
+        const onlyMine = source === "mine" || source === "import";
+        if (source !== undefined && !onlyBuiltin && !onlyMine) return jsonError("模板来源不合法", 400);
+        let template: TaskTemplatePackage | null = null;
+        if (!onlyMine) {
+          const builtin = findBuiltinTemplate(id, this.templateOptions());
+          if (builtin) template = packageOf(builtin);
+        }
+        if (!template && !onlyBuiltin) {
+          this.ensureTemplatesMigrated();
+          const stored = this.store.getTemplate(id);
+          if (stored) template = packageOf(stored);
+        }
+        if (!template) return jsonError("模板不存在", 404);
+        const applied = applyTemplate(template, { ...this.templateOptions(), variables: body.variables });
+        if (!applied.ok) return jsonError(applied.error, 400);
+        return json({
+          task: applied.task,
+          targetHint: applied.targetHint,
+          variables: applied.variables,
+          warnings: applied.warnings,
+        });
+      }
+      if (path === "/templates/from-task" && method === "POST") {
+        const body = await readJson<unknown>(request);
+        if (!isObjectRecord(body)) return jsonError("请求体必须是对象", 400);
+        const taskId = intParam(body.taskId, 0, 0, Number.MAX_SAFE_INTEGER);
+        if (!taskId) return jsonError("缺少任务 ID", 400);
+        const task = this.store.getTask(taskId);
+        if (!task) return jsonError("任务不存在", 404);
+        const generated = templateFromTask(task, {
+          name: body.name,
+          description: body.description,
+          author: body.author,
+          category: body.category,
+          tags: body.tags,
+          variables: body.variables,
+          ...this.templateOptions(),
+        });
+        if (!generated.ok) return jsonError(generated.error, 400);
+        return json({ template: generated.template, warnings: generated.warnings });
+      }
+      if (path === "/templates/copy" && method === "POST") {
+        const body = await readJson<unknown>(request);
+        if (!isObjectRecord(body)) return jsonError("请求体必须是对象", 400);
+        const id = typeof body.id === "string" ? body.id.trim() : "";
+        if (!id) return jsonError("缺少模板 ID", 400);
+        return await this.serialize(() => {
+          this.ensureTemplatesMigrated();
+          const builtin = findBuiltinTemplate(id, this.templateOptions());
+          if (!builtin) return jsonError("内置模板不存在", 404);
+          const taken = new Set<string>([
+            ...this.store.listTemplates().map((item) => item.id),
+            ...listBuiltinTemplates(this.templateOptions()).map((item) => item.id),
+          ]);
+          const base = `${builtin.id}-copy`.slice(0, 44);
+          let nextId = base;
+          let suffix = 2;
+          while (taken.has(nextId) || isReservedTemplateId(nextId)) {
+            nextId = `${base}-${suffix}`.slice(0, 48);
+            suffix += 1;
+          }
+          const validated = validateTemplatePackage(
+            { ...packageOf(builtin), id: nextId, name: `${builtin.name}（副本）`.slice(0, 60) },
+            this.templateOptions(),
+          );
+          if (!validated.ok) return jsonError(validated.error, 400);
+          const saved = saveTemplatePackage(this.store, validated.template, { source: "mine" });
+          if (!saved.ok) return jsonError(saved.error, saved.status);
+          return json({ template: publicStoredTemplate(saved.template) });
+        });
+      }
+      if (path === "/templates" && method === "GET") {
+        this.ensureTemplatesMigrated();
+        return json({ templates: this.publicTemplates(), limit: MAX_USER_TEMPLATES });
+      }
+      if (path === "/templates" && method === "POST") {
+        const body = await readJson<unknown>(request);
+        if (!isObjectRecord(body)) return jsonError("请求体必须是对象", 400);
+        return await this.serialize(() => {
+          this.ensureTemplatesMigrated();
+          if (typeof body.text === "string") {
+            // 确认导入：接收原始 JSON 文本（≤64 KB），重新校验后落库，避免多模板规范化膨胀撑爆请求体
+            const existingIds = new Set<string>([
+              ...this.store.listTemplates().map((item) => item.id),
+              ...listBuiltinTemplates(this.templateOptions()).map((item) => item.id),
+            ]);
+            const preview = previewTemplateImport(body.text, { ...this.templateOptions(), existingIds });
+            if (!preview.ok) return jsonError(preview.error, preview.status);
+            const validPackages = preview.items.flatMap((item) =>
+              item.ok && item.template ? [item.template] : [],
+            );
+            const committed = commitTemplateImport(this.store, validPackages, {
+              ...this.templateOptions(),
+              source: "import",
+            });
+            const invalidSkipped = preview.items
+              .filter((item) => !item.ok)
+              .map((item) => ({
+                ...(!item.ok && item.name ? { name: item.name } : {}),
+                reason: !item.ok ? item.error : "",
+              }));
+            return json({
+              created: committed.created,
+              skipped: [...invalidSkipped, ...committed.skipped],
+              templates: this.publicTemplates(),
+            });
+          }
+          if (Array.isArray(body.templates)) {
+            if (body.templates.length > 50) return jsonError("一次最多导入 50 个模板", 400);
+            const result = commitTemplateImport(this.store, body.templates, {
+              ...this.templateOptions(),
+              source: "import",
+            });
+            return json({ ...result, templates: this.publicTemplates() });
+          }
+          const rawTemplate = isObjectRecord(body.template) ? body.template : body;
+          const validated = validateTemplatePackage(rawTemplate, this.templateOptions());
+          if (!validated.ok) return jsonError(validated.error, 400);
+          const saved = saveTemplatePackage(this.store, validated.template, { source: "mine" });
+          if (!saved.ok) return jsonError(saved.error, saved.status);
+          return json({ template: publicStoredTemplate(saved.template) });
+        });
+      }
+      if (/^\/templates\//.test(path)) {
+        const templateMatch = /^\/templates\/([a-z0-9][a-z0-9_-]{1,47})$/.exec(path);
+        if (!templateMatch) return jsonError("模板不存在", 404);
+        const id = templateMatch[1];
+        if (method === "GET") {
+          this.ensureTemplatesMigrated();
+          const stored = this.store.getTemplate(id);
+          if (stored) return json({ template: publicStoredTemplate(stored) });
+          const builtin = findBuiltinTemplate(id, this.templateOptions());
+          if (builtin) return json({ template: builtin });
+          return jsonError("模板不存在", 404);
+        }
+        if (method === "PATCH" || method === "PUT") {
+          const body = await readJson<unknown>(request);
+          if (!isObjectRecord(body)) return jsonError("请求体必须是对象", 400);
+          return await this.serialize(() => {
+            this.ensureTemplatesMigrated();
+            const stored = this.store.getTemplate(id);
+            if (!stored && findBuiltinTemplate(id, this.templateOptions())) {
+              return jsonError("内置模板只读，可先复制为我的模板", 400);
+            }
+            if (!stored) return jsonError("模板不存在", 404);
+            const rawCandidate = isObjectRecord(body.template) ? body.template : body;
+            if (rawCandidate.id !== undefined && rawCandidate.id !== id) {
+              return jsonError("路径中的模板 ID 与模板内容不一致", 400);
+            }
+            const validated = validateTemplatePackage({ ...rawCandidate, id }, this.templateOptions());
+            if (!validated.ok) return jsonError(validated.error, 400);
+            const updated = this.store.updateTemplate(id, validated.template, Date.now());
+            if (updated) forgetLegacyTemplateOrigin(this.store, id);
+            return json({ template: updated ? publicStoredTemplate(updated) : null });
+          });
+        }
+        if (method === "DELETE") {
+          return await this.serialize(() => {
+            this.ensureTemplatesMigrated();
+            const stored = this.store.getTemplate(id);
+            if (!stored) {
+              if (findBuiltinTemplate(id, this.templateOptions())) {
+                return jsonError("内置模板只读", 400);
+              }
+              return jsonError("模板不存在", 404);
+            }
+            this.store.deleteTemplate(id);
+            forgetLegacyTemplateOrigin(this.store, id);
+            return json({ ok: true });
+          });
+        }
+        return jsonError("不支持的请求方法", 405);
+      }
+
+      // ---------- 入站 Webhook：外部投递（token 鉴权在 DO 内 serialize 里完成） ----------
+      const hookInbound = /^\/hook\/([A-Za-z0-9_-]+)$/.exec(path);
+      if (hookInbound && method === "POST") {
+        return await this.serialize(() => this.handleHookDelivery(hookInbound[1], request));
+      }
+
+      // ---------- 入站 Webhook：通道管理（登录态） ----------
+      if (path === "/hooks" && method === "GET") {
+        return json(this.listHooksResponse());
+      }
+      if (path === "/hooks" && method === "POST") {
+        const body = await readJson<unknown>(request);
+        const parsed = normalizeHookChannelCreate(body);
+        if (!parsed.ok) return jsonError(parsed.error, 400);
+        return await this.serialize(async () => {
+          const now = Date.now();
+          const token = generateHookToken();
+          const input = parsed.value;
+          const channel = this.store.createHookChannel({
+            id: generateHookChannelId(),
+            name: input.name,
+            target: this.session() ? this.hydratePrivateTarget(input.target) : input.target,
+            threadId: input.threadId,
+            template: input.template,
+            enabled: input.enabled,
+            ratePerMinute: input.ratePerMinute,
+            ratePerDay: input.ratePerDay,
+            tokenHash: await hashHookToken(token),
+            hmacSecret: input.hmacSecret,
+            createdAt: now,
+            lastUsedAt: null,
+          });
+          this.store.addLog({
+            taskId: null,
+            taskName: null,
+            at: now,
+            ok: true,
+            level: "info",
+            message: `已创建 Webhook 通道「${channel.name}」`,
+            detail: null,
+            source: "webhook",
+          });
+          return json({ channel: publicHookChannel(channel), token });
+        });
+      }
+
+      const hookMatch = /^\/hooks\/([A-Za-z0-9_-]+)(\/rotate|\/test)?$/.exec(path);
+      if (hookMatch) {
+        const channelId = hookMatch[1];
+        const suffix = hookMatch[2];
+        const channel = this.store.getHookChannel(channelId);
+        if (!channel) return jsonError("通道不存在", 404);
+
+        if (!suffix && method === "GET") {
+          return json(this.hookDetailResponse(channel));
+        }
+        if (!suffix && (method === "PATCH" || method === "PUT")) {
+          const body = await readJson<unknown>(request);
+          const parsed = normalizeHookChannelPatch(body);
+          if (!parsed.ok) return jsonError(parsed.error, 400);
+          return await this.serialize(async () => {
+            const current = this.store.getHookChannel(channelId);
+            if (!current) return jsonError("通道不存在", 404);
+            const patch = { ...parsed.value };
+            if (patch.target) {
+              const identityOf = (target: Target) => String(target.username || target.id || "").trim().toLowerCase();
+              if (identityOf(current.target) === identityOf(patch.target)) {
+                patch.target = this.hydratePrivateTarget(mergeHookTargetPatch(current.target, patch.target));
+              } else if (this.session()) {
+                const incoming = patch.target;
+                try {
+                  patch.target = await this.withClient(
+                    async (client) => {
+                      const entity = await resolveEntity(client, incoming);
+                      return this.toTarget(client, entity, incoming.id);
+                    },
+                    { replay: true },
+                  );
+                } catch {
+                  patch.target = this.hydratePrivateTarget(incoming);
+                }
+              } else {
+                patch.target = this.hydratePrivateTarget(patch.target);
+              }
+            }
+            const updated = this.store.updateHookChannel(channelId, patch) ?? current;
+            return json({ channel: publicHookChannel(updated) });
+          });
+        }
+        if (!suffix && method === "DELETE") {
+          return await this.serialize(async () => {
+            const current = this.store.getHookChannel(channelId);
+            if (!current) return jsonError("通道不存在", 404);
+            const deleted = this.store.deleteHookChannel(channelId);
+            if (!deleted) return jsonError("通道不存在", 404);
+            this.store.addLog({
+              taskId: null,
+              taskName: null,
+              at: Date.now(),
+              ok: true,
+              level: "info",
+              message: `已删除 Webhook 通道「${current.name}」`,
+              detail: null,
+              source: "webhook",
+            });
+            return json({ ok: true });
+          });
+        }
+        if (suffix === "/rotate" && method === "POST") {
+          return await this.serialize(async () => {
+            const current = this.store.getHookChannel(channelId);
+            if (!current) return jsonError("通道不存在", 404);
+            const token = generateHookToken();
+            const updated = this.store.updateHookChannel(channelId, { tokenHash: await hashHookToken(token) });
+            if (!updated) return jsonError("通道不存在", 404);
+            this.store.addLog({
+              taskId: null,
+              taskName: null,
+              at: Date.now(),
+              ok: true,
+              level: "info",
+              message: `已轮换 Webhook 通道「${updated.name}」的令牌`,
+              detail: "旧令牌立即失效",
+              source: "webhook",
+            });
+            return json({ channel: publicHookChannel(updated), token });
+          });
+        }
+        if (suffix === "/test" && method === "POST") {
+          return await this.serialize(() => this.handleHookTest(channelId));
+        }
       }
 
       if (path === "/tasks" && method === "POST") {
@@ -594,7 +1528,10 @@ export class TgAgent implements DurableObject {
         }
         if (suffix === "/command" && method === "GET") {
           const settings = this.store.getSettings();
-          return json({ command: taskToCommand(task, settings.triggerPrefix ?? "") });
+          return json({
+            command: taskToCommand(task, settings.triggerPrefix ?? ""),
+            hint: extractRulesHaveAuxiliary(task.extractRules) ? EXTRACT_AUXILIARY_HINT : null,
+          });
         }
         if (suffix === "/logs" && method === "GET") {
           const limit = intParam(url.searchParams.get("limit"), 20, 1, 100);
@@ -823,8 +1760,15 @@ export class TgAgent implements DurableObject {
       if (path === "/command" && method === "POST") {
         const body = await readJson<TaskInput>(request);
         const settings = this.store.getSettings();
-        const normalized = normalizeTaskInput({ ...body, name: body.name ?? "" });
-        return json({ command: taskToCommand(normalized, settings.triggerPrefix ?? "") });
+        try {
+          const normalized = normalizeTaskInput({ ...body, name: body.name ?? "" });
+          return json({
+            command: taskToCommand(normalized, settings.triggerPrefix ?? ""),
+            hint: extractRulesHaveAuxiliary(normalized.extractRules) ? EXTRACT_AUXILIARY_HINT : null,
+          });
+        } catch (error) {
+          return jsonError(error, 400);
+        }
       }
 
       if (path === "/trigger/parse" && method === "POST") {
@@ -896,7 +1840,7 @@ export class TgAgent implements DurableObject {
       }
       if (path === "/tick" && method === "POST") {
         const ran = await this.serialize(() => this.tick());
-        return json({ ok: true, ran, nextRunAt: this.store.earliestNextRun() });
+        return json({ ok: true, ran, nextRunAt: this.earliestUpcomingRunAt() });
       }
 
       return jsonError(
@@ -920,6 +1864,15 @@ export class TgAgent implements DurableObject {
     return Math.max(15, Math.min(3600, settings.pollSeconds || 60)) * 1000;
   }
 
+  /** 对外展示的「下一次执行」：普通调度与待重试时间取更早者 */
+  private earliestUpcomingRunAt(): number | null {
+    const scheduled = this.store.earliestNextRun();
+    const retry = this.store.earliestRetryAt();
+    if (scheduled === null) return retry;
+    if (retry === null) return scheduled;
+    return Math.min(scheduled, retry);
+  }
+
   private async scheduleNextAlarm(): Promise<void> {
     const now = Date.now();
     const settings = this.store.getSettings();
@@ -928,6 +1881,9 @@ export class TgAgent implements DurableObject {
     const nextRun = this.store.earliestNextRun();
     if (nextRun) candidates.push(nextRun);
 
+    const nextRetry = this.store.earliestRetryAt();
+    if (nextRetry) candidates.push(nextRetry);
+
     if (settings.triggerEnabled && this.store.getKv(KV_SESSION)) {
       const lastPoll = Number(this.store.getKv("trigger:lastPoll") ?? 0);
       candidates.push(lastPoll ? lastPoll + this.pollIntervalMs() : now + 1_000);
@@ -935,6 +1891,17 @@ export class TgAgent implements DurableObject {
 
     const nextDeletion = this.store.nextDeletionAt();
     if (nextDeletion) candidates.push(nextDeletion);
+
+    const nextHook = this.store.nextHookPendingAt();
+    if (nextHook) candidates.push(nextHook);
+
+    const nextMetricMaintenance = nextMetricMaintenanceAt(this.store.oldestMetricAt());
+    if (nextMetricMaintenance) candidates.push(nextMetricMaintenance);
+
+    const monitorCooldown = this.store.getMonitorCooldownUntil();
+    if (monitorCooldown !== null && monitorCooldown <= now) this.store.clearMonitorCooldown();
+    const monitorWake = this.session() ? this.store.earliestMonitorWakeAt(now) : null;
+    if (monitorWake) candidates.push(monitorWake);
 
     const digestAt = this.nextDigestAtMs(settings);
     if (digestAt) candidates.push(digestAt);
@@ -946,15 +1913,14 @@ export class TgAgent implements DurableObject {
     const weeklyRetry = this.digestRetryAtMs("weekly", settings, now);
     if (weeklyRetry) candidates.push(weeklyRetry);
 
-    if (!candidates.length) {
+    const existing = await this.ctx.storage.getAlarm();
+    const decision = chooseAlarmTarget({ now, candidates, existingAlarm: existing });
+    if (decision.action === "delete") {
       await this.ctx.storage.deleteAlarm();
       return;
     }
-
-    const at = Math.max(Math.min(...candidates), now + 5_000);
-    const existing = await this.ctx.storage.getAlarm();
-    if (existing === null || Math.abs(existing - at) > 1_000) {
-      await this.ctx.storage.setAlarm(at);
+    if (decision.action === "set" && decision.at !== null) {
+      await this.ctx.storage.setAlarm(decision.at);
     }
   }
 
@@ -1046,9 +2012,10 @@ export class TgAgent implements DurableObject {
    * 到点就发当天日报：统计来自事件计数，失败任务名来自日志。
    * 用 kv 里的 lastSentAt 保证一天只发一次（alarm 可能一小时内被唤醒很多次）。
    */
-  private async maybeSendDigest(now: number): Promise<void> {
+  private async maybeSendDigest(now: number, deadline: number): Promise<void> {
     const settings = this.store.getSettings();
     if (!(settings.notifyEvents ?? []).includes("daily_digest")) return;
+    if (deadline - Date.now() < MIN_RPC_BUDGET_MS) return;
 
     const lastSentAt = Number(this.store.getKv("notify:digest:lastAt") ?? 0) || null;
     const due = shouldSendDigest({
@@ -1090,7 +2057,7 @@ export class TgAgent implements DurableObject {
           failedTasks: failedTaskNames(logs),
           totalTasks: counts.total,
           enabledTasks: counts.enabled,
-          nextRunAt: this.store.earliestNextRun(),
+          nextRunAt: this.earliestUpcomingRunAt(),
           lastMessage: tasks.find((task) => task.lastMessage)?.lastMessage ?? null,
         },
         { timezone: settings.timezone ?? 8, now },
@@ -1100,15 +2067,32 @@ export class TgAgent implements DurableObject {
       let delivered = false;
       if (hasTelegram) {
         try {
-          await this.withClient((client) =>
-            this.sendControlMessage(client, "me", `${content.title}\n${content.text}`),
+          await this.withClient(
+            (client) =>
+              this.sendControlMessage(
+                withDeadlineClient(client, deadline),
+                "me",
+                `${content.title}\n${content.text}`,
+              ),
+            { deadline },
           );
           delivered = true;
         } catch {
           /* 发不出去就只发 webhook */
         }
       }
-      const webhook = await this.sendWebhook(settings, { title: content.title, text: content.text, card: content.card });
+      let webhook = { ok: false } as { ok: boolean };
+      if (deadline - Date.now() >= MIN_RPC_BUDGET_MS) {
+        webhook = await this.sendWebhook(
+          settings,
+          { title: content.title, text: content.text, card: content.card },
+          deadline,
+        );
+      } else if (!delivered) {
+        // 预算不足不是投递失败：撤销本次占位，留给下一轮
+        this.store.deleteKv("notify:digest:lastAttemptAt");
+        return;
+      }
       if (webhook.ok) delivered = true;
       if (!delivered) {
         this.noteDigestFailure("digest", now, timezone, "所有通道都没发出去");
@@ -1142,9 +2126,10 @@ export class TgAgent implements DurableObject {
   }
 
   /** 周报：本周 vs 上周 + 失败最多的任务（同一周只发一次） */
-  private async maybeSendWeeklyDigest(now: number): Promise<void> {
+  private async maybeSendWeeklyDigest(now: number, deadline: number): Promise<void> {
     const settings = this.store.getSettings();
     if (!(settings.notifyEvents ?? []).includes("weekly_digest")) return;
+    if (deadline - Date.now() < MIN_RPC_BUDGET_MS) return;
 
     const lastSentAt = Number(this.store.getKv("notify:weekly:lastAt") ?? 0) || null;
     const due = shouldSendWeeklyDigest({
@@ -1186,7 +2171,7 @@ export class TgAgent implements DurableObject {
           topFailed: topFailingTasks(current),
           totalTasks: counts.total,
           enabledTasks: counts.enabled,
-          nextRunAt: this.store.earliestNextRun(),
+          nextRunAt: this.earliestUpcomingRunAt(),
         },
         { timezone: tz, now },
       );
@@ -1194,15 +2179,31 @@ export class TgAgent implements DurableObject {
       let delivered = false;
       if (hasTelegram) {
         try {
-          await this.withClient((client) =>
-            this.sendControlMessage(client, "me", `${content.title}\n${content.text}`),
+          await this.withClient(
+            (client) =>
+              this.sendControlMessage(
+                withDeadlineClient(client, deadline),
+                "me",
+                `${content.title}\n${content.text}`,
+              ),
+            { deadline },
           );
           delivered = true;
         } catch {
           /* 发不出去就只发 webhook */
         }
       }
-      const webhook = await this.sendWebhook(settings, { title: content.title, text: content.text, card: content.card });
+      let webhook = { ok: false } as { ok: boolean };
+      if (deadline - Date.now() >= MIN_RPC_BUDGET_MS) {
+        webhook = await this.sendWebhook(
+          settings,
+          { title: content.title, text: content.text, card: content.card },
+          deadline,
+        );
+      } else if (!delivered) {
+        this.store.deleteKv("notify:weekly:lastAttemptAt");
+        return;
+      }
       if (webhook.ok) delivered = true;
       if (!delivered) {
         this.noteDigestFailure("weekly", now, tz, "所有通道都没发出去");
@@ -1237,11 +2238,12 @@ export class TgAgent implements DurableObject {
   }
 
   /** 存储告警：超过阈值时提醒（每 24 小时最多一条） */
-  private async maybeCheckStorage(now: number): Promise<void> {
+  private async maybeCheckStorage(now: number, deadline: number): Promise<void> {
     const settings = this.store.getSettings();
     if (!(settings.notifyEvents ?? []).includes("storage_warning")) return;
     const threshold = settings.storageWarnPercent ?? 0;
     if (!threshold) return;
+    if (deadline - Date.now() < MIN_RPC_BUDGET_MS) return;
 
     // 每 6 小时最多检查一次，别让 alarm 每次都读体积
     const lastCheck = Number(this.store.getKv("notify:storage:lastCheckAt") ?? 0);
@@ -1251,20 +2253,26 @@ export class TgAgent implements DurableObject {
     const usage = this.storageUsage();
     if (usage.percent < threshold) return;
 
-    await this.notifyEvent(null, "storage_warning", {
-      title: "💾 存储用量偏高",
-      text:
-        `已用 ${formatBytes(usage.bytes)}（约 ${usage.percent}%，阈值 ${threshold}%）。\n` +
-        "可以先清空日志，或减少任务数量；长期偏高说明该换更大额度了。",
-    });
+    await this.notifyEvent(
+      null,
+      "storage_warning",
+      {
+        title: "💾 存储用量偏高",
+        text:
+          `已用 ${formatBytes(usage.bytes)}（约 ${usage.percent}%，阈值 ${threshold}%）。\n` +
+          "可以先清空日志，或减少任务数量；长期偏高说明该换更大额度了。",
+      },
+      { deadline },
+    );
   }
 
   /** 成功率告警：每小时最多算一次，每个任务每天最多提醒一条 */
-  private async maybeCheckSuccessRate(now: number): Promise<void> {
+  private async maybeCheckSuccessRate(now: number, deadline: number): Promise<void> {
     const settings = this.store.getSettings();
     if (!(settings.notifyEvents ?? []).includes("success_rate_low")) return;
     const threshold = settings.successRateThreshold ?? 0;
     if (!threshold) return;
+    if (deadline - Date.now() < MIN_RPC_BUDGET_MS) return;
 
     const lastCheck = Number(this.store.getKv("notify:rate:lastCheckAt") ?? 0);
     if (now - lastCheck < 3600_000) return;
@@ -1275,148 +2283,327 @@ export class TgAgent implements DurableObject {
     const logs = this.store.listLogs({ limit: 1000, since });
     const low = pickLowRateTasks(taskRates(logs, { threshold }), { threshold, minSamples: 3 });
     for (const item of low.slice(0, 5)) {
+      if (deadline - Date.now() < MIN_RPC_BUDGET_MS) break;
       const task = item.taskId ? this.store.getTask(item.taskId) : null;
-      await this.notifyEvent(null, "success_rate_low", {
-        title: `📉 任务「${item.name}」成功率偏低`,
-        text: describeLowRate(item, { threshold, windowDays }),
-        task,
-      });
+      await this.notifyEvent(
+        null,
+        "success_rate_low",
+        {
+          title: `📉 任务「${item.name}」成功率偏低`,
+          text: describeLowRate(item, { threshold, windowDays }),
+          task,
+        },
+        { deadline },
+      );
     }
   }
 
   private async tick(): Promise<LogEntry[]> {
     const now = Date.now();
+    const tickDeadline = now + TICK_BUDGET_MS;
     const settings = this.store.getSettings();
-    // 日报 / 周报 / 存储 / 成功率这些检查都不依赖 Telegram 连接，先处理掉
-    await this.maybeSendDigest(now);
-    await this.maybeSendWeeklyDigest(now);
-    await this.maybeCheckStorage(now);
-    await this.maybeCheckSuccessRate(now);
-    const ran: LogEntry[] = [];
-    const logs: string[] = [];
-
+    // 先判断本轮是否还有其它待办工作：有的话指标清理只使用扣除预留时间的那段预算
     const shouldPoll =
       settings.triggerEnabled &&
       !!this.store.getKv(KV_SESSION) &&
       now - Number(this.store.getKv("trigger:lastPoll") ?? 0) >= this.pollIntervalMs();
     const due = this.store.dueTasks(now);
+    const dueRetries = this.store.dueRetries(now);
+    const dueEntries = mergeDueTasks(due, dueRetries);
     const deletions = this.store.dueDeletions(now);
+    const hookDue = this.store.dueHookQueue(now, HOOK_QUEUE_BATCH);
+    const monitorDue = this.session() ? this.store.dueMonitors(now) : [];
+    const hasPendingDigestWork = (settings.notifyEvents ?? []).some(
+      (event) =>
+        event === "daily_digest" ||
+        event === "weekly_digest" ||
+        event === "storage_warning" ||
+        event === "success_rate_low",
+    );
+    const hasOtherWork = Boolean(
+      shouldPoll ||
+        dueEntries.length ||
+        deletions.length ||
+        hookDue.length ||
+        monitorDue.length ||
+        hasPendingDigestWork,
+    );
+    // 清理过期的 Webhook 投递记录（已发送 / 失败保留 7 天，单批最多 200 行）
+    this.store.pruneHookQueue(now - HOOK_QUEUE_RETENTION_MS, HOOK_QUEUE_PRUNE_BATCH);
+    // 清理 30 天前的监控命中记录（单批最多 200 行）
+    this.store.pruneMonitorHits(now - MONITOR_HIT_RETENTION_MS, MONITOR_HIT_PRUNE_BATCH);
+    // 清理超过保留期的指标点（400 天；单批 ≤200 行，在可用预算内循环到清空或预算用完）
+    pruneMetricsUntilDone(
+      this.store,
+      now,
+      metricPruneDeadline(tickDeadline, hasOtherWork, TICK_OTHER_WORK_RESERVE_MS),
+    );
+    // 日报 / 周报 / 存储 / 成功率这些检查都不依赖 Telegram 连接，先处理掉（同样受 tick 预算约束）
+    await this.maybeSendDigest(now, tickDeadline);
+    await this.maybeSendWeeklyDigest(now, tickDeadline);
+    await this.maybeCheckStorage(now, tickDeadline);
+    await this.maybeCheckSuccessRate(now, tickDeadline);
+    const ran: LogEntry[] = [];
+    const logs: string[] = [];
 
-    if (!shouldPoll && !due.length && !deletions.length) {
+    const preTaskDeadline = dueEntries.length ? tickDeadline - TICK_OTHER_WORK_RESERVE_MS : tickDeadline;
+    const hookDeadline = hookQueueDeadline(
+      tickDeadline,
+      Boolean(shouldPoll || dueEntries.length || deletions.length || monitorDue.length),
+    );
+
+    if (!shouldPoll && !dueEntries.length && !deletions.length && !hookDue.length && !monitorDue.length) {
       await this.scheduleNextAlarm();
       return ran;
     }
 
+    let hookQueueStarted = false;
+    /** 本轮已进入执行的重试任务 id：连接级异常时只顺延未尝试的重试 */
+    const attemptedRetryIds = new Set<number>();
     try {
-      await this.withClient(async (client) => {
-        if (deletions.length) {
-          try {
-            await this.processDeletions(client, deletions);
-          } catch (error) {
-            logs.push(`延迟删除失败：${errorMessage(error)}`);
-          }
-        }
-        if (shouldPoll) {
-          this.store.setKv("trigger:lastPoll", String(now));
-          const controlChat = settings.controlChat || "self";
-          try {
-            await this.pollTriggers(client, logs);
-          } catch (error) {
-            const message = errorMessage(error);
-            logs.push(`触发器轮询失败（控制会话 ${controlChat}）：${message}`);
-            // 连接类错误：换一条新连接重试一次（复用的 socket 可能已经半死）
-            const transient = isConnectionError(message);
-            let recovered = false;
-            if (transient) {
-              try {
-                await this.dropClient();
-                await this.withClient((fresh) => this.pollTriggers(fresh, logs));
-                recovered = true;
-                this.store.addLog({
-                  taskId: null,
-                  taskName: null,
-                  at: Date.now(),
-                  ok: true,
-                  level: "info",
-                  message: "触发器轮询：重连后成功",
-                  source: "system",
-                  detail: `控制会话 ${controlChat}`,
-                });
-              } catch (retryError) {
-                logs.push(`重试仍失败：${errorMessage(retryError)}`);
-              }
-            }
-            if (!recovered) {
-              this.store.addLog({
-                taskId: null,
-                taskName: null,
-                at: Date.now(),
-                ok: false,
-                level: "warn",
-                message: `触发器轮询失败（控制会话 ${controlChat}）：${message}`,
-                source: "system",
-                detail: transient ? "已自动重连重试一次，仍失败" : null,
-              });
-            }
-          }
-        }
-        if (due.length) {
-          // 护栏：同一任务 45 秒内不重复执行（防止调度误差 / 窗口边界造成连发）
-          const runnable: Task[] = [];
-          for (const task of due) {
-            const decision = decideRun(task, now, settings.timezone);
-            if (!decision.run) {
-              if (decision.reason !== "not-due") {
-                this.store.addLog({
-                  taskId: task.id,
-                  taskName: task.name,
-                  at: now,
-                  ok: false,
-                  level: "warn",
-                  source: "system",
-                  message:
-                    decision.reason === "already-ran-today"
-                      ? "跳过：今天已经执行过（每天类型任务一天只跑一次）"
-                      : `跳过：${decision.detail ?? "刚执行过"}`,
-                  detail: decision.detail ?? null,
-                });
-                if (decision.nextRunAt) this.store.setTaskNextRun(task.id, decision.nextRunAt);
-              }
-              continue;
-            }
-            runnable.push(task);
-          }
-          if (runnable.length) {
-            const firstLogs = await this.runTasks(runnable, client);
-            ran.push(...firstLogs);
-            // 链式重试：开了自动重试的任务失败了就立刻再跑一次
-            const retryCandidates = pickRetryTasks(runnable, firstLogs);
-            if (retryCandidates.length) {
-              const elapsed = Date.now() - now;
-              if (elapsed > CHAIN_RETRY_MAX_ELAPSED_MS) {
-                this.store.addLog({
-                  taskId: null,
-                  taskName: null,
-                  at: Date.now(),
-                  ok: true,
-                  level: "warn",
-                  message: `跳过链式重试：本轮调度已耗时 ${Math.round(elapsed / 1000)} 秒`,
-                  detail: "失败任务不再补跑，等待下一次定时执行",
-                  source: "system",
-                });
+      await this.withClient(
+        async (client) => {
+          if (deletions.length) {
+            const deleteClient = withDeadlineClient(client, preTaskDeadline);
+            try {
+              await this.processDeletions(deleteClient, deletions, preTaskDeadline);
+            } catch (error) {
+              if (isBudgetExhaustedError(error)) {
+                logs.push("延迟删除：达到 tick 时间预算，剩余留待下一轮");
               } else {
-                // 用最新任务状态复查：第一轮失败可能已触发自动暂停，once 任务跑过也会被停用
-                const retryTasks = retryCandidates
-                  .map((task) => this.store.getTask(task.id))
-                  .filter((task): task is Task => Boolean(task && task.enabled && task.autoRetry));
-                if (retryTasks.length)
-                  ran.push(...(await this.runTasks(retryTasks, client, { retry: true })));
+                logs.push(`延迟删除失败：${errorMessage(error)}`);
               }
             }
           }
-        }
-      });
+          if (hookDue.length) {
+            hookQueueStarted = true;
+            let hookError: unknown = null;
+            try {
+              const hookResult = await this.processHookQueue(client, hookDue, logs, hookDeadline);
+              hookError = hookResult.connectionError ?? null;
+            } catch (error) {
+              hookError = error;
+            }
+            if (hookError) {
+              if (isHookRetryableError(hookError, this.hookFailureDeps())) {
+                // 连接损坏或会话/鉴权失效：丢掉缓存连接并让异常穿出 withClient，避免后续条目继续用坏连接
+                await this.dropClient();
+                throw hookError;
+              }
+              logs.push(`Webhook 队列处理失败：${errorMessage(hookError)}`);
+            }
+          }
+          if (shouldPoll) {
+            if (preTaskDeadline - Date.now() >= MIN_RPC_BUDGET_MS) {
+              this.store.setKv("trigger:lastPoll", String(now));
+              const controlChat = settings.controlChat || "self";
+              const pollClient = withDeadlineClient(client, preTaskDeadline);
+              try {
+                await this.pollTriggers(pollClient, logs, preTaskDeadline);
+              } catch (error) {
+                const message = errorMessage(error);
+                logs.push(`触发器轮询失败（控制会话 ${controlChat}）：${message}`);
+                // 连接类错误：换一条新连接重试一次（复用的 socket 可能已经半死）
+                const transient = !isBudgetExhaustedError(error) && isConnectionError(message);
+                let recovered = false;
+                if (transient) {
+                  try {
+                    await this.dropClient();
+                    await this.withClient(
+                      (fresh) =>
+                        this.pollTriggers(
+                          withDeadlineClient(fresh, preTaskDeadline),
+                          logs,
+                          preTaskDeadline,
+                        ),
+                      { deadline: preTaskDeadline },
+                    );
+                    recovered = true;
+                    this.store.addLog({
+                      taskId: null,
+                      taskName: null,
+                      at: Date.now(),
+                      ok: true,
+                      level: "info",
+                      message: "触发器轮询：重连后成功",
+                      source: "system",
+                      detail: `控制会话 ${controlChat}`,
+                    });
+                  } catch (retryError) {
+                    logs.push(`重试仍失败：${errorMessage(retryError)}`);
+                  }
+                }
+                if (!recovered) {
+                  this.store.addLog({
+                    taskId: null,
+                    taskName: null,
+                    at: Date.now(),
+                    ok: false,
+                    level: "warn",
+                    message: `触发器轮询失败（控制会话 ${controlChat}）：${message}`,
+                    source: "system",
+                    detail: transient ? "已自动重连重试一次，仍失败" : null,
+                  });
+                }
+              }
+            } else {
+              logs.push("触发器轮询：达到 tick 时间预算，跳过本轮");
+            }
+          }
+          if (monitorDue.length) {
+            if (preTaskDeadline - Date.now() >= MIN_RPC_BUDGET_MS) {
+              try {
+                await this.processMonitors(client, monitorDue, logs, preTaskDeadline);
+              } catch (error) {
+                if (isBudgetExhaustedError(error)) {
+                  logs.push("监控轮询：达到 tick 时间预算，剩余留待下一轮");
+                } else if (isConnectionError(error)) {
+                  // 连接已坏：丢掉缓存连接并让异常穿出 withClient，避免后续任务继续用坏连接
+                  await this.dropClient();
+                  throw error;
+                } else {
+                  logs.push(`监控轮询失败：${errorMessage(error)}`);
+                }
+              }
+            } else {
+              logs.push("监控轮询：达到 tick 时间预算，跳过本轮");
+            }
+          }
+          if (dueEntries.length) {
+            // 护栏：同一任务 45 秒内不重复执行（防止调度误差 / 窗口边界造成连发）；
+            // 到期重试跳过 already-ran-today / too-soon，但仍要求任务启用
+            const runnable: Array<{ task: Task; retry: boolean }> = [];
+            for (const entry of dueEntries) {
+              const task = entry.task;
+              const decision = decideRun(task, now, settings.timezone, { retry: entry.retry });
+              if (!decision.run) {
+                if (entry.retry) {
+                  this.store.clearRetryPending(task.id, now);
+                  this.store.addLog({
+                    taskId: task.id,
+                    taskName: task.name,
+                    at: now,
+                    ok: false,
+                    level: "warn",
+                    source: "system",
+                    message: `跳过重试：${decision.detail ?? "任务未启用"}`,
+                    detail: decision.detail ?? null,
+                  });
+                  continue;
+                }
+                if (decision.reason !== "not-due") {
+                  this.store.addLog({
+                    taskId: task.id,
+                    taskName: task.name,
+                    at: now,
+                    ok: false,
+                    level: "warn",
+                    source: "system",
+                    message:
+                      decision.reason === "already-ran-today"
+                        ? "跳过：今天已经执行过（每天类型任务一天只跑一次）"
+                        : `跳过：${decision.detail ?? "刚执行过"}`,
+                    detail: decision.detail ?? null,
+                  });
+                  if (decision.nextRunAt) this.store.setTaskNextRun(task.id, decision.nextRunAt);
+                }
+                continue;
+              }
+              runnable.push(entry);
+            }
+            if (runnable.length) {
+              const taskClient = withDeadlineClient(client, tickDeadline);
+              const executedIds: number[] = [];
+              for (const entry of runnable) {
+                if (tickDeadline - Date.now() < MIN_RPC_BUDGET_MS) break;
+                const fresh = this.store.getTask(entry.task.id);
+                if (!fresh || !fresh.enabled) {
+                  if (entry.retry) this.store.clearRetryPending(entry.task.id, Date.now());
+                  continue;
+                }
+                executedIds.push(fresh.id);
+                if (entry.retry) attemptedRetryIds.add(fresh.id);
+                ran.push(
+                  await this.runSingleTask(taskClient, fresh, {
+                    retry: entry.retry,
+                    deadline: tickDeadline,
+                  }),
+                );
+              }
+              // 退避 0：本次失败且新写入 retry_at <= now 的任务，去重后在本轮内显式再跑一次
+              // （每任务最多一次；受链式重试耗时上限与 tick 预算约束，未跑到的留给 alarm）
+              const immediateIds = [...new Set(executedIds)].filter((id) => {
+                const fresh = this.store.getTask(id);
+                return Boolean(
+                  fresh &&
+                    fresh.enabled &&
+                    fresh.retryAt !== null &&
+                    fresh.retryAt !== undefined &&
+                    fresh.retryAt <= Date.now(),
+                );
+              });
+              if (immediateIds.length) {
+                const elapsed = Date.now() - now;
+                if (elapsed > CHAIN_RETRY_MAX_ELAPSED_MS) {
+                  this.store.addLog({
+                    taskId: null,
+                    taskName: null,
+                    at: Date.now(),
+                    ok: true,
+                    level: "warn",
+                    message: `跳过立即重试：本轮调度已耗时 ${Math.round(elapsed / 1000)} 秒`,
+                    detail: "失败任务留待 alarm 下一轮按 retry_at 重试",
+                    source: "system",
+                  });
+                } else {
+                  for (const id of immediateIds) {
+                    if (tickDeadline - Date.now() < MIN_RPC_BUDGET_MS) break;
+                    if (Date.now() - now > CHAIN_RETRY_MAX_ELAPSED_MS) {
+                      this.store.addLog({
+                        taskId: null,
+                        taskName: null,
+                        at: Date.now(),
+                        ok: true,
+                        level: "warn",
+                        message: "跳过立即重试：本轮调度已耗时过长",
+                        detail: "剩余重试留待 alarm 下一轮按 retry_at 重试",
+                        source: "system",
+                      });
+                      break;
+                    }
+                    const fresh = this.store.getTask(id);
+                    if (!fresh || !fresh.enabled) continue;
+                    if (fresh.retryAt === null || fresh.retryAt === undefined || fresh.retryAt > Date.now()) {
+                      continue;
+                    }
+                    attemptedRetryIds.add(fresh.id);
+                    ran.push(
+                      await this.runSingleTask(taskClient, fresh, {
+                        retry: true,
+                        deadline: tickDeadline,
+                      }),
+                    );
+                  }
+                }
+              }
+            }
+          }
+        },
+        { deadline: tickDeadline },
+      );
     } catch (error) {
+      if (isBudgetExhaustedError(error)) {
+        this.store.addLog({
+          taskId: null,
+          taskName: null,
+          at: Date.now(),
+          ok: true,
+          level: "warn",
+          message: "本轮调度达到 tick 时间预算，未完成的工作留待下一轮",
+          source: "system",
+          detail: logs.join("\n") || null,
+        });
+      } else {
       // 连不上 Telegram（或凭证失效）：把到期的任务顺延，避免每个 alarm 都重试同一批
       const failure = errorMessage(error);
       for (const task of due) {
@@ -1426,7 +2613,40 @@ export class TgAgent implements DurableObject {
           this.store.setTaskNextRun(task.id, computeNextRun(task.schedule, Date.now(), settings.timezone));
         }
       }
+      // 到期重试未被尝试（连接/会话不可用）：只顺延 retry_at，不消耗 retry_attempt 与每日计数
+      const postponeAt = Date.now() + RETRY_CONNECTION_POSTPONE_MS;
+      for (const task of dueRetries) {
+        if (attemptedRetryIds.has(task.id)) continue;
+        const fresh = this.store.getTask(task.id);
+        if (!fresh || !fresh.enabled || fresh.retryAt === null || fresh.retryAt === undefined) continue;
+        this.store.postponeRetry(fresh.id, postponeAt, Date.now());
+      }
+      // 到期监控未处理（连接/会话不可用）：顺延一个轮询周期，避免每 5 秒重复唤醒
+      for (const monitor of monitorDue) {
+        const fresh = this.store.getMonitor(monitor.id);
+        if (!fresh || !fresh.enabled) continue;
+        this.store.updateMonitor(
+          fresh.id,
+          { lastPollAt: Date.now(), nextPollAt: Date.now() + Math.max(1, fresh.pollMinutes) * 60_000 },
+          Date.now(),
+        );
+      }
       for (const deletion of deletions) this.noteDeletionFailure(deletion, failure);
+      // 队列在连接建立失败时也要走同一套退避，避免 alarm 每 5 秒重试同一批；
+      // 已经开始消费后遇到连接错误时，当前项已登记退避，未处理项按要求保持 pending。
+      if (!hookQueueStarted) {
+        for (const item of hookDue) {
+          const current = this.store.getHookQueue(item.id);
+          if (!current || current.status !== "pending") continue;
+          registerHookFailure(
+            current,
+            this.store.getHookChannel(current.channelId),
+            error,
+            this.hookFailureDeps(),
+            logs,
+          );
+        }
+      }
       this.store.setKv(KV_LAST_ERROR, failure);
       this.store.addLog({
         taskId: null,
@@ -1439,7 +2659,8 @@ export class TgAgent implements DurableObject {
         detail: logs.join("\n") || null,
       });
       // 连不上 / 会话过期会导致整批任务都跑不了，单独推一条
-      await this.notifyConnectionProblem(null, failure);
+      await this.notifyConnectionProblem(null, failure, tickDeadline);
+      }
     }
 
     await this.scheduleNextAlarm();
@@ -1477,11 +2698,14 @@ export class TgAgent implements DurableObject {
    */
   private async withClient<T>(
     fn: (client: TelegramClient) => Promise<T>,
-    options: { replay?: boolean } = {},
+    options: { replay?: boolean; deadline?: number } = {},
   ): Promise<T> {
     const creds = this.requireCredentials();
     if (!creds.session) throw new Error("还没登录 Telegram");
-
+    const deadline = options.deadline;
+    if (deadline !== undefined && deadline - Date.now() < MIN_RPC_BUDGET_MS) {
+      throw new BudgetExhaustedError(deadline - Date.now());
+    }
     this.activeOps += 1;
     try {
       const reusable = this.reusableClient(creds);
@@ -1496,11 +2720,14 @@ export class TgAgent implements DurableObject {
           this.store.setKv(KV_LAST_ERROR, errorMessage(error));
           await this.dropClient();
           if (!options.replay) throw error;
-          return await this.runWithFreshClient(creds, fn);
+          if (deadline !== undefined && deadline - Date.now() < MIN_RPC_BUDGET_MS) {
+            throw new BudgetExhaustedError(deadline - Date.now());
+          }
+          return await this.runWithFreshClient(creds, fn, deadline);
         }
       }
 
-      return await this.runWithFreshClient(creds, fn);
+      return await this.runWithFreshClient(creds, fn, deadline);
     } finally {
       this.activeOps -= 1;
     }
@@ -1509,10 +2736,21 @@ export class TgAgent implements DurableObject {
   private async runWithFreshClient<T>(
     creds: { apiId: number; apiHash: string; session: string },
     fn: (client: TelegramClient) => Promise<T>,
+    deadline?: number,
   ): Promise<T> {
+    if (deadline !== undefined && deadline - Date.now() < MIN_RPC_BUDGET_MS) {
+      throw new BudgetExhaustedError(deadline - Date.now());
+    }
     const client = createTgClient(creds);
     try {
-      await client.connect();
+      try {
+        await (deadline !== undefined
+          ? raceWithDeadline(client.connect(), deadline)
+          : client.connect());
+      } catch (error) {
+        await client.disconnect().catch(() => undefined);
+        throw error;
+      }
       this.connected = true;
       this.store.setKv("connection:lastOkAt", String(Date.now()));
       this.restoreEntities(client);
@@ -1737,6 +2975,7 @@ export class TgAgent implements DurableObject {
       this.store.deleteKv(KV_PENDING);
       throw new Error("验证码已过期，请重新获取");
     }
+    const previousMeId = this.store.getJson<AccountInfo["me"]>(KV_ME, null)?.id ?? null;
 
     const outcome = await this.withLoginClient(
       { apiId: pending.apiId, apiHash: pending.apiHash, session: pending.session },
@@ -1790,6 +3029,11 @@ export class TgAgent implements DurableObject {
 
     if (outcome.kind === "password") return { stage: "password" as const };
 
+    // 账号身份变化：清理旧账号与当前账号残留的监控冷却/来源维度自身消息登记
+    if (previousMeId !== outcome.me.id) {
+      if (previousMeId) this.store.deleteMonitorAccountState(previousMeId);
+      this.store.deleteMonitorAccountState(outcome.me.id);
+    }
     this.store.setKv(KV_PHONE, pending.phone);
     this.store.deleteKv(KV_PENDING);
     this.store.deleteKv(KV_LAST_ERROR);
@@ -1850,6 +3094,7 @@ export class TgAgent implements DurableObject {
       this.store.saveSettings({ adminUserId: "" });
       this.store.deleteKv("adminId:autoFilled");
     }
+    this.store.deleteMonitorAccountState(me?.id ?? undefined);
     this.store.deleteKv(KV_SESSION);
     this.store.deleteKv(KV_ME);
     this.store.deleteKv(KV_PENDING);
@@ -1870,6 +3115,749 @@ export class TgAgent implements DurableObject {
         { replay: true },
       ),
     );
+  }
+
+  // ---------------------------------------------------------------- 关键词监控
+
+  private monitorMe(): AccountInfo["me"] {
+    return this.store.getJson<AccountInfo["me"]>(KV_ME, null);
+  }
+
+  private publicMonitor(monitor: Monitor) {
+    const settings = this.store.getSettings();
+    const dayStart = localDayStart(Date.now(), settings.timezone ?? 8);
+    return {
+      id: monitor.id,
+      name: monitor.name,
+      ...publicMonitorTargets(monitor),
+      include: monitor.include,
+      exclude: monitor.exclude,
+      matchMode: monitor.matchMode,
+      useRegex: monitor.useRegex,
+      notify: monitor.notify,
+      pollMinutes: monitor.pollMinutes,
+      quietHours: monitor.quietHours,
+      dailyCap: monitor.dailyCap,
+      enabled: monitor.enabled,
+      baselinePending: monitor.baselinePending,
+      lastMessageId: monitor.lastMessageId,
+      lastPollAt: monitor.lastPollAt,
+      nextPollAt: monitor.nextPollAt,
+      backoffUntil: monitor.backoffUntil,
+      createdAt: monitor.createdAt,
+      updatedAt: monitor.updatedAt,
+      todayHits: this.store.countMonitorHitsSince(monitor.id, dayStart),
+    };
+  }
+
+  private listMonitorsResponse() {
+    return {
+      monitors: this.store.listMonitors().map((monitor) => this.publicMonitor(monitor)),
+      limit: MAX_MONITORS,
+    };
+  }
+
+  /** 来源实体必须是频道或群组，私聊/机器人一律拒绝 */
+  private assertMonitorSourceEntity(entity: unknown): void {
+    const peerKind = classifyPeer(entity);
+    if (peerKind !== "channel" && peerKind !== "group") {
+      throw new BadRequestError("来源只能是频道或群组，不支持私聊");
+    }
+  }
+
+  /** 解析监控目标实体；resolveEntity 会把预算不足包装成目标错误，这里还原以便调用方延期 */
+  private async resolveMonitorEntity(client: TelegramClient, target: Target): Promise<EntityLike> {
+    try {
+      return await resolveEntity(client, target);
+    } catch (error) {
+      if (!isBudgetExhaustedError(error) && /tick budget exhausted before rpc/i.test(errorMessage(error))) {
+        throw new BudgetExhaustedError(0);
+      }
+      throw error;
+    }
+  }
+
+  /** 解析单个监控目标；来源校验实体类型，返回服务端规范化的目标（含 accessHash） */
+  private async resolveMonitorTargetEntity(
+    client: TelegramClient,
+    target: Target,
+    role: "source" | "forwardTo",
+  ): Promise<Target> {
+    const entity = await this.resolveMonitorEntity(client, target);
+    if (role === "source") this.assertMonitorSourceEntity(entity);
+    const resolved = await this.toTarget(client, entity, target.id);
+    return { ...resolved, ...(target.threadId ? { threadId: target.threadId } : {}) };
+  }
+
+  /** 解析监控来源/转发去向；解析失败直接报错，不把未验证目标静默落库 */
+  private async resolveMonitorTarget(
+    client: TelegramClient,
+    target: Target,
+    role: "source" | "forwardTo",
+  ): Promise<Target> {
+    try {
+      return await this.resolveMonitorTargetEntity(client, target, role);
+    } catch (error) {
+      if (error instanceof BadRequestError) throw error;
+      if (isBudgetExhaustedError(error) || isConnectionError(error)) {
+        throw new BadRequestError(
+          `无法解析${role === "source" ? "来源" : "转发去向"}：Telegram 暂时不可用，请稍后重试`,
+        );
+      }
+      throw new BadRequestError(
+        `无法解析${role === "source" ? "来源" : "转发去向"}：${errorMessage(error)}`,
+      );
+    }
+  }
+
+  private extractSentMessageId(result: unknown): number | null {
+    if (typeof result === "number" && Number.isFinite(result)) return result;
+    if (Array.isArray(result)) {
+      const first = result[0] as { id?: unknown } | undefined;
+      return first && typeof first.id === "number" ? first.id : null;
+    }
+    if (result && typeof result === "object") {
+      const record = result as { id?: unknown; updates?: unknown[] };
+      if (typeof record.id === "number") return record.id;
+      if (Array.isArray(record.updates)) {
+        for (const update of record.updates) {
+          if (!update || typeof update !== "object") continue;
+          const item = update as { className?: string; id?: unknown };
+          if (item.className === "UpdateMessageID" && typeof item.id === "number") return item.id;
+        }
+      }
+    }
+    return null;
+  }
+
+  private async inputPeerFromEntity(client: TelegramClient, entity: unknown): Promise<unknown> {
+    const helper = (client as unknown as { getInputEntity?: (value: unknown) => Promise<unknown> }).getInputEntity;
+    if (typeof helper === "function") {
+      try {
+        return await helper.call(client, entity);
+      } catch {
+        return entity;
+      }
+    }
+    return entity;
+  }
+
+  private normalizeTelegramMessage(raw: unknown): MonitorMessage | null {
+    if (!raw || typeof raw !== "object") return null;
+    const record = raw as {
+      id?: unknown;
+      message?: unknown;
+      out?: unknown;
+      senderId?: unknown;
+      fromId?: unknown;
+      date?: unknown;
+    };
+    const id = Number(record.id);
+    if (!Number.isFinite(id)) return null;
+    return {
+      id,
+      message: String(record.message ?? ""),
+      out: Boolean(record.out),
+      senderId: record.senderId ?? record.fromId,
+      date: typeof record.date === "number" ? record.date : undefined,
+    };
+  }
+
+  private monitorPort(client: TelegramClient): MonitorTelegramPort {
+    return {
+      verifyTargets: async (source, forwardTo) => {
+        const resolvedSource = await this.resolveMonitorTargetEntity(client, source, "source");
+        const resolvedForward =
+          forwardTo === "self"
+            ? "self"
+            : await this.resolveMonitorTargetEntity(client, forwardTo, "forwardTo");
+        return { source: resolvedSource, forwardTo: resolvedForward };
+      },
+      fetchHistory: async (source, params) => {
+        const entity = await this.resolveMonitorEntity(client, source);
+        this.assertMonitorSourceEntity(entity);
+        const peer = await this.inputPeerFromEntity(client, entity);
+        const result = (await client.invoke(
+          new Api.messages.GetHistory({
+            peer: peer as never,
+            offsetId: params.offsetId,
+            minId: params.minId,
+            maxId: 0,
+            addOffset: 0,
+            limit: params.limit,
+            offsetDate: 0,
+            hash: bigInt(0) as never,
+          }),
+        )) as { messages?: unknown[] };
+        const list = Array.isArray(result?.messages) ? result.messages : [];
+        return list
+          .map((item) => this.normalizeTelegramMessage(item))
+          .filter((item): item is MonitorMessage => Boolean(item));
+      },
+      forward: async (source, dest, messageId) => {
+        const sourceEntity = await this.resolveMonitorEntity(client, source);
+        this.assertMonitorSourceEntity(sourceEntity);
+        const destEntity = dest === "self" ? "me" : await this.resolveMonitorEntity(client, dest);
+        const sent = await client.forwardMessages(destEntity as never, {
+          messages: [messageId] as never,
+          fromPeer: sourceEntity as never,
+        });
+        return { messageId: this.extractSentMessageId(sent) };
+      },
+      sendText: async (dest, text) => {
+        const destTarget: "me" | Target = dest === "self" ? "me" : dest;
+        const entity =
+          destTarget === "me" ? "me" : await this.resolveMonitorEntity(client, destTarget);
+        const sent = await client.sendMessage(entity as never, {
+          message: text,
+          parseMode: false,
+          linkPreview: false,
+        });
+        return { messageId: this.extractSentMessageId(sent) };
+      },
+      fetchMessage: async (source, messageId) => {
+        const entity = await this.resolveMonitorEntity(client, source);
+        this.assertMonitorSourceEntity(entity);
+        const messages = (await client.getMessages(entity as never, { ids: [messageId] })) as unknown[];
+        if (!Array.isArray(messages) || !messages.length) return null;
+        return this.normalizeTelegramMessage(messages[0]);
+      },
+    };
+  }
+
+  private monitorAccountNamespace(): string {
+    const id = this.monitorMe()?.id;
+    return id ? String(id) : "unknown";
+  }
+
+  private monitorSourceKey(source: Target): string {
+    const username = String(source.username ?? "")
+      .trim()
+      .replace(/^@/, "")
+      .toLowerCase();
+    const id = String(source.id ?? "").trim().toLowerCase();
+    return username || id;
+  }
+
+  /** 来源会话维度自身消息登记（键按账号 id 隔离） */
+  private monitorOwnKey(source: Target, accountId?: string): string {
+    return `monitor:own:${accountId ?? this.monitorAccountNamespace()}:${this.monitorSourceKey(source)}`;
+  }
+
+  private readMonitorOwnRanges(source: Target): OwnRange[] {
+    const parsed = this.store.getJson<OwnRange[]>(this.monitorOwnKey(source), []);
+    return Array.isArray(parsed) ? parsed : [];
+  }
+
+  private recordMonitorOwnSource(source: Target, ids: number[]): void {
+    if (!ids.length) return;
+    const key = this.monitorOwnKey(source);
+    const ranges = this.readMonitorOwnRanges(source);
+    const next = capOwnRanges(addOwnIds(ranges, ids), 0, MAX_OWN_MESSAGES);
+    this.store.setJson(key, next.ranges);
+  }
+
+  /** 最后一个引用该来源的监控删除/改走后回收该来源的自身消息登记 */
+  private cleanupMonitorOwnForSource(source: Target): void {
+    const key = this.monitorSourceKey(source);
+    if (!key) return;
+    const stillReferenced = this.store.listMonitors().some((item) => sameMonitorTarget(item.source, source));
+    if (!stillReferenced) this.store.deleteMonitorOwnForSource(key);
+  }
+
+  /** 转发/发送到控制会话、收藏夹或某个监控来源时登记为载体自身消息，避免回环 */
+  private recordMonitorOwn(dest: MonitorForwardTo, messageId: number | null): void {
+    if (!messageId) return;
+    if (dest === "self") {
+      if (this.isControlChat("me")) this.recordOwnMessages(this.controlRef(), [messageId]);
+      return;
+    }
+    if (this.matchesControlChat(dest)) this.recordOwnMessages(this.controlRef(), [messageId]);
+    for (const monitor of this.store.listMonitors()) {
+      if (sameMonitorTarget(dest, monitor.source)) {
+        this.recordMonitorOwnSource(monitor.source, [messageId]);
+      }
+    }
+  }
+
+  /** 控制会话变更后复查现有监控：冲突的自动停用并转为未转发终态 */
+  private revalidateMonitorsForControlChat(settings: Settings): number {
+    const me = this.monitorMe();
+    const now = Date.now();
+    let disabled = 0;
+    for (const monitor of this.store.listMonitors()) {
+      if (!monitor.enabled) continue;
+      const violation = validateMonitorTargets(monitor.source, monitor.forwardTo, {
+        controlChat: settings.controlChat,
+        me,
+      });
+      if (!violation) continue;
+      this.store.updateMonitor(
+        monitor.id,
+        { enabled: false, baselinePending: true, nextPollAt: null, backoffUntil: null },
+        now,
+      );
+      this.store.finalizePendingMonitorHits(monitor.id);
+      this.store.addLog({
+        taskId: null,
+        taskName: monitor.name,
+        at: now,
+        ok: false,
+        level: "warn",
+        message: `监控「${monitor.name}」与控制会话或当前账号冲突，已自动停用：${violation}`,
+        detail: "修改控制会话或监控来源/转发去向后再重新启用",
+        source: "monitor",
+      });
+      disabled += 1;
+    }
+    return disabled;
+  }
+
+  private monitorDeps(client: TelegramClient, deadline: number, logs: string[]): MonitorPollDeps {
+    const bounded = withDeadlineClient(client, deadline);
+    const settings = this.store.getSettings();
+    const me = this.monitorMe();
+    return {
+      store: this.store,
+      now: () => Date.now(),
+      timezone: settings.timezone ?? 8,
+      port: this.monitorPort(bounded),
+      deadline,
+      meId: me?.id ?? null,
+      me,
+      controlChat: settings.controlChat || "self",
+      ownRanges: (monitor) => this.readMonitorOwnRanges(monitor.source),
+      onOwnMessage: (monitor, messageId) => this.recordMonitorOwnSource(monitor.source, [messageId]),
+      notify: (monitor, payload, options) =>
+        this.notifyEvent(
+          bounded,
+          "monitor_hit",
+          { title: payload.title, text: payload.text, task: null },
+          {
+            subjectKey: options.subjectKey,
+            force: options.force,
+            deadline: options.deadline ?? deadline,
+          },
+        ),
+      onForwarded: (_monitor, dest, messageId) => this.recordMonitorOwn(dest, messageId),
+      logs,
+    };
+  }
+
+  private async processMonitors(
+    client: TelegramClient,
+    monitors: Monitor[],
+    logs: string[],
+    deadline: number,
+  ): Promise<void> {
+    const result = await pollDueMonitors(monitors, this.monitorDeps(client, deadline, logs));
+    if (result.connectionError) {
+      await this.dropClient();
+      throw result.connectionError;
+    }
+  }
+
+  private async runMonitorNow(id: number): Promise<Record<string, unknown>> {
+    const monitor = this.store.getMonitor(id);
+    if (!monitor) throw new BadRequestError("监控不存在");
+    if (!monitor.enabled) throw new BadRequestError("监控已停用，请先启用");
+    const deadline = Date.now() + TICK_BUDGET_MS;
+    const logs: string[] = [];
+    const wasBaseline = monitor.baselinePending || monitor.lastMessageId === null;
+    let summary: {
+      processed: number;
+      hits: number;
+      forwarded: number;
+      uncertain: number;
+      baseline: boolean;
+      paused: boolean;
+      flooded: boolean;
+    } | null = null;
+    await this.withClient(
+      async (client) => {
+        const bounded = withDeadlineClient(client, deadline);
+        const deps = this.monitorDeps(bounded, deadline, logs);
+        const result = await pollDueMonitors([monitor], deps);
+        if (result.connectionError) {
+          await this.dropClient();
+          throw result.connectionError;
+        }
+        summary = {
+          processed: result.processed,
+          hits: result.hits,
+          forwarded: result.forwarded,
+          uncertain: result.uncertain,
+          baseline: wasBaseline && this.store.getMonitor(id)?.baselinePending === false,
+          paused: result.paused > 0,
+          flooded: result.flooded,
+        };
+      },
+      { deadline },
+    );
+    await this.scheduleNextAlarm();
+    const fresh = this.store.getMonitor(id);
+    return {
+      ok: true,
+      result: summary,
+      monitor: fresh ? this.publicMonitor(fresh) : null,
+    };
+  }
+
+  private async testMonitor(body: Record<string, unknown>): Promise<Response> {
+    let saved: Monitor | null = null;
+    if (typeof body.monitorId === "number") {
+      saved = this.store.getMonitor(body.monitorId);
+      if (!saved) return jsonError("监控不存在", 404);
+    }
+    const raw: Record<string, unknown> =
+      saved
+        ? {
+            name: saved.name,
+            source: saved.source,
+            include: saved.include,
+            exclude: saved.exclude,
+            matchMode: saved.matchMode,
+            useRegex: saved.useRegex,
+            forwardTo: saved.forwardTo,
+            notify: saved.notify,
+            pollMinutes: saved.pollMinutes,
+            quietHours: saved.quietHours,
+            dailyCap: saved.dailyCap,
+            enabled: saved.enabled,
+            ...body,
+            ...(body.source === undefined ? { source: saved.source } : {}),
+          }
+        : body;
+    const settings = this.store.getSettings();
+    const me = this.monitorMe();
+    const parsed = normalizeMonitorInput(
+      { name: "试运行", ...raw },
+      { controlChat: settings.controlChat, me },
+    );
+    if (!parsed.ok) return jsonError(parsed.error, 400);
+    const rule = parsed.value;
+    if (saved) {
+      // 编辑已有监控时，来源/转发去向身份未变则沿用服务端保存的规范目标（含 accessHash）
+      if (sameMonitorTarget(saved.source, rule.source)) rule.source = saved.source;
+      if (
+        typeof saved.forwardTo !== "string" &&
+        typeof rule.forwardTo !== "string" &&
+        sameMonitorTarget(saved.forwardTo, rule.forwardTo)
+      ) {
+        rule.forwardTo = saved.forwardTo;
+      }
+      const mergedLoopError = validateMonitorTargets(rule.source, rule.forwardTo, {
+        controlChat: settings.controlChat,
+        me,
+      });
+      if (mergedLoopError) return jsonError(mergedLoopError, 400);
+    }
+    const previewSource = this.hydratePrivateTarget(rule.source);
+    const deadline = Date.now() + TICK_BUDGET_MS;
+    try {
+      const messages = await this.withClient(
+        async (client) => {
+          const bounded = withDeadlineClient(client, deadline);
+          const entity = await this.resolveMonitorEntity(bounded, previewSource);
+          this.assertMonitorSourceEntity(entity);
+          const resolved = await this.toTarget(bounded, entity, previewSource.id);
+          const canonicalSource = {
+            ...previewSource,
+            ...resolved,
+            ...(previewSource.threadId ? { threadId: previewSource.threadId } : {}),
+          };
+          const loopError = validateMonitorTargets(canonicalSource, rule.forwardTo, {
+            controlChat: settings.controlChat,
+            me,
+          });
+          if (loopError) throw new BadRequestError(loopError);
+          const peer = await this.inputPeerFromEntity(bounded, entity);
+          const result = (await bounded.invoke(
+            new Api.messages.GetHistory({
+              peer: peer as never,
+              offsetId: 0,
+              minId: 0,
+              maxId: 0,
+              addOffset: 0,
+              limit: 50,
+              offsetDate: 0,
+              hash: bigInt(0) as never,
+            }),
+          )) as { messages?: unknown[] };
+          const list = Array.isArray(result?.messages) ? result.messages : [];
+          const meId = this.monitorMe()?.id ?? null;
+          const items = list
+            .map((item) => this.normalizeTelegramMessage(item))
+            .filter((item): item is MonitorMessage => Boolean(item))
+            .map((message) => {
+              const text = String(message.message ?? "").slice(0, 4000);
+              const own = Boolean(message.out) || Boolean(meId && normalizePeerIdValue(message.senderId) === normalizePeerIdValue(meId));
+              const match = own ? { matched: false, terms: [] as string[] } : matchMonitorText(rule, text);
+              return {
+                id: message.id,
+                text: text.slice(0, 300),
+                excerpt: text.slice(0, 300),
+                own,
+                matched: match.matched,
+                matchedTerms: match.terms,
+                at: message.date ? message.date * 1000 : null,
+              };
+            });
+          return items;
+        },
+        { replay: true, deadline },
+      );
+      return json({
+        ok: true,
+        checked: messages.length,
+        matched: messages.filter((item) => item.matched).length,
+        messages,
+      });
+    } catch (error) {
+      if (error instanceof BadRequestError) return jsonError(error, 400);
+      return jsonError(error, 400);
+    }
+  }
+
+  // ---------------------------------------------------------------- 入站 Webhook
+
+  private listHooksResponse() {
+    const now = Date.now();
+    const timezone = this.store.getSettings().timezone ?? 8;
+    const dayStart = localDayStart(now, timezone);
+    const channels = this.store.listHookChannels().map((channel) => {
+      const last = this.store.lastHookDelivery(channel.id);
+      return {
+        ...publicHookChannel(channel),
+        todayAccepted: this.store.countHookAcceptedSince(channel.id, dayStart),
+        lastDelivery: last ? publicHookDelivery(last) : null,
+      };
+    });
+    return { channels };
+  }
+
+  private hookDetailResponse(channel: HookChannelRecord) {
+    const now = Date.now();
+    const timezone = this.store.getSettings().timezone ?? 8;
+    const dayStart = localDayStart(now, timezone);
+    return {
+      channel: {
+        ...publicHookChannel(channel),
+        todayAccepted: this.store.countHookAcceptedSince(channel.id, dayStart),
+      },
+      deliveries: this.store.listHookDeliveries(channel.id, 20).map(publicHookDelivery),
+    };
+  }
+
+  /** 外部投递入口：在 serialize() 内完成 token/HMAC 鉴权、幂等与限流检查后入队 */
+  private async handleHookDelivery(channelId: string, request: Request): Promise<Response> {
+    const rawBytes = new Uint8Array(await request.arrayBuffer());
+    if (rawBytes.byteLength > HOOK_MAX_BODY_BYTES) {
+      return json({ error: `请求体过大（上限 ${Math.round(HOOK_MAX_BODY_BYTES / 1024)} KB）` }, 413);
+    }
+
+    const now = Date.now();
+    const ip =
+      String(request.headers.get("x-hook-client-ip") || request.headers.get("cf-connecting-ip") || "unknown")
+        .trim()
+        .slice(0, 64) || "unknown";
+    const invalidKey = "hook:rl:invalid";
+    const invalidState = this.store.getJson<unknown>(invalidKey, null);
+    const invalidLimit = checkInvalidAuthRate(invalidState, ip, HOOK_INVALID_AUTH_LIMIT_PER_MINUTE, now);
+    if (!invalidLimit.allowed) {
+      return json(
+        { error: "请求过于频繁，请稍后再试" },
+        429,
+        { "retry-after": String(invalidLimit.retryAfterSeconds) },
+      );
+    }
+    const rejectAuth = () => {
+      this.store.setJson(invalidKey, bumpInvalidAuthRate(invalidState, ip, Date.now()));
+      return json({ error: "认证失败" }, 401);
+    };
+
+    const channel = this.store.getHookChannel(channelId);
+    const token = extractHookToken({
+      authorization: request.headers.get("authorization"),
+      xHookToken: request.headers.get("x-hook-token"),
+    });
+    const tokenOk = await verifyHookToken(token, channel?.tokenHash ?? "");
+    if (!channel || !tokenOk) return rejectAuth();
+
+    const idemParsed = parseIdempotencyKey(request.headers.get("idempotency-key"));
+    if (!idemParsed.ok) return json({ error: idemParsed.error }, 400);
+    const idempotencyKey = idemParsed.key;
+
+    if (channel.hmacSecret) {
+      if (!idempotencyKey) return json({ error: "HMAC 模式必须提供 Idempotency-Key" }, 400);
+      const timestamp = String(request.headers.get("x-hook-timestamp") ?? "").trim();
+      if (!timestamp) return json({ error: "HMAC 模式必须提供 X-Hook-Timestamp" }, 400);
+      if (!isHookTimestampFresh(timestamp, now)) return rejectAuth();
+      const verified = await verifyHookSignature(
+        channel.hmacSecret,
+        rawBytes,
+        request.headers.get("x-hook-signature"),
+        timestamp,
+        idempotencyKey,
+      );
+      if (!verified) return rejectAuth();
+    }
+    if (!channel.enabled) return json({ error: "通道不可用" }, 403);
+
+    const rawText = new TextDecoder().decode(rawBytes);
+    const parsed = parseHookPayload(rawText, request.headers.get("content-type"));
+    if (!parsed.ok) return json({ error: parsed.error }, 400);
+    const payload = parsed.payload;
+    const contentHash = await hookContentHash(payload);
+
+    const existingByIdem = idempotencyKey
+      ? this.store.findHookQueueByIdempotency(channelId, idempotencyKey)
+      : null;
+    const idemDecision = decideHookIdempotency(
+      existingByIdem ? { id: existingByIdem.id, contentHash: existingByIdem.contentHash } : null,
+      contentHash,
+    );
+    if (idemDecision === "conflict") return json({ error: "幂等键已用于不同内容" }, 409);
+    if (idemDecision === "duplicate") {
+      return json({ id: existingByIdem!.id, duplicated: true }, 200);
+    }
+
+    const recentSame = this.store.findRecentHookQueueByContentHash(
+      channelId,
+      contentHash,
+      contentDedupeSince(now),
+    );
+    if (recentSame) return json({ id: recentSame.id, duplicated: true }, 200);
+
+    const text = renderHookTemplate(channel.template, payload);
+    if (!text.trim()) return json({ error: "消息内容不能为空" }, 400);
+
+    const timezone = this.store.getSettings().timezone ?? 8;
+    const channelRateKey = `hook:rl:ch:${channelId}`;
+    const globalRateKey = "hook:rl:global";
+    const channelRate = this.store.getJson<unknown>(channelRateKey, null);
+    const globalRate = this.store.getJson<unknown>(globalRateKey, null);
+    const limit = evaluateHookRateLimits({
+      channelRate,
+      globalRate,
+      ratePerMinute: channel.ratePerMinute,
+      ratePerDay: channel.ratePerDay,
+      globalRatePerDay: HOOK_GLOBAL_RATE_PER_DAY,
+      now,
+      timezone,
+    });
+    if (!limit.allowed) {
+      return json(
+        { error: "请求过于频繁，请稍后再试" },
+        429,
+        { "retry-after": String(limit.retryAfterSeconds) },
+      );
+    }
+
+    const id = this.store.insertHookQueue({
+      channelId,
+      idempotencyKey,
+      payload: serializeHookQueuePayload(text),
+      contentHash,
+      now,
+    });
+    this.store.setJson(channelRateKey, bumpChannelRate(channelRate, now, timezone));
+    this.store.setJson(globalRateKey, bumpGlobalRate(globalRate, now, timezone));
+    this.store.touchHookChannel(channelId, now);
+    // 入队后主动唤醒 alarm：队列候选让下一轮 tick 在 now + 5s 触发
+    await this.scheduleNextAlarm();
+    return json({ id, queued: true }, 202);
+  }
+
+  /** 测试发送：同步发一条消息到通道目标，不经过队列 */
+  private async handleHookTest(channelId: string): Promise<Response> {
+    const channel = this.store.getHookChannel(channelId);
+    if (!channel) return jsonError("通道不存在", 404);
+    const text = `🔔 测试消息：入站 Webhook 通道「${channel.name}」`;
+    try {
+      const sentId = await this.withClient(async (client) => {
+        const entity = await resolveEntity(client, channel.target);
+        const sent = (await client.sendMessage(entity as never, {
+          message: text,
+          parseMode: false,
+          replyTo: channel.threadId ?? channel.target.threadId ?? undefined,
+        })) as { id?: number };
+        if (sent?.id && this.matchesControlChat(channel.target)) {
+          this.recordOwnMessages(this.controlRef(), [sent.id]);
+        }
+        if (sent?.id) this.recordMonitorOwn(channel.target, sent.id);
+        return sent?.id ?? 0;
+      });
+      const now = Date.now();
+      this.store.touchHookChannel(channelId, now);
+      this.store.addLog({
+        taskId: null,
+        taskName: null,
+        at: now,
+        ok: true,
+        level: "info",
+        message: `Webhook 通道「${channel.name}」测试发送成功`,
+        detail: sentId ? `消息 #${sentId}` : null,
+        source: "webhook",
+      });
+      return json({ ok: true });
+    } catch (error) {
+      const reason = errorMessage(error);
+      this.store.addLog({
+        taskId: null,
+        taskName: null,
+        at: Date.now(),
+        ok: false,
+        level: "warn",
+        message: `Webhook 通道「${channel.name}」测试发送失败：${reason.slice(0, 200)}`,
+        detail: null,
+        source: "webhook",
+      });
+      return json({ error: publicError(error) }, 400);
+    }
+  }
+
+  private hookFailureDeps() {
+    return {
+      store: this.store,
+      now: () => Date.now(),
+      isConnectionError,
+      errorMessage,
+    };
+  }
+
+  /** 队列发送端口：每条发送都绑定队列阶段截止时间（生产 send 同时使用传入的 deadline） */
+  private hookQueueDeps(client: TelegramClient, deadline: number): HookQueueDeps {
+    return {
+      ...this.hookFailureDeps(),
+      send: async (channel, text, sendDeadline) => {
+        const effectiveDeadline = Math.min(deadline, sendDeadline);
+        const bounded = withDeadlineClient(client, effectiveDeadline);
+        const entity = await resolveEntity(bounded, channel.target);
+        const sent = (await bounded.sendMessage(entity as never, {
+          message: text,
+          parseMode: false,
+          replyTo: channel.threadId ?? channel.target.threadId ?? undefined,
+        })) as { id?: number };
+        return { messageId: typeof sent?.id === "number" ? sent.id : null };
+      },
+      onSent: (channel, messageId) => {
+        if (messageId && this.matchesControlChat(channel.target)) {
+          this.recordOwnMessages(this.controlRef(), [messageId]);
+        }
+        if (messageId) this.recordMonitorOwn(channel.target, messageId);
+      },
+    };
+  }
+
+  /** tick 内消费到期队列：复用本轮共享的 Telegram 连接，按 tick 预算分片 */
+  private async processHookQueue(
+    client: TelegramClient,
+    items: HookQueueRecord[],
+    logs: string[],
+    deadline: number,
+  ): Promise<HookQueueRunResult> {
+    return consumeHookQueue(items, deadline, this.hookQueueDeps(client, deadline), logs);
   }
 
   // ---------------------------------------------------------------- 触发消息
@@ -2026,7 +4014,7 @@ export class TgAgent implements DurableObject {
     return this.isControlChat(target);
   }
 
-  private async pollTriggers(client: TelegramClient, logs: string[]): Promise<void> {
+  private async pollTriggers(client: TelegramClient, logs: string[], deadline: number): Promise<void> {
     const settings = this.store.getSettings();
     const controlRef = settings.controlChat || "self";
     const entity = await resolveEntity(client, controlRef);
@@ -2045,7 +4033,12 @@ export class TgAgent implements DurableObject {
     const batchSize = TRIGGER_FETCH_BATCH;
     const collected: Api.Message[] = [];
     let offsetId = 0;
+    let fetchStopped = false;
     for (let batch = 0; batch < TRIGGER_FETCH_BATCHES; batch += 1) {
+      if (deadline - Date.now() < MIN_RPC_BUDGET_MS) {
+        fetchStopped = true;
+        break;
+      }
       const page = (await client.getMessages(entity as never, {
         limit: batchSize,
         ...(offsetId ? { offsetId } : {}),
@@ -2060,12 +4053,17 @@ export class TgAgent implements DurableObject {
     if (!messages.length) {
       // 没有消息也按 TTL 清理待核对记录，避免长期无消息时 pending kv 永不过期
       this.reconcilePendingOwnMessages(controlRef, []);
+      if (fetchStopped) logs.push("触发器轮询：达到 tick 时间预算，跳过本轮");
       return;
     }
     const highest = Math.max(cursor, ...messages.map((message) => message.id));
 
     if (!cursor) {
-      // 首次只记录游标，避免把历史消息全解析一遍
+      // 首次只记录游标，避免把历史消息全解析一遍（未取满批次时保留下次继续建立基线）
+      if (fetchStopped) {
+        this.pruneOwnMessages(controlRef, highest);
+        return;
+      }
       this.store.setKv(cursorKey, String(highest));
       this.pruneOwnMessages(controlRef, highest);
       this.reconcilePendingOwnMessages(controlRef, []);
@@ -2106,7 +4104,13 @@ export class TgAgent implements DurableObject {
         detail: fresh.map((item) => `#${item.id} ${(item.message ?? "").slice(0, 80).replace(/\n/g, " / ") || "（无文本）"}`).join("\n"),
       });
     }
+    let processedThrough = cursor;
+    let stoppedEarly = false;
     for (const message of fresh) {
+      if (deadline - Date.now() < MIN_RPC_BUDGET_MS) {
+        stoppedEarly = true;
+        break;
+      }
       try {
         await this.handleTriggerMessage(client, entity, message, settings, logs);
       } catch (error) {
@@ -2121,11 +4125,15 @@ export class TgAgent implements DurableObject {
           source: "trigger",
         });
       }
+      processedThrough = Math.max(processedThrough, message.id);
+    }
+    if (stoppedEarly) {
+      logs.push(`触发器轮询：达到 tick 时间预算，已处理到消息 #${processedThrough}，剩余留待下一轮`);
     }
     const nextCursor = Math.max(
       cursor,
+      processedThrough,
       Number(this.store.getKv(cursorKey) ?? 0) || 0,
-      highest,
     );
     this.store.setKv(cursorKey, String(nextCursor));
     this.pruneOwnMessages(controlRef, nextCursor);
@@ -2639,6 +4647,13 @@ export class TgAgent implements DurableObject {
     const current = this.store.getTask(id);
     if (!current) return null;
     const merged = { ...current, ...patch } as Task;
+    // 旧 autoRetry 开关关闭时只清理由旧开关映射出的策略（与 legacy 策略完全一致且 autoRetry 为 true）；
+    // 显式 retryPolicy 保持不变
+    if (patch.autoRetry === false && patch.retryPolicy === undefined) {
+      if (current.autoRetry === true && isLegacyAutoRetryPolicy(current.retryPolicy)) {
+        merged.retryPolicy = undefined;
+      }
+    }
     const normalized = normalizeTaskInput(merged);
     if (!normalized.target.id && !normalized.target.username) {
       throw new Error("任务目标不能为空（填 @username / 数字 id，或先用「解析」确认）");
@@ -2647,14 +4662,36 @@ export class TgAgent implements DurableObject {
     const known = [current.target, ...(current.targets ?? [])];
     const target = preserveTargetMeta(normalized.target, known);
     const targets = normalized.targets?.map((item) => preserveTargetMeta(item, known));
+    const executionChanged =
+      taskFingerprint(current) !== taskFingerprint({ ...normalized, target, targets }) ||
+      JSON.stringify(current.successKeywords ?? []) !== JSON.stringify(normalized.successKeywords) ||
+      current.timeoutSeconds !== normalized.timeoutSeconds ||
+      current.stepDelaySeconds !== normalized.stepDelaySeconds ||
+      current.deleteAfterSeconds !== normalized.deleteAfterSeconds ||
+      current.cleanupPrevious !== normalized.cleanupPrevious ||
+      JSON.stringify(current.extractRules ?? []) !== JSON.stringify(normalized.extractRules ?? []);
+    // 停用、重新启用或改动可执行配置时清空旧重试链，避免旧 retry_at 在新配置上立即触发
+    const resetRetry = !normalized.enabled || !current.enabled || executionChanged;
     const scheduleChanged =
       JSON.stringify(current.schedule) !== JSON.stringify(normalized.schedule) || current.enabled !== normalized.enabled;
+    const now = Date.now();
     const nextRunAt = normalized.enabled
       ? scheduleChanged || !current.nextRunAt
-        ? computeNextRun(normalized.schedule, Date.now(), settings.timezone)
+        ? computeNextRun(normalized.schedule, now, settings.timezone)
         : current.nextRunAt
       : null;
-    return this.store.updateTask(id, { ...normalized, target, targets, nextRunAt }, Date.now());
+    return this.store.updateTask(
+      id,
+      {
+        ...normalized,
+        retryPolicy: normalized.retryPolicy,
+        target,
+        targets,
+        nextRunAt,
+        ...(resetRetry ? { retryAt: null, retryAttempt: 0 } : {}),
+      },
+      now,
+    );
   }
 
   // ---------------------------------------------------------------- 实时进度
@@ -2768,11 +4805,12 @@ export class TgAgent implements DurableObject {
   private async runTasks(
     tasks: Task[],
     client?: TelegramClient,
-    options: { manual?: boolean; retry?: boolean } = {},
+    options: { manual?: boolean; retry?: boolean; deadline?: number } = {},
   ): Promise<LogEntry[]> {
     const runner = async (tg: TelegramClient): Promise<LogEntry[]> => {
       const results: LogEntry[] = [];
       for (const task of tasks) {
+        if (options.deadline !== undefined && options.deadline - Date.now() < MIN_RPC_BUDGET_MS) break;
         results.push(await this.runSingleTask(tg, task, options));
       }
       return results;
@@ -2941,7 +4979,7 @@ export class TgAgent implements DurableObject {
   private async runSingleTask(
     client: TelegramClient,
     task: Task,
-    options: { manual?: boolean; retry?: boolean } = {},
+    options: { manual?: boolean; retry?: boolean; deadline?: number } = {},
   ): Promise<LogEntry> {
     const settings = this.store.getSettings();
     const sentKey = `task:${task.id}:sent`;
@@ -2965,17 +5003,128 @@ export class TgAgent implements DurableObject {
     this.startLive(task);
     const hooks: ExecHooks = { log: (level, message) => this.appendLive(task.id, level, message) };
     const startedAt = Date.now();
+    const isManual = options.manual === true;
+    const attemptNo = Math.max(0, Math.floor(Number(task.retryAttempt ?? 0) || 0)) + 1;
     /** 跑之前的连续失败次数：判断这次是不是「恢复」 */
     const streakBefore = this.store.failStreakOf(task.id);
     /** 失败时第一个失败目标的机器人回复原文（失败通知里附上） */
     let failedReply: string | null = null;
+    let sideEffectHint = false;
     let log: LogEntry;
+
+    /**
+     * 失败后按结构化结果决定是否安排重试。
+     * 能重试时写入独立 retry_at 状态并返回一条「已安排第 N 次重试」日志（调用方不再 recordRun / 推送）；
+     * 不能重试（或手动执行）返回 null，由调用方走终态流程。
+     */
+    const tryScheduleRetry = (input: {
+      fresh: Task;
+      ok: boolean;
+      failureKind?: FailureKind;
+      sideEffect?: boolean;
+      retryRequested?: boolean;
+      successGuard?: boolean;
+      hasSuccessfulTarget: boolean;
+      baseMessage: string;
+      detail: string | null;
+    }): LogEntry | null => {
+      if (input.ok || isManual) return null;
+      const now = Date.now();
+      const decision = decideRetry({
+        task: input.fresh,
+        outcome: {
+          ok: input.ok,
+          ...(input.failureKind ? { failureKind: input.failureKind } : {}),
+          sideEffect: input.sideEffect === true,
+          retryRequested: input.retryRequested === true,
+          successGuard: input.successGuard === true,
+        },
+        hasSuccessfulTarget: input.hasSuccessfulTarget,
+        now,
+        timezone: settings.timezone,
+      });
+      if (decision.action !== "retry") {
+        this.store.clearRetryPending(input.fresh.id, now);
+        return null;
+      }
+      this.store.setRetryState(
+        input.fresh.id,
+        {
+          retryAt: decision.retryAt,
+          retryAttempt: decision.attempt,
+          retryDay: decision.day,
+          retryCountDay: decision.countDay,
+        },
+        now,
+      );
+      const message =
+        `第 ${attemptNo} 次尝试失败：${input.baseMessage}` +
+        `（失败分类：${failureKindLabel(input.failureKind)}；已安排第 ${decision.attempt} 次重试，${describeDelay(decision.delayMs)}）`;
+      return this.store.addLog({
+        taskId: input.fresh.id,
+        taskName: input.fresh.name,
+        at: now,
+        ok: false,
+        level: "warn",
+        message,
+        detail: input.detail,
+        source: triggerSource,
+        durationMs: Date.now() - startedAt,
+      });
+    };
+
     try {
       const settings = this.store.getSettings();
       const targets = task.targets && task.targets.length > 1 ? task.targets : [task.target];
-      const outcomes: Array<{ target: Target; outcome: Awaited<ReturnType<typeof executeTask>> }> = [];
+      const outcomes: Array<{
+        target: Target;
+        targetKey: string;
+        outcome: Awaited<ReturnType<typeof executeTask>>;
+      }> = [];
+      let skippedTargetCount = 0;
 
       for (const [index, target] of targets.entries()) {
+        if (
+          outcomes.length > 0 &&
+          options.deadline !== undefined &&
+          options.deadline - Date.now() < MIN_RPC_BUDGET_MS
+        ) {
+          // tick 时间预算不足：为未执行目标生成明确的 timeout 合成结果并逐个记账
+          for (let rest = index; rest < targets.length; rest += 1) {
+            const skipped = targets[rest];
+            const targetKey = targetIdentityKey(skipped, task.threadId);
+            const skippedOutcome = {
+              ok: false,
+              message: "超出时间预算，未执行该目标",
+              detail: "tick 时间预算不足，跳过该目标，留待下次调度",
+              sent: [] as number[],
+              chatId: null,
+              peerKind: skipped.peerKind ?? ("user" as const),
+              replyText: null,
+              replyId: null,
+              replyFullText: null,
+              replies: [],
+              failureKind: "timeout" as const,
+              sideEffect: false,
+              skipped: true,
+            };
+            outcomes.push({ target: skipped, targetKey, outcome: skippedOutcome });
+            skippedTargetCount += 1;
+            const label = skipped.username ? `@${skipped.username}` : skipped.title || skipped.id;
+            this.store.addLog({
+              taskId: task.id,
+              taskName: `${task.name} → ${label}`,
+              at: Date.now(),
+              ok: false,
+              level: "warn",
+              message: skippedOutcome.message,
+              detail: skippedOutcome.detail,
+              source: triggerSource,
+              durationMs: Date.now() - startedAt,
+            });
+          }
+          break;
+        }
         const prepared = await this.ensureTarget(client, task, index);
         const effective = prepared.target;
         // sent 记录按「目标身份 + 生效话题」隔离；仅生效话题为空时迁移旧版无后缀 key，带话题的新 key 不消费旧桶
@@ -2997,6 +5146,7 @@ export class TgAgent implements DurableObject {
           "info",
           `目标 ${effective.username ? `@${effective.username}` : effective.title || effective.id}`,
         );
+        sideEffectHint = true;
         const outcome = await executeTask(
           client,
           {
@@ -3012,6 +5162,7 @@ export class TgAgent implements DurableObject {
             stepWaitMs: (settings.stepWaitSeconds ?? 30) * 1000,
             // 执行中被删除：每个会产生副作用的步骤前复查，已删则停止后续动作
             isCancelled: () => this.store.getTask(task.id) === null,
+            ...(options.deadline !== undefined ? { deadline: options.deadline } : {}),
           },
         );
         // 每个目标完成就登记，后续目标失败也不能漏掉已经发到控制会话的消息。
@@ -3031,7 +5182,7 @@ export class TgAgent implements DurableObject {
             Date.now() + task.deleteAfterSeconds * 1000,
           );
         }
-        outcomes.push({ target: effective, outcome });
+        outcomes.push({ target: effective, targetKey, outcome });
 
         // 多目标时每个目标单独记一条日志，便于看出是哪个群失败
         if (targets.length > 1) {
@@ -3064,7 +5215,9 @@ export class TgAgent implements DurableObject {
             ? `${passed}/${targets.length} 个目标成功` + (firstOk ? `（例：${firstOk.outcome.message}）` : "")
             : outcomes[0].outcome.message
           : targets.length > 1
-            ? `${passed}/${targets.length} 个目标成功（有目标失败）` + (firstOk ? `（例：${firstOk.outcome.message}）` : "")
+            ? `${passed}/${targets.length} 个目标成功（有目标失败）` +
+              (skippedTargetCount > 0 ? `；${skippedTargetCount} 个目标因时间预算未执行` : "") +
+              (firstOk ? `（例：${firstOk.outcome.message}）` : "")
             : outcomes[0].outcome.message,
         detail: outcomes
           .map((item) => `▶ ${item.target.username || item.target.id}\n${item.outcome.detail}`)
@@ -3083,40 +5236,112 @@ export class TgAgent implements DurableObject {
       };
 
       this.store.setJson(sentKey, outcome.sent);
+      const failedOutcomes = outcomes.filter((item) => !item.outcome.ok);
+      const firstFailed = failedOutcomes[0]?.outcome;
+      const failureKind = outcome.ok
+        ? undefined
+        : firstFailed?.failureKind ??
+          (skippedTargetCount > 0 ? "timeout" : classifyFailureMessage(firstFailed?.message ?? outcome.message));
+      const retryLog = tryScheduleRetry({
+        fresh: this.store.getTask(task.id) ?? task,
+        ok: outcome.ok,
+        failureKind,
+        sideEffect: outcomes.some((item) => item.outcome.sideEffect === true),
+        retryRequested: outcomes.some((item) => item.outcome.retryRequested === true),
+        successGuard: outcomes.some((item) => item.outcome.successGuard === true),
+        hasSuccessfulTarget: passed > 0,
+        baseMessage: outcome.message,
+        detail: outcome.detail || null,
+      });
+      if (retryLog) {
+        // 中间重试：不 recordRun、不推进 next_run_at、不计 failStreak、不推送
+        try {
+          await this.processExtractedMetrics(client, task, outcomes, retryLog.id ?? null, options.deadline);
+        } catch (error) {
+          this.store.addLog({
+            taskId: task.id,
+            taskName: task.name,
+            at: Date.now(),
+            ok: true,
+            level: "warn",
+            message: `指标提取异常：${errorMessage(error)}`,
+            detail: null,
+            source: "system",
+          });
+        }
+        this.finishLive(task.id, false, retryLog.message);
+        return retryLog;
+      }
+      const terminalNow = Date.now();
+      if (outcome.ok) this.store.clearRetryAll(task.id, terminalNow);
+      else if (!isManual) this.store.clearRetryPending(task.id, terminalNow);
       // 回复已经作为「收到机器人回复 #id：…」记在 detail 里了，这里不要再追加一遍
       this.store.recordRun(
         task.id,
         outcome.ok ? "ok" : "fail",
         outcome.message,
         outcome.detail || null,
-        Date.now(),
+        terminalNow,
         options.manual ? "manual" : "auto",
       );
+      const logMessage =
+        attemptNo > 1 ? `第 ${attemptNo} 次尝试${outcome.ok ? "成功" : "失败"}：${outcome.message}` : outcome.message;
       log = this.store.addLog({
         taskId: task.id,
         taskName: task.name,
         at: Date.now(),
         ok: outcome.ok,
         level: outcome.ok ? "info" : "warn",
-        message: outcome.message,
+        message: logMessage,
         detail: outcome.detail || null,
         source: triggerSource,
         durationMs: Date.now() - startedAt,
       });
+      // 数据提取失败不影响任务成败：只写 warn 日志；指标落库与告警在任务级日志之后
+      try {
+        await this.processExtractedMetrics(client, task, outcomes, log?.id ?? null, options.deadline);
+      } catch (error) {
+        this.store.addLog({
+          taskId: task.id,
+          taskName: task.name,
+          at: Date.now(),
+          ok: true,
+          level: "warn",
+          message: `指标提取异常：${errorMessage(error)}`,
+          detail: null,
+          source: "system",
+        });
+      }
     } catch (error) {
       if (!this.store.getTask(task.id)) {
         this.dropLive(task.id);
         return skippedDeletedLog("任务已删除，停止执行");
       }
       const message = errorMessage(error);
-      this.store.recordRun(task.id, "fail", message, null, Date.now(), options.manual ? "manual" : "auto");
+      const failureKind = classifyFailureMessage(message);
+      const retryLog = tryScheduleRetry({
+        fresh: this.store.getTask(task.id) ?? task,
+        ok: false,
+        failureKind,
+        sideEffect: sideEffectHint,
+        hasSuccessfulTarget: false,
+        baseMessage: message,
+        detail: null,
+      });
+      if (retryLog) {
+        this.finishLive(task.id, false, retryLog.message);
+        return retryLog;
+      }
+      const terminalNow = Date.now();
+      if (!isManual) this.store.clearRetryPending(task.id, terminalNow);
+      this.store.recordRun(task.id, "fail", message, null, terminalNow, options.manual ? "manual" : "auto");
       log = this.store.addLog({
         taskId: task.id,
         taskName: task.name,
-        at: Date.now(),
+        at: terminalNow,
         ok: false,
         level: "error",
-        message,
+        message: attemptNo > 1 ? `第 ${attemptNo} 次尝试失败：${message}` : message,
         detail: null,
         source: triggerSource,
         durationMs: Date.now() - startedAt,
@@ -3129,6 +5354,7 @@ export class TgAgent implements DurableObject {
 
     // 连续失败到阈值 → 自动暂停（避免天天失败还一直跑）
     const streak = this.store.failStreakOf(task.id);
+    const taskNotifyOptions = options.deadline !== undefined ? { deadline: options.deadline } : {};
     if (log && !log.ok && shouldAutoPause(streak)) {
       this.store.updateTask(task.id, { enabled: false, nextRunAt: null }, Date.now());
       this.store.addLog({
@@ -3141,17 +5367,22 @@ export class TgAgent implements DurableObject {
         detail: "排查后到任务详情里重新启用；可在设置里关掉失败提醒。",
         source: "system",
       });
-      await this.notifyEvent(client, "auto_paused", {
-        title: `⏸ 任务「${task.name}」已自动暂停`,
-        text: `连续失败 ${streak} 次，已停用该任务。\n原因：${(log.message || "执行失败").slice(0, 200)}`,
-        task,
-      });
+      await this.notifyEvent(
+        client,
+        "auto_paused",
+        {
+          title: `⏸ 任务「${task.name}」已自动暂停`,
+          text: `连续失败 ${streak} 次，已停用该任务。\n原因：${(log.message || "执行失败").slice(0, 200)}`,
+          task,
+        },
+        taskNotifyOptions,
+      );
     } else if (log && !log.ok) {
       const reason = log.message || "执行失败";
       const type = this.classifyRunFailure(reason);
       // 连接/会话类错误不按「任务失败」发，避免每个任务各发一条
       if (type === "connection_error" || type === "session_expired") {
-        await this.notifyConnectionProblem(client, reason);
+        await this.notifyConnectionProblem(client, reason, options.deadline);
       } else {
         // 链式重试的失败绕过 1 小时节流：第一轮失败已占用节流窗口，
         // 不强发的话用户收不到「重试也没救回来」的信号
@@ -3165,22 +5396,32 @@ export class TgAgent implements DurableObject {
             text: failureNoticeText(reason, failedReply),
             task,
           },
-          options.retry ? { force: true } : {},
+          { ...(options.retry ? { force: true } : {}), ...taskNotifyOptions },
         );
       }
     } else if (log && log.ok) {
       if (streakBefore >= 1) {
-        await this.notifyEvent(client, "run_recovered", {
-          title: `✅ 任务「${task.name}」恢复正常`,
-          text: `之前连续失败 ${streakBefore} 次，这次执行成功。`,
-          task,
-        });
+        await this.notifyEvent(
+          client,
+          "run_recovered",
+          {
+            title: `✅ 任务「${task.name}」恢复正常`,
+            text: `之前连续失败 ${streakBefore} 次，这次执行成功。`,
+            task,
+          },
+          taskNotifyOptions,
+        );
       }
-      await this.notifyEvent(client, "run_success", {
-        title: `✅ 任务「${task.name}」执行成功`,
-        text: log.message || "执行完成",
-        task,
-      });
+      await this.notifyEvent(
+        client,
+        "run_success",
+        {
+          title: `✅ 任务「${task.name}」执行成功`,
+          text: log.message || "执行完成",
+          task,
+        },
+        taskNotifyOptions,
+      );
     }
 
     // 计算下一次执行：手动跑一次不打乱定时
@@ -3200,6 +5441,147 @@ export class TgAgent implements DurableObject {
     return log;
   }
 
+  // ---------------------------------------------------------------- 数据提取与指标
+
+  /**
+   * 任务执行后按规则从各目标的回复全文里提取指标并落库、触发告警；
+   * 提取失败只记 warn 日志，不改变任务成败。具体编排在 metrics.ts，便于单测整条链路。
+   */
+  private async processExtractedMetrics(
+    client: TelegramClient,
+    task: Task,
+    outcomes: Array<{
+      target: Target;
+      targetKey: string;
+      outcome: Awaited<ReturnType<typeof executeTask>>;
+    }>,
+    logId: number | null,
+    deadline?: number,
+  ): Promise<void> {
+    const settings = this.store.getSettings();
+    const selected = settings.notifyEvents ?? [];
+    await processTaskMetrics(
+      task,
+      outcomes.map((item) => ({
+        targetKey: item.targetKey,
+        targetLabel:
+          item.target.username ? `@${item.target.username}` : item.target.title || item.target.id,
+        cancelled: item.outcome.cancelled,
+        skipped: item.outcome.skipped === true,
+        replies: item.outcome.replies ?? [],
+      })),
+      {
+        store: this.store,
+        subscriptions: {
+          changed: selected.includes("metric_changed"),
+          threshold: selected.includes("metric_threshold"),
+        },
+        logId,
+        ...(deadline !== undefined ? { deadline } : {}),
+        notify: (type, payload, options) => this.notifyEvent(client, type, payload, options),
+      },
+    );
+  }
+
+  /** 指标时间序列查询结果：按目标 + 规则分组，不把多个目标的最后一条混在一起比较 */
+  private metricsResponse(options: {
+    taskId: number | null;
+    targetKey: string | null;
+    ruleId: string | null;
+    days: number;
+  }) {
+    const since = Date.now() - options.days * 86_400_000;
+    const points = this.store.listMetrics({
+      taskId: options.taskId,
+      targetKey: options.targetKey,
+      ruleId: options.ruleId,
+      since,
+    });
+    const taskMap = new Map(this.store.listTasks().map((task) => [task.id, task]));
+    const groups = groupMetricsByTarget(points).map((group) => {
+      const latest = group.latest;
+      const task = taskMap.get(latest.taskId);
+      const rule = task?.extractRules?.find((item) => item.id === latest.ruleId);
+      return {
+        taskId: latest.taskId,
+        taskName: task?.name ?? null,
+        targetKey: latest.targetKey,
+        targetLabel: task ? this.metricTargetLabel(task, latest.targetKey) : latest.targetKey,
+        ruleId: latest.ruleId,
+        ruleName: rule?.name ?? latest.ruleName,
+        kind: (rule?.kind ?? (latest.valueNum !== null ? "number" : "text")) as ExtractKind,
+        unit: rule?.unit,
+        series: group.series,
+        latest,
+        dayChange: group.dayChange,
+        weekChange: group.weekChange,
+      };
+    });
+    const single = groups.length === 1 ? groups[0] : null;
+    return {
+      taskId: options.taskId,
+      targetKey: options.targetKey,
+      ruleId: options.ruleId,
+      days: options.days,
+      groups,
+      series: points,
+      latest: single?.latest ?? null,
+      dayChange: single?.dayChange ?? null,
+      weekChange: single?.weekChange ?? null,
+    };
+  }
+
+  /** 目标 key → 可读标签（多个目标时概览/详情能看出是哪一个） */
+  private metricTargetLabel(task: Task, targetKey: string): string {
+    const targets = task.targets && task.targets.length > 1 ? task.targets : [task.target];
+    const matched = targets.find((item) => targetIdentityKey(item, task.threadId) === targetKey);
+    if (!matched) return targetKey;
+    return matched.title || (matched.username ? `@${matched.username}` : matched.id) || targetKey;
+  }
+
+  /** 概览页指标卡片：服务端聚合（最新值、较昨日/较上周变化、迷你趋势线） */
+  private buildMetricsOverview(): { cards: MetricOverviewCard[] } {
+    const tasks = this.store.listTasks();
+    const taskMap = new Map(tasks.map((task) => [task.id, task]));
+    const cards: MetricOverviewCard[] = [];
+    for (const group of this.store.metricOverviewGroups(14)) {
+      const task = taskMap.get(group.taskId);
+      if (!task) continue;
+      const rule = task.extractRules?.find((item) => item.id === group.ruleId);
+      if (!rule) continue;
+      const latest = group.latest;
+      const series = group.recent.map((point) => ({
+        at: point.at,
+        valueNum: point.valueNum,
+        valueText: point.valueText,
+      }));
+      const deltaFrom = (previous: number | null): number | null => {
+        if (latest.valueNum === null || previous === null) return null;
+        return roundMetric(latest.valueNum - previous);
+      };
+      cards.push({
+        taskId: task.id,
+        taskName: task.name,
+        targetKey: group.targetKey,
+        targetLabel: this.metricTargetLabel(task, group.targetKey),
+        ruleId: rule.id,
+        ruleName: rule.name,
+        kind: rule.kind,
+        ...(rule.unit ? { unit: rule.unit } : {}),
+        latest: {
+          valueNum: latest.valueNum,
+          valueText: latest.valueText,
+          raw: latest.raw,
+          at: latest.at,
+        },
+        dayChange: deltaFrom(group.dayReferenceValueNum),
+        weekChange: deltaFrom(group.weekReferenceValueNum),
+        series,
+      });
+    }
+    return { cards };
+  }
+
   /**
    * 失败提醒：默认给自己发一条 Telegram 私聊（同一任务 1 小时最多一次），
    * 另外可选 POST 到自定义 Webhook。
@@ -3215,17 +5597,18 @@ export class TgAgent implements DurableObject {
     client: TelegramClient | null,
     type: NotifyEventId,
     payload: { title: string; text: string; task?: Task | null },
-    options: { force?: boolean } = {},
-  ): Promise<void> {
+    options: { force?: boolean; deadline?: number; subjectKey?: string; throttleKey?: string } = {},
+  ): Promise<boolean> {
     const settings = this.store.getSettings();
     const selected = settings.notifyEvents ?? [];
-    if (!selected.includes(type)) return;
+    if (!selected.includes(type)) return false;
 
-    const throttleKey = `notify:${type}:${payload.task?.id ?? "global"}:at`;
+    const throttleKey =
+      options.throttleKey ?? notifyThrottleKey(type, options.subjectKey ?? payload.task?.id);
     // force 跳过窗口检查：同任务的下次失败从这条通知重新起算
     if (isThrottledEvent(type) && !options.force) {
       const last = Number(this.store.getKv(throttleKey) ?? 0);
-      if (Date.now() - last < throttleWindowMs(type)) return;
+      if (isThrottleActive(last, Date.now(), type)) return false;
     }
 
     const text = `${payload.title}\n${payload.text}\n时间：${formatInTimezone(Date.now(), settings.timezone)}`;
@@ -3240,17 +5623,22 @@ export class TgAgent implements DurableObject {
       }
     }
 
-    const webhook = await this.sendWebhook(settings, {
-      taskId: payload.task?.id ?? null,
-      taskName: payload.task?.name ?? null,
-      title: payload.title,
-      text: payload.text,
-      ok: !isFailureEvent(type),
-    });
+    const webhook = await this.sendWebhook(
+      settings,
+      {
+        taskId: payload.task?.id ?? null,
+        taskName: payload.task?.name ?? null,
+        title: payload.title,
+        text: payload.text,
+        ok: !isFailureEvent(type),
+      },
+      options.deadline,
+    );
     if (webhook.ok) delivered = true;
 
     // 节流戳只在至少一个通道送达后提交：都没发出去时不占窗口，下一次事件还能重试
     if (delivered) this.store.setKv(throttleKey, String(Date.now()));
+    return delivered;
   }
 
   /** 连不上 / 会话过期：这两类要区分开，处理方式不一样 */
@@ -3261,15 +5649,24 @@ export class TgAgent implements DurableObject {
   }
 
   /** 整批跑不动时的提醒（独立于按任务的节流，见 notifyEvent 的 throttled） */
-  private async notifyConnectionProblem(client: TelegramClient | null, reason: string): Promise<void> {
+  private async notifyConnectionProblem(
+    client: TelegramClient | null,
+    reason: string,
+    deadline?: number,
+  ): Promise<void> {
     const type = this.classifyRunFailure(reason);
-    await this.notifyEvent(client, type, {
-      title: type === "session_expired" ? "⚠️ Telegram 登录已失效" : "⚠️ 签到台连不上 Telegram",
-      text:
-        (type === "session_expired"
-          ? "会话被注销或过期，所有任务都不会执行。请到「账号」页重新登录。"
-          : "所有到期任务都没能执行，通常是网络/机房问题，稍后会自动重试。") + `\n原因：${reason.slice(0, 200)}`,
-    });
+    await this.notifyEvent(
+      client,
+      type,
+      {
+        title: type === "session_expired" ? "⚠️ Telegram 登录已失效" : "⚠️ 签到台连不上 Telegram",
+        text:
+          (type === "session_expired"
+            ? "会话被注销或过期，所有任务都不会执行。请到「账号」页重新登录。"
+            : "所有到期任务都没能执行，通常是网络/机房问题，稍后会自动重试。") + `\n原因：${reason.slice(0, 200)}`,
+      },
+      deadline !== undefined ? { deadline } : {},
+    );
   }
 
   /**
@@ -3290,6 +5687,7 @@ export class TgAgent implements DurableObject {
       ok?: boolean;
       card?: import("./notify/digest").DigestCard;
     },
+    deadline?: number,
   ): Promise<{ ok: boolean; kind: WebhookKind; error?: string }> {
     const webhook = (settings.notifyWebhook ?? "").trim();
     const kindHint = settings.notifyWebhookKind ?? "generic";
@@ -3303,6 +5701,10 @@ export class TgAgent implements DurableObject {
         kind: kindHint,
         error: `地址不完整：「${webhook.slice(0, 20)}${webhook.length > 20 ? "…" : ""}」——钉钉/企微/飞书请填机器人 Token，自定义渠道请填 http(s):// 开头的完整地址`,
       };
+    }
+    const remaining = deadline !== undefined ? deadline - Date.now() : 8000;
+    if (deadline !== undefined && remaining < MIN_RPC_BUDGET_MS) {
+      return { ok: false, kind: kindHint, error: "tick 时间预算不足，跳过 Webhook 推送" };
     }
 
     // 老配置没有渠道字段时按域名兜底猜一次
@@ -3323,7 +5725,7 @@ export class TgAgent implements DurableObject {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: payload.body,
-        signal: AbortSignal.timeout(8000),
+        signal: AbortSignal.timeout(Math.max(1, Math.min(8000, remaining))),
       });
       const body = await response.text().catch(() => "");
       const result = parseWebhookResult(payload.kind, response.status, body);
@@ -3358,13 +5760,17 @@ export class TgAgent implements DurableObject {
   private async processDeletions(
     client: TelegramClient,
     deletions: Array<{ id: number; chat: string; msgIds: number[]; attempts?: number }>,
+    deadline: number,
   ): Promise<void> {
     for (const deletion of deletions) {
+      if (deadline - Date.now() < MIN_RPC_BUDGET_MS) return;
       try {
         const entity = await resolveEntity(client, deletion.chat);
         await client.deleteMessages(entity as never, deletion.msgIds, { revoke: true });
         this.store.deleteDeletion(deletion.id);
       } catch (error) {
+        // 调用前预算不足不是删除失败：保留记录留待下一轮；已启动 RPC 超时按失败退避
+        if (isBudgetExhaustedError(error)) return;
         this.noteDeletionFailure(deletion, errorMessage(error));
       }
     }
@@ -3436,6 +5842,7 @@ export class TgAgent implements DurableObject {
   }
 
   private buildState(): AgentState {
+    this.ensureTemplatesMigrated();
     let settings = this.store.getSettings();
     const tasks = this.store.listTasks();
     const me = this.store.getJson<AccountInfo["me"]>(KV_ME, null);
@@ -3447,11 +5854,15 @@ export class TgAgent implements DurableObject {
       this.applyDefaultAdminId(me.id);
       settings = this.store.getSettings();
     }
+    // 旧字段兼容：settings.templates 由 templates 表转换输出
+    settings = { ...settings, templates: legacySettingsTemplates(this.store.listTemplates()) };
 
     const lastRunAt = tasks.reduce<number | null>((acc, task) => {
       if (!task.lastRunAt) return acc;
       return acc === null ? task.lastRunAt : Math.max(acc, task.lastRunAt);
     }, null);
+    const builtinTemplates = listBuiltinTemplates(this.templateOptions()).length;
+    const myTemplates = this.store.countTemplates();
 
     return {
       account: {
@@ -3473,7 +5884,13 @@ export class TgAgent implements DurableObject {
       stats: {
         totalTasks: tasks.length,
         enabledTasks: tasks.filter((task) => task.enabled).length,
-        nextRunAt: this.store.earliestNextRun(),
+        totalTemplates: builtinTemplates + myTemplates,
+        builtinTemplates,
+        myTemplates,
+        totalMonitors: this.store.countMonitors(),
+        enabledMonitors: this.store.countEnabledMonitors(),
+        monitorLimit: MAX_MONITORS,
+        nextRunAt: this.earliestUpcomingRunAt(),
         lastRunAt,
       },
       now: Date.now(),
@@ -3496,6 +5913,7 @@ export class TgAgent implements DurableObject {
         hint: item.hint,
         throttled: Boolean(item.throttled),
       })),
+      metrics: this.buildMetricsOverview(),
       runtime: {
         // DO 自己的构建信息：Worker 与 DO 可能短暂不同步（部署后旧 isolate 还在跑），
         // 排查「接口 404 但 /api/version 是新的」时看这里
@@ -3585,16 +6003,6 @@ function sanitizeSettings(patch: Partial<Settings>): Partial<Settings> {
   if (patch.triggerPrefix !== undefined) {
     clean.triggerPrefix = String(patch.triggerPrefix).trim().slice(0, 20);
   }
-  if (patch.templates !== undefined) {
-    const list = Array.isArray(patch.templates) ? patch.templates.slice(0, 20) : [];
-    clean.templates = list
-      .map((item, index) => ({
-        id: String(item?.id || `t${Date.now()}${index}`).slice(0, 40),
-        name: String(item?.name || "未命名模板").trim().slice(0, 20),
-        command: String(item?.command || "").trim().slice(0, 500),
-      }))
-      .filter((item) => item.command);
-  }
   return clean;
 }
 
@@ -3636,6 +6044,8 @@ const HELP_BODY = `写法：[时间] + [要做的事]
 
 附加设置（写在最后，多个用空格隔开）
  · #kw:签到成功|已签到 → 机器人回复里出现任一个词就算成功
+ · #extract:积分 → 从回复提取指标（预设：积分 / 余额 / 排名 / 连续天数 / 金币）
+ · #extract:"等级":text="/等级[：:]\\s*(\\S+)/" → 自定义提取规则（捕获组 1 为值）
  · #jitter:120 → 执行前随机等 0-120 秒
  · #delay:5 → 每步之间停几秒（默认 3 秒，0 表示不停）
  · #timeout:40 → 等机器人回应的上限（秒）

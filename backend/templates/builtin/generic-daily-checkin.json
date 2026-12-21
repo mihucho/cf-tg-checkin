@@ -1,0 +1,22 @@
+{
+  "schema": "cf-tg-checkin/template@1",
+  "id": "generic-daily-checkin",
+  "name": "通用每日签到",
+  "description": "每天固定时间给机器人发一句签到内容，回复出现成功关键词即算成功",
+  "author": "example",
+  "version": "1.0.0",
+  "minAppVersion": "0.24.0",
+  "category": "签到",
+  "tags": ["每日", "关键词"],
+  "variables": [
+    { "key": "time", "label": "签到时间", "default": "09:30" },
+    { "key": "message", "label": "发送内容", "default": "签到" }
+  ],
+  "task": {
+    "name": "通用机器人每日签到",
+    "targetHint": "@example_bot",
+    "schedule": { "kind": "daily", "time": "{{time}}" },
+    "steps": [{ "type": "text", "text": "{{message}}" }],
+    "successKeywords": ["签到成功", "已签到"]
+  }
+}

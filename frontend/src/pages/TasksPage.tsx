@@ -4,8 +4,9 @@ import { withLoading } from "@/app/feedback";
 import { describeSteps, serverNow, timezoneOffset } from "@/app/format";
 import { Icon } from "@/app/icons";
 import { getState, setState, useAppState } from "@/app/store";
-import type { Target, Task } from "@/app/types";
-import { EmptyState, PageHead } from "@/components/PagePrimitives";
+import type { Task } from "@/app/types";
+import { Banner, CountSummary, EmptyState, PageHead } from "@/components/PagePrimitives";
+import { SlidingTabs } from "@/components/SlidingTabs";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -34,24 +35,19 @@ import { openGroupRename } from "@/features/tasks/GroupRenameDialog";
 import { openImportDialog } from "@/features/tasks/ImportDialog";
 import { TaskCard } from "@/features/tasks/TaskCard";
 import { TaskGroupRail } from "@/features/tasks/TaskGroupRail";
+import { taskDuplicateKey } from "@/features/tasks/fingerprint";
 import { TemplateChips } from "@/features/tasks/TemplateChips";
-import { migrateLocalTemplates } from "@/features/tasks/templates";
+import { migrateLocalTemplates } from "@/app/actions";
+import { MonitorView } from "@/features/monitors/MonitorView";
+import { openTemplateImport } from "@/features/templates/actions";
+import { TemplatesView } from "@/features/templates/TemplatesView";
 
-function targetKeyOf(target: Target | null | undefined, inheritedThreadId: number | null | undefined): string {
-  return target
-    ? `${String(target.username || target.id || "").toLowerCase()}#${target.threadId ?? inheritedThreadId ?? ""}`
-    : "";
-}
+type TasksPageTab = "tasks" | "templates" | "monitors";
 
-/** 检出重复任务：口径与后端 taskFingerprint + findDuplicateTask 一致 */
-function fingerprintOf(task: Task): string {
-  return [
-    targetKeyOf(task.target, task.threadId),
-    (task.targets ?? []).map((target) => targetKeyOf(target, task.threadId)).join(","),
-    JSON.stringify(task.schedule ?? {}),
-    JSON.stringify(task.steps ?? []),
-    task.name ?? "",
-  ].join("|");
+function parsePageTab(value: string): TasksPageTab {
+  if (value === "templates") return "templates";
+  if (value === "monitors") return "monitors";
+  return "tasks";
 }
 
 function SelectionBar({ visible }: { visible: Task[] }) {
@@ -110,10 +106,16 @@ export function TasksPage() {
   const selectMode = useAppState((state) => state.taskSelectMode);
   const selection = useAppState((state) => state.taskSelection);
   const tasks = Array.isArray(data?.tasks) ? data.tasks : [];
+  const stats = data?.stats;
   const settings = data?.settings;
   const tz = timezoneOffset(settings);
+  const totalTemplates = stats?.totalTemplates ?? 0;
+  const totalMonitors = stats?.totalMonitors ?? 0;
+  const enabledTaskCount = tasks.filter((task) => task.enabled).length;
+  const enabledMonitorCount = stats?.enabledMonitors ?? 0;
 
   const [groupKey, setGroupKey] = useState(() => activeTaskGroup());
+  const [pageTab, setPageTab] = useState<TasksPageTab>("tasks");
   const [appliedSearch, setAppliedSearch] = useState(() => getState().taskSearch);
   const [filtersExpanded, setFiltersExpanded] = useState(false);
   const [now, setNow] = useState(() => serverNow());
@@ -192,12 +194,10 @@ export function TasksPage() {
     });
   };
 
-  const enabled = tasks.filter((task) => task.enabled).length;
-
   // 检出重复任务
   const buckets = new Map<string, Task[]>();
   for (const task of tasks) {
-    const key = fingerprintOf(task);
+    const key = taskDuplicateKey(task);
     const list = buckets.get(key);
     if (list) list.push(task);
     else buckets.set(key, [task]);
@@ -229,22 +229,11 @@ export function TasksPage() {
     return haystack.includes(query);
   };
 
-  const description = (() => {
-    if (!tasks.length) return "还没有任务，先建一个。";
-    const selectedSuffix = selectMode ? ` · 已选 ${selection.size} 个` : "";
-    if (!activeKey) {
-      return `${tasks.length} 个任务 · ${enabled} 个启用 · ${tasks.length - enabled} 个停用${selectedSuffix}`;
-    }
-    const scoped = tasksInGroup(tasks, activeKey);
-    const scopedEnabled = scoped.filter((task) => task.enabled).length;
-    return `「${activeLabel}」${scoped.length} 个任务 · ${scopedEnabled} 个启用 · ${scoped.length - scopedEnabled} 个停用 · 共 ${tasks.length} 个${selectedSuffix}`;
-  })();
-
   const header = (
     <PageHead
       eyebrow="自动化"
       title="任务"
-      description={description}
+      description="管理定时执行的签到与自动化任务。"
       actions={[
         ...(tasks.length
           ? [
@@ -283,6 +272,10 @@ export function TasksPage() {
               <Icon name="download" size={15} />
               <span className="menu-item-label">导入任务</span>
             </DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => openTemplateImport()}>
+              <Icon name="upload" size={15} />
+              <span className="menu-item-label">导入模板</span>
+            </DropdownMenuItem>
             {tasks.length ? (
               <DropdownMenuItem
                 onSelect={() => {
@@ -303,47 +296,35 @@ export function TasksPage() {
     />
   );
 
-  if (!tasks.length) {
-    return (
-      <>
-        {header}
-        <div className="card card-pad">
-          <EmptyState
-            iconName="list"
-            title="还没有任务"
-            text="可以从模板开始，也可以手动新建，或直接在收藏夹发一条指令让它自己建。"
-            actions={[
-              <Button key="new" variant="primary" type="button" onClick={() => openEditor(null)}>
-                <Icon name="plus" size={15} />
-                <span>新建任务</span>
-              </Button>,
-              <Button key="guide" variant="subtle" asChild>
-                <a href="#/settings">
-                  <Icon name="terminal" size={15} />
-                  <span>看看指令怎么写</span>
-                </a>
-              </Button>,
-            ]}
-          />
-          <TemplateChips />
-        </div>
-      </>
-    );
-  }
-
-  const visible = tasksInGroup(tasks, activeKey).filter(matchesSearch);
-
-  return (
+  const visible = tasks.length ? tasksInGroup(tasks, activeKey).filter(matchesSearch) : [];
+  const taskPanel = !tasks.length ? (
+    <div className="card card-pad">
+      <EmptyState
+        iconName="list"
+        title="还没有任务"
+        text="可以从模板开始，也可以手动新建，或直接在收藏夹发一条指令让它自己建。"
+        actions={[
+          <Button key="new" variant="primary" type="button" onClick={() => openEditor(null)}>
+            <Icon name="plus" size={15} />
+            <span>新建任务</span>
+          </Button>,
+          <Button key="guide" variant="subtle" asChild>
+            <a href="#/settings">
+              <Icon name="terminal" size={15} />
+              <span>看看指令怎么写</span>
+            </a>
+          </Button>,
+        ]}
+      />
+      <TemplateChips />
+    </div>
+  ) : (
     <>
-      {header}
       {duplicates.length ? (
-        <div className="banner">
-          <Icon name="alert" size={15} />
-          <div>
-            <strong>{`有 ${duplicates.length} 组任务的设置一模一样`}</strong>
-            <p>{`${duplicates.map((group) => `#${group.map((task) => task.id).join(" / #")}`).join("；")} 会同时触发、重复发送，建议只保留一个。`}</p>
-          </div>
-        </div>
+        <Banner kind="warn">
+          <strong>{`有 ${duplicates.length} 组任务的设置一模一样`}</strong>
+          <p>{`${duplicates.map((group) => `#${group.map((task) => task.id).join(" / #")}`).join("；")} 会同时触发、重复发送，建议只保留一个。`}</p>
+        </Banner>
       ) : null}
 
       <div className={`tk-toolbar${filtersExpanded ? " is-expanded" : " is-collapsed"}`}>
@@ -445,6 +426,89 @@ export function TasksPage() {
       )}
 
       {selectMode ? <SelectionBar visible={visible} /> : null}
+    </>
+  );
+
+  const selectPageTab = (key: string) => setPageTab(parsePageTab(key));
+
+  const summary =
+    pageTab === "tasks"
+      ? {
+          label: "任务数量统计",
+          items: [
+            { label: "总数", value: tasks.length },
+            { label: "启用", value: enabledTaskCount },
+            { label: "停用", value: tasks.length - enabledTaskCount },
+          ],
+        }
+      : pageTab === "templates"
+        ? {
+            label: "模板数量统计",
+            items: [
+              { label: "总数", value: totalTemplates },
+              { label: "内置", value: stats?.builtinTemplates ?? 0 },
+              { label: "我的", value: stats?.myTemplates ?? 0 },
+            ],
+          }
+        : {
+            label: "监控数量统计",
+            items: [
+              { label: "总数", value: totalMonitors },
+              { label: "启用", value: enabledMonitorCount },
+              { label: "停用", value: totalMonitors - enabledMonitorCount },
+              { label: "上限", value: stats?.monitorLimit ?? 0 },
+            ],
+          };
+
+  return (
+    <>
+      {header}
+      <div className="tk-page-tabs">
+        <div className="tk-tabs-row">
+          <SlidingTabs
+            activeKey={pageTab}
+            className="st-tabs"
+            indicatorClassName="st-tab-indicator"
+            itemClassName="st-tab"
+            activeItemClassName="is-active"
+            role="tablist"
+            ariaLabel="任务页内容"
+            items={[
+              {
+                key: "tasks",
+                label: "任务",
+                icon: <Icon name="list" size={15} />,
+                badge: <span className="st-tab-count num">{tasks.length}</span>,
+              },
+              {
+                key: "templates",
+                label: "模板",
+                icon: <Icon name="terminal" size={15} />,
+                badge: <span className="st-tab-count num">{totalTemplates}</span>,
+              },
+              {
+                key: "monitors",
+                label: "监控",
+                icon: <Icon name="target" size={15} />,
+                badge: <span className="st-tab-count num">{totalMonitors}</span>,
+              },
+            ]}
+            onChange={selectPageTab}
+          />
+          <CountSummary label={summary.label} items={summary.items} />
+        </div>
+        {pageTab === "tasks" ? (
+          <div className="page-narrow">{taskPanel}</div>
+        ) : pageTab === "templates" ? (
+          <div className="page-narrow">
+            <TemplatesView />
+          </div>
+        ) : (
+          <div className="page-narrow">
+            <MonitorView />
+          </div>
+        )}
+      </div>
     </>
   );
 }

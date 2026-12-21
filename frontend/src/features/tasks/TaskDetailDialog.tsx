@@ -14,10 +14,12 @@ import {
 } from "@/app/format";
 import { Icon } from "@/app/icons";
 import { setState, useAppState } from "@/app/store";
-import type { LogEntry, Task } from "@/app/types";
+import type { LogEntry, MetricGroup, MetricsResponse, Task } from "@/app/types";
+import { Banner, EmptyState } from "@/components/PagePrimitives";
 import { Button } from "@/components/ui/button";
 import { reloadLogsFromFirstPage } from "@/features/logs/actions";
 import { isExecutionLog } from "@/features/logs/helpers";
+import { formatMetricValue } from "@/features/metrics/format";
 import { openLiveRun } from "./LiveRunDialog";
 import { openEditor } from "./openEditor";
 
@@ -51,6 +53,7 @@ function TaskDetailDialog({ task }: { task: Task }) {
   const tz = useAppState((state) => timezoneOffset(state.data?.settings));
   const [loading, setLoading] = useState(true);
   const [runs, setRuns] = useState<LogEntry[]>([]);
+  const [metricGroups, setMetricGroups] = useState<MetricGroup[]>([]);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -59,13 +62,18 @@ function TaskDetailDialog({ task }: { task: Task }) {
     setError(null);
     (async () => {
       try {
-        const res = await api<{ logs?: LogEntry[] }>(
-          `/api/tasks/${encodeURIComponent(String(task.id))}/logs?limit=12`,
-        );
+        const id = encodeURIComponent(String(task.id));
+        const [res, metricRes] = await Promise.all([
+          api<{ logs?: LogEntry[] }>(`/api/tasks/${id}/logs?limit=12`),
+          api<MetricsResponse>(`/api/metrics?taskId=${id}&days=30`).catch(
+            () => ({ groups: [] }) as MetricsResponse,
+          ),
+        ]);
         if (cancelled) return;
         const all: LogEntry[] = Array.isArray(res?.logs) ? res.logs : [];
         // 只看真正的执行记录（跳过"跳过重复任务"这类系统日志）
         setRuns(all.filter(isExecutionLog).slice(0, 5));
+        setMetricGroups(Array.isArray(metricRes?.groups) ? metricRes.groups : []);
         setLoading(false);
       } catch (err) {
         if (cancelled) return;
@@ -103,17 +111,61 @@ function TaskDetailDialog({ task }: { task: Task }) {
           {task.successKeywords && task.successKeywords.length ? (
             <Kv label="成功关键词" value={task.successKeywords.join(" / ")} />
           ) : null}
+          {task.extractRules && task.extractRules.length ? (
+            <Kv
+              label="数据提取"
+              value={task.extractRules.map((rule) => rule.name || "未命名").join(" / ")}
+            />
+          ) : null}
         </div>
       </section>
+      {task.extractRules && task.extractRules.length ? (
+        <section className="detail-section">
+          <h3 className="detail-section-title">最新指标</h3>
+          {metricGroups.length ? (
+            <div className="kv-list">
+              {metricGroups.map((group) => {
+                const latest = group.latest;
+                const at = toMillis(latest?.at);
+                const multiTarget = new Set(metricGroups.map((item) => item.targetKey || "")).size > 1;
+                const label = [group.ruleName || "指标", multiTarget ? group.targetLabel || "" : ""]
+                  .filter(Boolean)
+                  .join(" · ");
+                return (
+                  <Kv
+                    key={`${group.targetKey || ""}-${group.ruleId || ""}`}
+                    label={label}
+                    value={
+                      <span>
+                        {formatMetricValue(group, latest)}
+                        {at ? (
+                          <span className="muted small">{` · ${formatDateTime(at, tz)}`}</span>
+                        ) : null}
+                      </span>
+                    }
+                  />
+                );
+              })}
+            </div>
+          ) : (
+            <EmptyState inline iconName="info" title="还没有提取到指标数据" text="执行一次任务后出现。" />
+          )}
+        </section>
+      ) : null}
       <section className="detail-section">
         <h3 className="detail-section-title">最近运行</h3>
         <div className="task-runs">
           {loading ? (
             <div className="hint">正在读取最近运行…</div>
           ) : error ? (
-            <div className="hint">{error}</div>
+            <Banner kind="fail">{error}</Banner>
           ) : runs.length === 0 ? (
-            <div className="hint">这个任务还没运行过。点右下角「立即执行」试一次。</div>
+            <EmptyState
+              inline
+              iconName="list"
+              title="还没有运行记录"
+              text="点右下角「立即执行」试一次。"
+            />
           ) : (
             <ul className="task-run-list">
               {runs.map((run) => (
@@ -148,10 +200,13 @@ function TaskDetailFooter({ task }: { task: Task }) {
           const button = event.currentTarget;
           void withLoading(button, async () => {
             try {
-              const res = await api<{ command?: string }>(
+              const res = await api<{ command?: string; hint?: string | null }>(
                 `/api/tasks/${encodeURIComponent(String(task.id))}/command`,
               );
-              await copyText(res.command, "指令已复制，可粘到收藏夹重建这个任务");
+              await copyText(
+                res.command,
+                res.hint ? `指令已复制。${res.hint}` : "指令已复制，可粘到收藏夹重建这个任务",
+              );
             } catch (error) {
               toast((error as Error).message || "生成指令失败", { kind: "error" });
             }

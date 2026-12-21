@@ -8,7 +8,35 @@
  *   目标：@username 或 到:-1001234567890（否则取转发来源 / 设置里的 defaultTarget）
  *   命令：列表 / 立即 1 / 开启 1 / 关闭 1 / 删除 1 / 帮助
  */
-import type { Schedule, Step, Target, TaskInput } from "../types";
+import type {
+  BranchAction,
+  BranchThen,
+  BranchWhen,
+  ExtractKind,
+  ExtractRule,
+  RetryPolicy,
+  Schedule,
+  Step,
+  Target,
+  TaskInput,
+} from "../types";
+import {
+  findExtractPreset,
+  MAX_EXTRACT_NAME,
+  validateExtractPattern,
+} from "../metrics";
+import {
+  DEFAULT_RETRY_ON,
+  MAX_BRANCH_STEPS,
+  MAX_RETRY_ATTEMPTS,
+  MAX_RETRY_BACKOFF_ITEMS,
+  MAX_RETRY_BACKOFF_MINUTES,
+  RETRY_ON_VALUES,
+  describeBranchAction,
+  describeBranchCondition,
+  normalizeRetryPolicy,
+  validateBranchRegex,
+} from "../flow";
 import { formatTimeOfDay, parseTimeOfDay } from "./time";
 import { usernameFromLink } from "../telegram/targets";
 
@@ -82,14 +110,23 @@ export function stripTriggerPrefix(
   return { matched: false, rest: text };
 }
 
-export function tokenize(input: string): string[] {
-  const tokens: string[] = [];
+export interface TokenDetail {
+  /** 去掉引号与转义后的值（其他语法继续用值） */
+  value: string;
+  /** 原始片段（保留引号与转义，提取规则用来做无歧义解析） */
+  raw: string;
+}
+
+export function tokenizeDetailed(input: string): TokenDetail[] {
+  const tokens: TokenDetail[] = [];
   let current = "";
   let quote: string | null = null;
+  let tokenStart = -1;
 
-  const flush = () => {
-    if (current) {
-      tokens.push(current);
+  const flush = (endIndex: number) => {
+    if (tokenStart >= 0) {
+      if (current) tokens.push({ value: current, raw: input.slice(tokenStart, endIndex).trim() });
+      tokenStart = -1;
       current = "";
     }
   };
@@ -99,6 +136,7 @@ export function tokenize(input: string): string[] {
 
     // 反斜杠转义：`\"` → 字面量引号，`\\` → 字面量反斜杠（指令里要能表示引号）
     if (char === "\\") {
+      if (tokenStart < 0) tokenStart = i;
       const next = input[i + 1];
       if (next !== undefined) {
         current += next;
@@ -115,18 +153,24 @@ export function tokenize(input: string): string[] {
       continue;
     }
     if (char === '"' || char === "'" || char === "“" || char === "「") {
+      if (tokenStart < 0) tokenStart = i;
       quote = char === "“" ? "”" : char === "「" ? "」" : char;
       continue;
     }
     if (char === "”" || char === "」") continue;
     if (/\s/.test(char)) {
-      flush();
+      flush(i);
       continue;
     }
+    if (tokenStart < 0) tokenStart = i;
     current += char;
   }
-  flush();
+  flush(input.length);
   return tokens;
+}
+
+export function tokenize(input: string): string[] {
+  return tokenizeDetailed(input).map((token) => token.value);
 }
 
 export interface TimeToken {
@@ -227,6 +271,124 @@ function targetFromId(value: string, source?: Target | null): Target {
   return { kind, id: cleaned, ...(threadId ? { threadId } : {}) };
 }
 
+const QUOTE_PAIRS: Record<string, string> = {
+  '"': '"',
+  "'": "'",
+  "“": "”",
+  "「": "」",
+};
+
+/** 从原始片段读取带引号的一段（支持 `\\` 与 `\<引号>` 转义，保留正则里的 \d 等） */
+function readQuotedSegment(raw: string, start: number): { value: string; end: number } | null {
+  const opener = raw[start];
+  const closer = opener ? QUOTE_PAIRS[opener] : undefined;
+  if (!closer) return null;
+  let out = "";
+  for (let i = start + 1; i < raw.length; i += 1) {
+    const ch = raw[i] as string;
+    if (ch === "\\") {
+      const next = raw[i + 1];
+      if (next === undefined) {
+        out += "\\";
+        break;
+      }
+      if (next === "\\" || next === '"' || next === "'" || next === closer) {
+        out += next;
+      } else {
+        out += `\\${next}`;
+      }
+      i += 1;
+      continue;
+    }
+    if (ch === closer) return { value: out, end: i + 1 };
+    out += ch;
+  }
+  return null;
+}
+
+/**
+ * 解析 `#extract:` 之后的原始片段：
+ *  - 预设简写：`积分`
+ *  - 完整写法：`"名称":number="/正则/"`（名称含空格/引号/冒号时必须加引号，正则以 `"/.../"` 包裹）
+ * 直接基于 raw 解析，名称里的 `:number=` 等分隔符不会和 kind/pattern 边界混淆。
+ */
+function parseExtractSpec(
+  restRaw: string,
+  index: number,
+): { ok: true; rule: ExtractRule } | { ok: false; error: string } {
+  const raw = restRaw.trim();
+  if (!raw) {
+    return {
+      ok: false,
+      error: '提取规则不能为空，例如 #extract:积分 或 #extract:"名称":number="/正则/"',
+    };
+  }
+
+  const readPattern = (wrappedRaw: string): { ok: true; pattern: string } | { ok: false; error: string } => {
+    let wrapped = wrappedRaw.trim();
+    if (wrapped.startsWith('"') || wrapped.startsWith("'") || wrapped.startsWith("“") || wrapped.startsWith("「")) {
+      const quoted = readQuotedSegment(wrapped, 0);
+      if (!quoted || wrapped.slice(quoted.end).trim()) {
+        return { ok: false, error: "提取规则的正则引号未闭合" };
+      }
+      wrapped = quoted.value;
+    }
+    if (!wrapped.startsWith("/") || !wrapped.endsWith("/") || wrapped.length < 2) {
+      return { ok: false, error: "提取规则的正则表达式要用 / 包裹，例如 /当前积分[：:]\\s*([\\d,]+)/" };
+    }
+    return { ok: true, pattern: wrapped.slice(1, -1) };
+  };
+
+  const finish = (
+    nameRaw: string,
+    kindRaw: string,
+    patternRaw: string,
+  ): { ok: true; rule: ExtractRule } | { ok: false; error: string } => {
+    const name = nameRaw.trim();
+    if (!name) return { ok: false, error: "提取规则名称不能为空" };
+    if (name.length > MAX_EXTRACT_NAME) {
+      return { ok: false, error: `提取规则名称不能超过 ${MAX_EXTRACT_NAME} 个字符` };
+    }
+    const kind = kindRaw.toLowerCase() as ExtractKind;
+    const patternResult = readPattern(patternRaw);
+    if (!patternResult.ok) return { ok: false, error: `提取规则「${name}」：${patternResult.error}` };
+    const validated = validateExtractPattern(patternResult.pattern);
+    if (!validated.ok) return { ok: false, error: `提取规则「${name}」：${validated.error}` };
+    return { ok: true, rule: { id: `r_${index + 1}`, name, kind, pattern: validated.pattern } };
+  };
+
+  // 1) 加引号的名称：`"名称":number="/正则/"`
+  if (raw.startsWith('"') || raw.startsWith("'") || raw.startsWith("“") || raw.startsWith("「")) {
+    const quoted = readQuotedSegment(raw, 0);
+    if (!quoted) return { ok: false, error: "提取规则名称的引号未闭合" };
+    const tail = raw.slice(quoted.end);
+    const head = /^[:：](number|text)=([\s\S]*)$/i.exec(tail);
+    if (!head) {
+      return { ok: false, error: '提取规则格式应为 #extract:"名称":number|text="/正则/"' };
+    }
+    return finish(quoted.value, head[1] ?? "", head[2] ?? "");
+  }
+
+  // 2) 未加引号的完整写法（名称里不含冒号）：`名称:number="/正则/"`
+  const unquoted = /^([^:：]+)[:：](number|text)=([\s\S]*)$/i.exec(raw);
+  if (unquoted) {
+    return finish(unquoted[1] ?? "", unquoted[2] ?? "", unquoted[3] ?? "");
+  }
+
+  // 3) 预设简写：名称与内置预设完全一致
+  const preset = findExtractPreset(raw);
+  if (!preset) {
+    return {
+      ok: false,
+      error: `未知的提取预设「${raw.slice(0, 20)}」；自定义规则写成 #extract:"名称":number="/正则/"`,
+    };
+  }
+  return {
+    ok: true,
+    rule: { id: `r_${index + 1}`, name: preset.name, kind: preset.kind, pattern: preset.pattern },
+  };
+}
+
 function describeSteps(steps: Step[]): string {
   const parts: string[] = [];
   for (const step of steps) {
@@ -250,9 +412,153 @@ function describeSteps(steps: Step[]): string {
       case "wait":
         parts.push(`等待 ${step.seconds ?? 3}s`);
         break;
+      case "branch":
+        parts.push(`如果${describeBranchCondition(step.when)}就${describeBranchAction(step.then)}`);
+        break;
     }
   }
   return parts.join(" → ");
+}
+
+/* ---------- 条件步骤 / 重试策略 DSL ---------- */
+
+function readBranchValue(
+  raw: string,
+  options: { preserveWhitespace?: boolean } = {},
+): { ok: true; value: string } | { ok: false; error: string } {
+  const text = raw.trim();
+  if (!text) return { ok: false, error: "条件内容不能为空" };
+  if (text.startsWith('"') || text.startsWith("'") || text.startsWith("“") || text.startsWith("「")) {
+    const quoted = readQuotedSegment(text, 0);
+    if (!quoted) return { ok: false, error: "条件内容的引号未闭合" };
+    if (text.slice(quoted.end).trim()) return { ok: false, error: "条件内容引号后有多余字符" };
+    if (!quoted.value.trim()) return { ok: false, error: "条件内容不能为空" };
+    return { ok: true, value: options.preserveWhitespace ? quoted.value : quoted.value.trim() };
+  }
+  return { ok: true, value: text };
+}
+
+/**
+ * 解析 `if:contains="文本"` / `if:not="文本"` / `if:regex="正则"` / `if:button="按钮文本"`。
+ * 直接基于 raw token（tokenizer 会吞掉 `\d` 这类反斜杠，正则必须从 raw 里读）。
+ */
+function parseBranchConditionToken(
+  rawToken: string,
+): { ok: true; when: BranchWhen } | { ok: false; error: string } {
+  const match = /^#?if[:：](contains|notcontains|not|regex|button)[=:：]([\s\S]*)$/i.exec(rawToken.trim());
+  if (!match) {
+    return {
+      ok: false,
+      error: '条件格式应为 if:contains="文本" / if:not="文本" / if:regex="正则" / if:button="按钮文本"',
+    };
+  }
+  const kind = (match[1] ?? "").toLowerCase();
+  const parsed = readBranchValue(match[2] ?? "", { preserveWhitespace: kind === "regex" });
+  if (!parsed.ok) return parsed;
+  if (kind === "regex") {
+    const validated = validateBranchRegex(parsed.value);
+    if (!validated.ok) return { ok: false, error: `条件正则不合法：${validated.error}` };
+    return { ok: true, when: { regex: validated.pattern } };
+  }
+  if (kind === "button") return { ok: true, when: { buttonExists: parsed.value } };
+  if (kind === "not" || kind === "notcontains") return { ok: true, when: { notContains: parsed.value } };
+  return { ok: true, when: { contains: parsed.value } };
+}
+
+/** 解析 if: 后面的动作 token：stop-ok / stop-fail / btn:"…" / say:"…" / retry / skip */
+function parseBranchActionToken(
+  value: string,
+  rawToken = "",
+): { ok: true; then: BranchThen } | { ok: false; error: string } {
+  const lower = value.trim().toLowerCase();
+  if (lower === "stop-ok" || lower === "stop-fail" || lower === "retry" || lower === "skip") {
+    const action: BranchAction =
+      lower === "retry" ? "retry-task" : lower === "skip" ? "skip-next" : (lower as BranchAction);
+    return { ok: true, then: { action } };
+  }
+  const match = /^(btn|按钮|say|说)[:：]([\s\S]*)$/i.exec(value.trim());
+  if (match) {
+    const text = (match[2] ?? "").trim();
+    if (!text) return { ok: false, error: "条件动作的文本不能为空" };
+    if (/^(btn|按钮)$/i.test(match[1] ?? "")) {
+      // 只有未加引号的 btn:0,1 才是行列坐标；btn:"0,1" 是按钮文本
+      const rawColon = rawToken.search(/[:：]/);
+      const rawValue = rawColon >= 0 ? rawToken.slice(rawColon + 1).trim() : "";
+      const quoted = /^["'“「]/.test(rawValue);
+      const position = quoted ? null : /^(\d+)\s*,\s*(\d+)$/.exec(text);
+      if (position) {
+        return { ok: true, then: { action: "click", row: Number(position[1]), column: Number(position[2]) } };
+      }
+      return { ok: true, then: { action: "click", text } };
+    }
+    return { ok: true, then: { action: "send", text } };
+  }
+  return {
+    ok: false,
+    error:
+      `if: 条件后面的动作无效：${value.trim().slice(0, 20)}` +
+      '（应为 stop-ok / stop-fail / btn:"…" / say:"…" / retry / skip）',
+  };
+}
+
+/**
+ * 解析 `#retry:<maxAttempts>@<退避分钟列表>[:<retryOn 列表>]`。
+ * 省略 retryOn 表示默认集合 timeout,no-reply,button-missing,busy；any 表示全部。
+ */
+function parseRetrySpec(specRaw: string): { ok: true; policy: RetryPolicy } | { ok: false; error: string } {
+  const spec = specRaw.trim();
+  const match = /^(\d+)\s*@\s*([^:：]*)(?:[:：]([\s\S]*))?$/.exec(spec);
+  if (!match) {
+    return { ok: false, error: "重试格式应为 #retry:<次数>@<退避分钟,逗号分隔>[:<重试条件,逗号分隔>]" };
+  }
+  const maxAttempts = Number(match[1]);
+  if (!Number.isFinite(maxAttempts) || maxAttempts < 1 || maxAttempts > MAX_RETRY_ATTEMPTS) {
+    return { ok: false, error: `重试次数必须在 1–${MAX_RETRY_ATTEMPTS} 之间` };
+  }
+  const backoffRaw = (match[2] ?? "").trim();
+  if (!backoffRaw) return { ok: false, error: "重试退避列表不能为空，例如 0 或 5,15,45" };
+  const backoffParts = backoffRaw.split(/[,，]/).map((item) => item.trim());
+  if (backoffParts.length > MAX_RETRY_BACKOFF_ITEMS) {
+    return { ok: false, error: `重试退避最多 ${MAX_RETRY_BACKOFF_ITEMS} 项` };
+  }
+  const backoffMinutes: number[] = [];
+  for (const part of backoffParts) {
+    const minutes = Number(part);
+    if (!part || !Number.isFinite(minutes) || minutes < 0 || minutes > MAX_RETRY_BACKOFF_MINUTES) {
+      return { ok: false, error: `重试退避分钟数不合法：${part.slice(0, 20)}` };
+    }
+    backoffMinutes.push(minutes);
+  }
+  const optionRaw = (match[3] ?? "").trim();
+  let allowSideEffectRetry = false;
+  let retryOnRaw = "";
+  if (optionRaw) {
+    const segments = optionRaw.split(/[:：]/).map((item) => item.trim());
+    const last = (segments[segments.length - 1] ?? "").toLowerCase();
+    const flagNames = ["allow-side-effect", "allow-side-effects", "side-effect", "allowsideeffect"];
+    if (flagNames.includes(last)) {
+      allowSideEffectRetry = true;
+      segments.pop();
+    }
+    if (segments.length > 1) {
+      return { ok: false, error: "重试条件用逗号分隔；允许副作用重试的选项写成 :allow-side-effect" };
+    }
+    retryOnRaw = segments[0] ?? "";
+  }
+  let retryOn: string[] = [...DEFAULT_RETRY_ON];
+  if (retryOnRaw) {
+    const parts = retryOnRaw.split(/[,，]/).map((item) => item.trim().toLowerCase()).filter(Boolean);
+    if (!parts.length) return { ok: false, error: "重试条件列表不能为空" };
+    for (const part of parts) {
+      if (!RETRY_ON_VALUES.includes(part as (typeof RETRY_ON_VALUES)[number])) {
+        return { ok: false, error: `未知的重试条件：${part.slice(0, 20)}` };
+      }
+    }
+    retryOn = parts;
+  }
+  const policy = normalizeRetryPolicy({ maxAttempts, backoffMinutes, retryOn, allowSideEffectRetry });
+  if (!policy) return { ok: false, error: "重试策略不合法" };
+  return { ok: true, policy };
 }
 
 const COMMANDS: Array<{ kind: CommandKind; words: string[] }> = [
@@ -292,7 +598,8 @@ export function parseTrigger(raw: string, ctx: TriggerContext = {}): ParseResult
   const text = raw.replace(/\r\n/g, "\n").trim();
   if (!text) return { ok: false, error: "空消息" };
 
-  const tokens = tokenize(text);
+  const detailedTokens = tokenizeDetailed(text);
+  const tokens = detailedTokens.map((item) => item.value);
   if (!tokens.length) return { ok: false, error: "空消息" };
 
   const command = matchCommand(tokens);
@@ -307,6 +614,10 @@ export function parseTrigger(raw: string, ctx: TriggerContext = {}): ParseResult
 
   const steps: Step[] = [];
   const successKeywords: string[] = [];
+  const extractRules: ExtractRule[] = [];
+  let retryPolicy: RetryPolicy | undefined;
+  let pendingBranch: BranchWhen | null = null;
+  let branchSteps = 0;
   let target: Target | null = null;
   const extraTargets: Target[] = [];
 
@@ -345,6 +656,48 @@ export function parseTrigger(raw: string, ctx: TriggerContext = {}): ParseResult
     if (index === timeIndex) continue;
     const token = tokens[index];
     const lower = token.toLowerCase();
+    // 提取规则放在通用 key:value 拆分之前：直接解析 raw token，名称/正则都不会被冒号或引号拆坏
+    const rawToken = detailedTokens[index]?.raw ?? token;
+    // 条件步骤的动作 token：紧跟在 if: 条件之后，先于普通步骤解析
+    if (pendingBranch) {
+      const action = parseBranchActionToken(token, rawToken);
+      if (!action.ok) return { ok: false, error: action.error };
+      branchSteps += 1;
+      if (branchSteps > MAX_BRANCH_STEPS) {
+        return { ok: false, error: `条件步骤最多 ${MAX_BRANCH_STEPS} 个` };
+      }
+      flushText();
+      steps.push({ type: "branch", when: pendingBranch, then: action.then });
+      pendingBranch = null;
+      continue;
+    }
+    const branchCondition = /^#?if[:：]/i.exec(rawToken.trim());
+    if (branchCondition) {
+      const parsed = parseBranchConditionToken(rawToken);
+      if (!parsed.ok) return { ok: false, error: parsed.error };
+      flushText();
+      pendingBranch = parsed.when;
+      continue;
+    }
+    const retryMatch = /^#?(?:retry|重试)[:：]([\s\S]*)$/i.exec(rawToken.trim());
+    if (retryMatch) {
+      flushText();
+      const parsed = parseRetrySpec(retryMatch[1] ?? "");
+      if (!parsed.ok) return { ok: false, error: parsed.error };
+      retryPolicy = parsed.policy;
+      continue;
+    }
+    const extractMatch = /^#?(?:extract|提取)[:：]([\s\S]*)$/i.exec(rawToken);
+    if (extractMatch) {
+      flushText();
+      const parsedExtract = parseExtractSpec(extractMatch[1] ?? "", extractRules.length);
+      if (!parsedExtract.ok) return { ok: false, error: parsedExtract.error };
+      if (extractRules.some((rule) => rule.name === parsedExtract.rule.name)) {
+        return { ok: false, error: `提取规则名称重复：${parsedExtract.rule.name}` };
+      }
+      extractRules.push(parsedExtract.rule);
+      continue;
+    }
     const [rawKey, ...rest] = token.split(/[:：]/);
     // `#kw:` 和 `kw:` 等价
     const key = rawKey.replace(/^#/, "").toLowerCase();
@@ -498,6 +851,12 @@ export function parseTrigger(raw: string, ctx: TriggerContext = {}): ParseResult
     }
   }
   flushText();
+  if (pendingBranch) {
+    return {
+      ok: false,
+      error: '条件 if:… 后面缺少动作（stop-ok / stop-fail / btn:"…" / say:"…" / retry / skip）',
+    };
+  }
 
   if (!schedule) {
     return { ok: false, error: "缺时间：在最前面写上几点执行，例如「9.30 签到」或「每2小时 签到」" };
@@ -550,6 +909,8 @@ export function parseTrigger(raw: string, ctx: TriggerContext = {}): ParseResult
     schedule,
     steps,
     successKeywords,
+    ...(retryPolicy ? { retryPolicy } : {}),
+    extractRules: extractRules.length ? extractRules : undefined,
     timeoutSeconds,
     stepDelaySeconds,
     deleteAfterSeconds,

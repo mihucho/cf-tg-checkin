@@ -1,0 +1,22 @@
+{
+  "schema": "cf-tg-checkin/template@1",
+  "id": "random-greeting",
+  "name": "每日随机问候",
+  "description": "在时间窗口内随机挑一个时刻，发一条随机问候语到群里",
+  "author": "example",
+  "version": "1.0.0",
+  "minAppVersion": "0.24.0",
+  "category": "日常",
+  "tags": ["随机", "窗口", "群组"],
+  "variables": [
+    { "key": "start", "label": "窗口开始", "default": "08:30" },
+    { "key": "end", "label": "窗口结束", "default": "10:00" }
+  ],
+  "task": {
+    "name": "每日随机问候",
+    "targetHint": "@example_group",
+    "schedule": { "kind": "window", "time": "{{start}}", "windowEnd": "{{end}}" },
+    "steps": [{ "type": "random", "options": ["早上好", "午安", "晚上好"] }],
+    "successKeywords": []
+  }
+}

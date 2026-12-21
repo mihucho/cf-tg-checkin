@@ -9,7 +9,9 @@
  * 用法：node scripts/integration.mjs [--verbose]
  */
 import { spawn } from "node:child_process";
+import { createHmac } from "node:crypto";
 import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -54,6 +56,78 @@ function storedKvValue(key) {
 function storedSettings() {
   const raw = storedKvValue("settings");
   return raw ? JSON.parse(raw) : null;
+}
+
+/** 直接读 DO 内嵌 SQLite 的任意查询（只读） */
+function queryDoSqlite(sql, ...params) {
+  const doDir = join(persistDir, "v3", "do", "cf-tg-checkin-TgAgent");
+  if (!existsSync(doDir)) return [];
+  for (const file of readdirSync(doDir).filter((name) => name.endsWith(".sqlite"))) {
+    try {
+      const db = new DatabaseSync(join(doDir, file), { readOnly: true });
+      try {
+        return db.prepare(sql).all(...params);
+      } catch {
+        /* 这个库没有对应表，换下一个 */
+      } finally {
+        db.close();
+      }
+    } catch {
+      /* 正被写入，换下一个 */
+    }
+  }
+  return [];
+}
+
+/** 直接写 DO 内嵌 SQLite（测试用：模拟已落库的指标/告警节流 key，验证接口级联清理） */
+function writeDoSqlite(sql, ...params) {
+  const doDir = join(persistDir, "v3", "do", "cf-tg-checkin-TgAgent");
+  if (!existsSync(doDir)) return false;
+  for (const file of readdirSync(doDir).filter((name) => name.endsWith(".sqlite"))) {
+    try {
+      const db = new DatabaseSync(join(doDir, file));
+      try {
+        db.exec("PRAGMA busy_timeout = 5000");
+        db.prepare(sql).run(...params);
+        return true;
+      } finally {
+        db.close();
+      }
+    } catch {
+      /* 可能是 metadata.sqlite 或正被写入，换下一个 */
+    }
+  }
+  return false;
+}
+
+function writeDoSqliteMany(sql, rows) {
+  const doDir = join(persistDir, "v3", "do", "cf-tg-checkin-TgAgent");
+  if (!existsSync(doDir)) return false;
+  for (const file of readdirSync(doDir).filter((name) => name.endsWith(".sqlite"))) {
+    let db;
+    try {
+      db = new DatabaseSync(join(doDir, file));
+      db.exec("PRAGMA busy_timeout = 5000");
+      db.exec("BEGIN");
+      const stmt = db.prepare(sql);
+      for (const row of rows) stmt.run(...row);
+      db.exec("COMMIT");
+      return true;
+    } catch {
+      try {
+        db?.exec("ROLLBACK");
+      } catch {
+        /* ignore */
+      }
+    } finally {
+      try {
+        db?.close();
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+  return false;
 }
 
 async function main() {
@@ -121,6 +195,40 @@ async function main() {
 
     res = await fetch(`${BASE}/api/auth/turnstile`);
     check("未登录时内部接口返回 401（先过登录）", res.status === 401, `status=${res.status}`);
+
+    // ---------- workers.dev 主机限制（与 Worker 路由共用精确正则） ----------
+    const workersDevState = await requestWithHost("it.workers.dev", "GET", "/api/state");
+    check(
+      "workers.dev 主机非 hook 路径返回 403",
+      workersDevState.status === 403 && /仅允许访问入站/.test(String(workersDevState.error ?? "")),
+      JSON.stringify(workersDevState),
+    );
+    const workersDevVersion = await requestWithHost("it.workers.dev", "GET", "/api/version");
+    check("workers.dev 主机 /api/version 返回 403", workersDevVersion.status === 403, `status=${workersDevVersion.status}`);
+    const workersDevHookRoot = await requestWithHost(
+      "it.workers.dev",
+      "POST",
+      "/api/hook/",
+      { "content-type": "application/json" },
+      "{}",
+    );
+    check(
+      "workers.dev 主机 /api/hook/ 返回 403（精确路由）",
+      workersDevHookRoot.status === 403,
+      `status=${workersDevHookRoot.status}`,
+    );
+    const workersDevHookNested = await requestWithHost(
+      "it.workers.dev",
+      "POST",
+      "/api/hook/a/b",
+      { "content-type": "application/json" },
+      "{}",
+    );
+    check(
+      "workers.dev 主机 /api/hook/a/b 返回 403（精确路由）",
+      workersDevHookNested.status === 403,
+      `status=${workersDevHookNested.status}`,
+    );
 
     // ---------- 登录 ----------
     res = await post("/api/login", { password: "wrong" });
@@ -267,15 +375,118 @@ async function main() {
     // ---------- 自动重试字段 ----------
     const retryOn = await post("/api/tasks", { ...taskA, name: "自动重试", autoRetry: true });
     check(
-      "创建任务带 autoRetry 能保存",
-      retryOn.status === 200 && retryOn.task?.autoRetry === true,
-      JSON.stringify({ status: retryOn.status, autoRetry: retryOn.task?.autoRetry }),
+      "创建任务带 autoRetry 能保存并映射为重试策略",
+      retryOn.status === 200 &&
+        retryOn.task?.autoRetry === true &&
+        retryOn.task?.retryPolicy?.maxAttempts === 2 &&
+        retryOn.task?.retryPolicy?.backoffMinutes?.[0] === 0 &&
+        retryOn.task?.retryPolicy?.retryOn?.[0] === "any" &&
+        retryOn.task?.retryPolicy?.allowSideEffectRetry === true &&
+        retryOn.task?.retryPolicySource === undefined,
+      JSON.stringify({ status: retryOn.status, autoRetry: retryOn.task?.autoRetry, retryPolicy: retryOn.task?.retryPolicy }),
     );
     const retryPatched = await request("PATCH", `/api/tasks/${retryOn.task.id}`, { enabled: false });
     check("只改 enabled 不会丢 autoRetry", retryPatched.task?.autoRetry === true);
     const retryOff = await request("PATCH", `/api/tasks/${retryOn.task.id}`, { autoRetry: false });
-    check("autoRetry 可以关掉", retryOff.task?.autoRetry === false);
+    check(
+      "autoRetry 可以关掉并清掉映射的重试策略",
+      retryOff.task?.autoRetry === false && retryOff.task?.retryPolicy === undefined,
+      JSON.stringify({ autoRetry: retryOff.task?.autoRetry, retryPolicy: retryOff.task?.retryPolicy }),
+    );
     await request("DELETE", `/api/tasks/${retryOn.task.id}`);
+    const explicitRetry = await post("/api/tasks", {
+      ...taskA,
+      name: "显式重试策略",
+      target: { kind: "user", id: "explicit_retry_bot", username: "explicit_retry_bot" },
+      targets: undefined,
+      retryPolicy: { maxAttempts: 3, backoffMinutes: [5], retryOn: ["timeout"] },
+    });
+    const explicitPatched = await request("PATCH", `/api/tasks/${explicitRetry.task.id}`, { autoRetry: false });
+    check(
+      "显式 retryPolicy 不会被 PATCH autoRetry:false 误删",
+      explicitPatched.task?.retryPolicy?.maxAttempts === 3 &&
+        explicitPatched.task?.retryPolicy?.allowSideEffectRetry === false,
+      JSON.stringify({ task: explicitPatched.task?.retryPolicy }),
+    );
+    await request("DELETE", `/api/tasks/${explicitRetry.task.id}`);
+
+    // ---------- 条件分支与智能重试字段 ----------
+    const taskColumns = queryDoSqlite("PRAGMA table_info(tasks)").map((row) => row.name);
+    check(
+      "tasks 表具备重试独立列",
+      ["retry_policy", "retry_at", "retry_attempt", "retry_day", "retry_count_day"].every((name) =>
+        taskColumns.includes(name),
+      ),
+      JSON.stringify(taskColumns),
+    );
+    const branchTask = await post("/api/tasks", {
+      ...taskA,
+      name: "条件重试任务",
+      target: { kind: "user", id: "branch_bot", username: "branch_bot" },
+      targets: undefined,
+      steps: [
+        { type: "text", text: "签到" },
+        { type: "branch", when: { contains: "已签到" }, then: { action: "stop-ok" } },
+      ],
+      retryPolicy: { maxAttempts: 3, backoffMinutes: [5, 15, 45], retryOn: ["timeout", "no-reply", "busy"] },
+    });
+    check(
+      "创建带条件步骤与重试策略的任务并落库 retry_policy 列",
+      branchTask.status === 200 &&
+        branchTask.task?.steps?.[1]?.type === "branch" &&
+        branchTask.task?.steps?.[1]?.when?.contains === "已签到" &&
+        branchTask.task?.retryPolicy?.maxAttempts === 3 &&
+        String(
+          queryDoSqlite("SELECT retry_policy, retry_at FROM tasks WHERE id = ?", branchTask.task?.id)[0]
+            ?.retry_policy ?? "",
+        ).includes("maxAttempts"),
+      JSON.stringify({ status: branchTask.status, steps: branchTask.task?.steps, retryPolicy: branchTask.task?.retryPolicy }),
+    );
+    const branchCommand = await get(`/api/tasks/${branchTask.task.id}/command`);
+    check(
+      "条件与重试策略可导出为指令",
+      String(branchCommand.command || "").includes("if:contains=已签到 stop-ok") &&
+        String(branchCommand.command || "").includes("#retry:3@5,15,45:timeout,no-reply,busy"),
+      JSON.stringify(branchCommand.command),
+    );
+    const branchParsed = await post("/api/trigger/parse", { text: branchCommand.command });
+    check(
+      "条件与重试指令解析回等价任务",
+      branchParsed.ok === true &&
+        branchParsed.task?.steps?.[1]?.type === "branch" &&
+        branchParsed.task?.steps?.[1]?.when?.contains === "已签到" &&
+        branchParsed.task?.retryPolicy?.maxAttempts === 3 &&
+        JSON.stringify(branchParsed.task?.retryPolicy?.retryOn) === JSON.stringify(["timeout", "no-reply", "busy"]),
+      JSON.stringify({ steps: branchParsed.task?.steps, retryPolicy: branchParsed.task?.retryPolicy }),
+    );
+    const branchExport = await get("/api/tasks/export");
+    const exportedBranch = (branchExport.tasks || []).find((item) => item.name === "条件重试任务");
+    check(
+      "导出保留条件步骤与重试策略",
+      exportedBranch?.steps?.[1]?.type === "branch" && exportedBranch?.retryPolicy?.maxAttempts === 3,
+      JSON.stringify(exportedBranch),
+    );
+    const badBranch = await post("/api/tasks", {
+      ...taskA,
+      name: "病态条件正则",
+      target: { kind: "user", id: "bad_branch_bot", username: "bad_branch_bot" },
+      targets: undefined,
+      steps: [{ type: "branch", when: { regex: "(a+)+" }, then: { action: "stop-ok" } }],
+    });
+    check("病态条件正则保存被拒（400）", badBranch.status === 400, `status=${badBranch.status}`);
+    const tooManyBranches = await post("/api/tasks", {
+      ...taskA,
+      name: "条件过多",
+      target: { kind: "user", id: "many_branch_bot", username: "many_branch_bot" },
+      targets: undefined,
+      steps: Array.from({ length: 6 }, () => ({
+        type: "branch",
+        when: { contains: "a" },
+        then: { action: "stop-ok" },
+      })),
+    });
+    check("超过 5 个条件步骤保存被拒（400）", tooManyBranches.status === 400, `status=${tooManyBranches.status}`);
+    await request("DELETE", `/api/tasks/${branchTask.task.id}`);
 
     // ---------- 实时执行日志 ----------
     await post(`/api/tasks/${task.id}/run`, {});
@@ -294,6 +505,249 @@ async function main() {
       "指令解析回等价任务",
       parsed.ok === true && parsed.task?.targets?.length === 2 && parsed.task?.steps?.[0]?.text === "签到",
       JSON.stringify(parsed.task?.steps),
+    );
+
+    // ---------- 回复数据提取与指标 ----------
+    const extractTest = await post("/api/extract/test", {
+      pattern: "当前积分[：:]\\s*(-?[\\d,]+(?:\\.\\d+)?)",
+      kind: "number",
+      input: "签到成功\n当前积分：-1,234.5",
+    });
+    check(
+      "提取试算：千分位/小数/负数解析正确且 no-store",
+      extractTest.matched === true &&
+        extractTest.valueNum === -1234.5 &&
+        extractTest.headers.get("cache-control") === "no-store",
+      JSON.stringify({ matched: extractTest.matched, valueNum: extractTest.valueNum }),
+    );
+    const extractBad = await post("/api/extract/test", {
+      pattern: "(a+)+",
+      kind: "number",
+      input: "aaaa",
+    });
+    check("提取试算：病态正则被拒（400）", extractBad.status === 400, `status=${extractBad.status}`);
+    const extractNull = await post("/api/extract/test", null);
+    check(
+      "提取试算：JSON null 返回 400 而不是 500",
+      extractNull.status === 400 && /对象/.test(String(extractNull.error ?? "")),
+      JSON.stringify({ status: extractNull.status, error: extractNull.error }),
+    );
+    const extractNoGroup = await post("/api/extract/test", {
+      pattern: "当前积分\\d+",
+      kind: "number",
+      input: "当前积分 10",
+    });
+    check(
+      "提取试算：缺少捕获组 1 被拒（400）",
+      extractNoGroup.status === 400 && /捕获组/.test(String(extractNoGroup.error ?? "")),
+      `status=${extractNoGroup.status}`,
+    );
+    const extractTruncated = await post("/api/extract/test", {
+      pattern: "(\\d+)",
+      kind: "number",
+      input: "x".repeat(4010),
+    });
+    check(
+      "提取试算：输入超过 4000 字符被截断",
+      extractTruncated.status === 200 && extractTruncated.truncated === true && extractTruncated.matched === false,
+      JSON.stringify({ status: extractTruncated.status, truncated: extractTruncated.truncated }),
+    );
+
+    const extractRules = [
+      {
+        id: "r_score",
+        name: "积分",
+        kind: "number",
+        pattern: "当前积分[：:]\\s*([\\d,]+)",
+        unit: "分",
+        alert: { onChange: true, thresholdAbove: 1000, thresholdBelow: null, deltaAtLeast: 100 },
+      },
+    ];
+    const extractTask = await post("/api/tasks", {
+      ...taskA,
+      name: "提取任务",
+      target: { kind: "user", id: "extract_bot", username: "extract_bot" },
+      targets: undefined,
+      extractRules,
+    });
+    check(
+      "创建带提取规则的任务并落库 extract_rules 列",
+      extractTask.status === 200 &&
+        extractTask.task?.extractRules?.[0]?.unit === "分" &&
+        extractTask.task?.extractRules?.[0]?.alert?.thresholdAbove === 1000 &&
+        String(
+          queryDoSqlite("SELECT extract_rules FROM tasks WHERE id = ?", extractTask.task?.id)[0]?.extract_rules ?? "",
+        ).includes("r_score"),
+      JSON.stringify({ status: extractTask.status, rules: extractTask.task?.extractRules }),
+    );
+    const extractCommand = await get(`/api/tasks/${extractTask.task.id}/command`);
+    check(
+      "提取规则指令含预设简写且带附属配置提示",
+      String(extractCommand.command || "").includes("#extract:积分") &&
+        String(extractCommand.hint || "").includes("附属配置"),
+      JSON.stringify({ command: extractCommand.command, hint: extractCommand.hint }),
+    );
+    const extractExport = await get("/api/tasks/export");
+    const exportedExtract = (extractExport.tasks || []).find((item) => item.name === "提取任务");
+    check(
+      "导出保留提取规则的单位与告警配置",
+      exportedExtract?.extractRules?.[0]?.unit === "分" &&
+        exportedExtract?.extractRules?.[0]?.alert?.deltaAtLeast === 100,
+      JSON.stringify(exportedExtract?.extractRules),
+    );
+    const dupRuleTask = await post("/api/tasks", {
+      ...taskA,
+      name: "重复提取规则",
+      target: { kind: "user", id: "extract_dup_bot", username: "extract_dup_bot" },
+      targets: undefined,
+      extractRules: [
+        { name: "积分", kind: "number", pattern: "(\\d+)" },
+        { name: "积分", kind: "number", pattern: "(\\d+)" },
+      ],
+    });
+    check("重复提取规则名称被拒（400）", dupRuleTask.status === 400, `status=${dupRuleTask.status}`);
+    const unsafeRuleTask = await post("/api/tasks", {
+      ...taskA,
+      name: "病态正则任务",
+      target: { kind: "user", id: "extract_bad_bot", username: "extract_bad_bot" },
+      targets: undefined,
+      extractRules: [{ name: "坏", kind: "number", pattern: "(a+)+" }],
+    });
+    check("病态提取正则保存被拒（400）", unsafeRuleTask.status === 400, `status=${unsafeRuleTask.status}`);
+    const noGroupRuleTask = await post("/api/tasks", {
+      ...taskA,
+      name: "无捕获组任务",
+      target: { kind: "user", id: "extract_nogroup_bot", username: "extract_nogroup_bot" },
+      targets: undefined,
+      extractRules: [{ name: "无组", kind: "number", pattern: "当前积分\\d+" }],
+    });
+    check("缺少捕获组的提取规则保存被拒（400）", noGroupRuleTask.status === 400, `status=${noGroupRuleTask.status}`);
+    const badThresholdTask = await post("/api/tasks", {
+      ...taskA,
+      name: "阈值关系错误",
+      target: { kind: "user", id: "extract_threshold_bot", username: "extract_threshold_bot" },
+      targets: undefined,
+      extractRules: [
+        {
+          name: "积分",
+          kind: "number",
+          pattern: "(\\d+)",
+          alert: { onChange: false, thresholdAbove: 100, thresholdBelow: 100, deltaAtLeast: null },
+        },
+      ],
+    });
+    check(
+      "阈值上下限关系错误保存被拒（400）",
+      badThresholdTask.status === 400 && /thresholdBelow/.test(String(badThresholdTask.error ?? "")),
+      JSON.stringify({ status: badThresholdTask.status, error: badThresholdTask.error }),
+    );
+
+    const metricsEmpty = await get(`/api/metrics?taskId=${extractTask.task.id}&days=30`);
+    check(
+      "指标接口按任务返回分组与 no-store",
+      Array.isArray(metricsEmpty.groups) &&
+        metricsEmpty.groups.length === 0 &&
+        metricsEmpty.headers.get("cache-control") === "no-store",
+      JSON.stringify({ status: metricsEmpty.status, groups: metricsEmpty.groups }),
+    );
+    const overviewMetrics = await get("/api/metrics/overview");
+    check(
+      "指标概览接口返回 cards 且 no-store",
+      Array.isArray(overviewMetrics.cards) && overviewMetrics.headers.get("cache-control") === "no-store",
+    );
+    const metricsTable = queryDoSqlite(
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'metrics'",
+    )[0];
+    check("metrics 表已创建", metricsTable?.name === "metrics");
+    const presetParse = await post("/api/trigger/parse", { text: "tg 9.30 签到 @a_bot #extract:积分" });
+    check(
+      "触发语法解析 #extract 预设",
+      presetParse.ok === true && presetParse.task?.extractRules?.[0]?.name === "积分",
+      JSON.stringify(presetParse.task?.extractRules),
+    );
+    // 任务删除级联：写入指标与告警节流 key 后删除任务，行数归零
+    const metricInserted = writeDoSqlite(
+      "INSERT INTO metrics (task_id, target_key, rule_id, rule_name, value_num, value_text, raw, at, log_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      extractTask.task.id,
+      "extract_bot#",
+      "r_score",
+      "积分",
+      321,
+      null,
+      "321",
+      Date.now(),
+      null,
+    );
+    const alertKey = `notify:metric_alert:task:${extractTask.task.id}:rule:r_score:at`;
+    const alertKeyInserted = writeDoSqlite("INSERT INTO kv (key, value) VALUES (?, ?)", alertKey, String(Date.now()));
+    const metricCountBefore = queryDoSqlite(
+      "SELECT COUNT(*) AS n FROM metrics WHERE task_id = ?",
+      extractTask.task.id,
+    )[0];
+    check(
+      "测试指标与告警节流 key 已写入",
+      metricInserted && alertKeyInserted && Number(metricCountBefore?.n ?? 0) === 1,
+      JSON.stringify({ metricInserted, alertKeyInserted, metricCountBefore }),
+    );
+    await request("DELETE", `/api/tasks/${extractTask.task.id}`);
+
+    // 400 天保留期清理：无到期任务/空闲状态下 tick 也要在预算内循环删完 201+ 行积压
+    const cleanupTask = await post("/api/tasks", {
+      ...taskA,
+      name: "指标清理测试",
+      enabled: false,
+      target: { kind: "user", id: "cleanup_bot", username: "cleanup_bot" },
+      targets: undefined,
+      extractRules: [{ name: "清理", kind: "number", pattern: "(\\d+)" }],
+    });
+    const cleanupId = cleanupTask.task?.id;
+    const expiredAt = Date.now() - 401 * 86_400_000;
+    const bulkInserted = writeDoSqliteMany(
+      "INSERT INTO metrics (task_id, target_key, rule_id, rule_name, value_num, value_text, raw, at, log_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      Array.from({ length: 450 }, () => [cleanupId, "cleanup_bot#", "r_clean", "清理", 1, null, "1", expiredAt, null]),
+    );
+    const freshInserted = writeDoSqlite(
+      "INSERT INTO metrics (task_id, target_key, rule_id, rule_name, value_num, value_text, raw, at, log_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      cleanupId,
+      "cleanup_bot#",
+      "r_clean",
+      "清理",
+      2,
+      null,
+      "2",
+      Date.now(),
+      null,
+    );
+    await post("/api/tick", {});
+    const expiredLeft = queryDoSqlite(
+      "SELECT COUNT(*) AS n FROM metrics WHERE task_id = ? AND at < ?",
+      cleanupId,
+      Date.now() - 400 * 86_400_000,
+    )[0];
+    const freshLeft = queryDoSqlite(
+      "SELECT COUNT(*) AS n FROM metrics WHERE task_id = ? AND at > ?",
+      cleanupId,
+      Date.now() - 400 * 86_400_000,
+    )[0];
+    check(
+      "空闲 tick 循环清理 201+ 行过期指标且保留未过期数据",
+      bulkInserted &&
+        freshInserted &&
+        Number(expiredLeft?.n ?? -1) === 0 &&
+        Number(freshLeft?.n ?? -1) === 1,
+      JSON.stringify({ bulkInserted, freshInserted, expiredLeft, freshLeft }),
+    );
+    if (cleanupId) await request("DELETE", `/api/tasks/${cleanupId}`);
+
+    const metricCountAfter = queryDoSqlite(
+      "SELECT COUNT(*) AS n FROM metrics WHERE task_id = ?",
+      extractTask.task.id,
+    )[0];
+    const alertKeyAfter = queryDoSqlite("SELECT COUNT(*) AS n FROM kv WHERE key = ?", alertKey)[0];
+    check(
+      "删除任务级联删除指标与告警节流 key",
+      Number(metricCountAfter?.n ?? -1) === 0 && Number(alertKeyAfter?.n ?? -1) === 0,
+      JSON.stringify({ metricCountAfter, alertKeyAfter }),
     );
 
     // ---------- 分组重命名 ----------
@@ -395,6 +849,295 @@ async function main() {
     const state2 = await get("/api/state");
     check("模板在 /api/state 里可见", state2.settings?.templates?.length === 1);
 
+    // ---------- 任务模板库 ----------
+    const myTemplatesAfterLegacy = await get("/api/templates");
+    check(
+      "旧 settings.templates 写入后迁移到 templates 表（source=mine）",
+      myTemplatesAfterLegacy.status === 200 &&
+        myTemplatesAfterLegacy.templates?.some((item) => item.id === "t1" && item.source === "mine") &&
+        myTemplatesAfterLegacy.headers.get("cache-control") === "no-store",
+      JSON.stringify(myTemplatesAfterLegacy.templates?.[0] || null),
+    );
+    const badTemplatesPatch = await post("/api/settings", { templates: null });
+    check("settings.templates 非数组返回 400", badTemplatesPatch.status === 400, `status=${badTemplatesPatch.status}`);
+    const overwriteLegacy = await post("/api/settings", {
+      templates: [{ id: "t1", name: "改坏", command: "tg 09:30 @a_bot 改坏" }],
+    });
+    const t1AfterOverwrite = await get("/api/templates/t1");
+    check(
+      "settings.templates 同 ID 写入保留现有模板完整包",
+      overwriteLegacy.status === 200 && t1AfterOverwrite.template?.name === "集成模板",
+      JSON.stringify({ status: overwriteLegacy.status, name: t1AfterOverwrite.template?.name }),
+    );
+    const catalogRes = await get("/api/templates/catalog");
+    check(
+      "内置模板目录返回 10–20 个且全部只读",
+      catalogRes.status === 200 &&
+        catalogRes.headers.get("cache-control") === "no-store" &&
+        catalogRes.templates?.length >= 10 &&
+        catalogRes.templates?.length <= 20 &&
+        catalogRes.templates.every((item) => item.source === "builtin") &&
+        !JSON.stringify(catalogRes.templates).includes("accessHash"),
+      `count=${catalogRes.templates?.length}`,
+    );
+    const mineTemplatesForStats = await get("/api/templates");
+    const stateTemplateStats = await get("/api/state");
+    check(
+      "state.stats 模板总数与内置/我的拆分等于模板库",
+      stateTemplateStats.stats?.totalTemplates ===
+        catalogRes.templates.length + mineTemplatesForStats.templates.length &&
+        stateTemplateStats.stats?.builtinTemplates === catalogRes.templates.length &&
+        stateTemplateStats.stats?.myTemplates === mineTemplatesForStats.templates.length,
+      JSON.stringify({
+        stats: stateTemplateStats.stats,
+        builtin: catalogRes.templates.length,
+        mine: mineTemplatesForStats.templates.length,
+      }),
+    );
+    const appliedDefault = await post("/api/templates/apply", {
+      id: "generic-daily-checkin",
+      source: "builtin",
+    });
+    check(
+      "套用内置模板：变量默认值替换并返回任务草稿",
+      appliedDefault.status === 200 &&
+        appliedDefault.task?.schedule?.time === "09:30" &&
+        appliedDefault.task?.steps?.[0]?.text === "签到" &&
+        appliedDefault.task?.target?.username === "example_bot" &&
+        appliedDefault.headers.get("cache-control") === "no-store",
+      JSON.stringify(appliedDefault.task || appliedDefault),
+    );
+    const appliedOverride = await post("/api/templates/apply", {
+      id: "generic-daily-checkin",
+      source: "builtin",
+      variables: { time: "10:15", message: "打卡" },
+    });
+    check(
+      "套用内置模板可覆盖变量",
+      appliedOverride.status === 200 &&
+        appliedOverride.task?.schedule?.time === "10:15" &&
+        appliedOverride.task?.steps?.[0]?.text === "打卡",
+      JSON.stringify(appliedOverride.task || appliedOverride),
+    );
+    const copyRes = await post("/api/templates/copy", { id: "generic-daily-checkin" });
+    check(
+      "内置模板可复制为我的模板",
+      copyRes.status === 200 &&
+        copyRes.template?.source === "mine" &&
+        copyRes.template?.id !== "generic-daily-checkin",
+      JSON.stringify(copyRes.template?.id),
+    );
+    const builtinDelete = await request("DELETE", "/api/templates/generic-daily-checkin");
+    check("内置模板不可删除（只读）", builtinDelete.status === 400, `status=${builtinDelete.status}`);
+
+    const taskForTemplate = await post("/api/tasks", {
+      ...taskA,
+      name: "集成-模板来源",
+      threadId: 15,
+      target: { kind: "user", id: "a_bot", username: "a_bot", accessHash: "secret-template-hash", threadId: 12 },
+      targets: [],
+      steps: [{ type: "text", text: "签到 #kw:签到成功" }],
+      successKeywords: ["签到成功"],
+    });
+    const fromTask = await post("/api/templates/from-task", { taskId: taskForTemplate.task?.id });
+    const fromTaskJson = JSON.stringify(fromTask.template || {});
+    check(
+      "从任务生成模板：保留 @username、剥离 accessHash 与运行态字段、话题取 target.threadId",
+      fromTask.status === 200 &&
+        fromTask.template?.task?.targetHint === "@a_bot" &&
+        fromTask.template?.task?.threadId === 12 &&
+        fromTask.template?.schema === "cf-tg-checkin/template@1" &&
+        !fromTaskJson.includes("secret-template-hash") &&
+        !fromTaskJson.includes("accessHash") &&
+        !fromTaskJson.includes("lastDetail") &&
+        !fromTaskJson.includes("nextRunAt"),
+      fromTaskJson.slice(0, 200),
+    );
+    if (taskForTemplate.task?.id) await request("DELETE", `/api/tasks/${taskForTemplate.task.id}`);
+
+    const customTemplate = {
+      schema: "cf-tg-checkin/template@1",
+      id: "integration-custom",
+      name: "集成自定义模板",
+      description: "需要填目标变量",
+      author: "example",
+      version: "1.0.0",
+      minAppVersion: "0.24.0",
+      category: "测试",
+      tags: ["集成"],
+      variables: [{ key: "target", label: "目标", default: "@example_bot" }],
+      task: {
+        name: "集成模板任务",
+        targetHint: "{{target}}",
+        schedule: { kind: "daily", time: "08:30" },
+        steps: [{ type: "text", text: "签到" }],
+        successKeywords: ["签到成功"],
+      },
+    };
+    const maliciousTemplate = {
+      ...customTemplate,
+      id: "integration-evil",
+      name: "恶意模板",
+      script: "alert(1)",
+    };
+    const previewRes = await post("/api/templates/import", {
+      text: JSON.stringify([customTemplate, maliciousTemplate]),
+    });
+    check(
+      "导入预览：逐条报告合法与非法条目（含脚本字段被拒）且不落库",
+      previewRes.status === 200 &&
+        previewRes.validCount === 1 &&
+        previewRes.invalidCount === 1 &&
+        previewRes.items?.find((item) => item.index === 1)?.error?.includes("script") &&
+        previewRes.headers.get("cache-control") === "no-store",
+      JSON.stringify({ valid: previewRes.validCount, invalid: previewRes.invalidCount }),
+    );
+    const importConfirm = await post("/api/templates", { templates: [customTemplate] });
+    check(
+      "确认导入后写入我的模板（source=import）",
+      importConfirm.status === 200 &&
+        importConfirm.created?.some((item) => item.id === "integration-custom") &&
+        importConfirm.templates?.some(
+          (item) => item.id === "integration-custom" && item.source === "import",
+        ),
+      JSON.stringify(importConfirm.created),
+    );
+    const applyMissingTarget = await post("/api/templates/apply", {
+      id: "integration-custom",
+      variables: { target: "" },
+    });
+    check(
+      "有默认值的变量留空时回落默认值",
+      applyMissingTarget.status === 200 && applyMissingTarget.task?.target?.username === "example_bot",
+      JSON.stringify(applyMissingTarget.task?.target),
+    );
+    const applyCustom = await post("/api/templates/apply", {
+      id: "integration-custom",
+      variables: { target: "@other_bot" },
+    });
+    check(
+      "导入的模板可套用（变量替换到目标提示）",
+      applyCustom.status === 200 && applyCustom.task?.target?.username === "other_bot",
+      JSON.stringify(applyCustom.task?.target),
+    );
+    const requiredTemplate = {
+      ...customTemplate,
+      id: "integration-required",
+      name: "必填变量模板",
+      variables: [{ key: "message", label: "必填内容" }],
+      task: {
+        ...customTemplate.task,
+        targetHint: "@example_bot",
+        steps: [{ type: "text", text: "{{message}}" }],
+      },
+    };
+    const requiredConfirm = await post("/api/templates", { text: JSON.stringify(requiredTemplate) });
+    check(
+      "确认接口接收原始 JSON 文本并落库",
+      requiredConfirm.status === 200 &&
+        requiredConfirm.created?.some((item) => item.id === "integration-required"),
+      JSON.stringify(requiredConfirm.created),
+    );
+    const requiredMissing = await post("/api/templates/apply", {
+      id: "integration-required",
+      variables: { message: "   " },
+    });
+    check(
+      "无默认值的必填变量拒绝空串/纯空白",
+      requiredMissing.status === 400 && /缺少模板变量/.test(String(requiredMissing.error ?? "")),
+      JSON.stringify({ status: requiredMissing.status, error: requiredMissing.error }),
+    );
+    const requiredOk = await post("/api/templates/apply", {
+      id: "integration-required",
+      variables: { message: "打卡" },
+    });
+    check(
+      "必填变量填写后可套用",
+      requiredOk.status === 200 && requiredOk.task?.steps?.[0]?.text === "打卡",
+      JSON.stringify(requiredOk.task?.steps),
+    );
+    const importTooBig = await post("/api/templates/import", {
+      text: JSON.stringify({ ...customTemplate, description: "x".repeat(70 * 1024) }),
+    });
+    check("导入内容超过 64 KB 返回 413", importTooBig.status === 413, `status=${importTooBig.status}`);
+    const deleteImported = await request("DELETE", "/api/templates/integration-custom");
+    check("可删除我的模板", deleteImported.status === 200 && deleteImported.ok === true);
+    await request("DELETE", "/api/templates/integration-required");
+    const deleteCopied = await request("DELETE", `/api/templates/${copyRes.template?.id}`);
+    check("可删除复制的模板", deleteCopied.status === 200, `status=${deleteCopied.status}`);
+
+    // 50 个模板合计约 61 KB：预览成功，用原始文本确认不能被规范化膨胀触发 413
+    const existingBeforeBulk = await get("/api/templates");
+    for (const item of existingBeforeBulk.templates || []) {
+      await request("DELETE", `/api/templates/${item.id}`);
+    }
+    const bulkTemplates = Array.from({ length: 50 }, (_, index) => ({
+      schema: "cf-tg-checkin/template@1",
+      id: `it-bulk-${index}`,
+      name: `批量模板 ${index}`,
+      description: `批量导入 ${index} ` + "x".repeat(260),
+      author: "example",
+      version: "1.0.0",
+      minAppVersion: "0.24.0",
+      category: "测试",
+      tags: [],
+      variables: [],
+      task: {
+        name: `批量任务 ${index}`,
+        targetHint: "@example_bot",
+        schedule: { kind: "daily", time: "09:30" },
+        steps: [{ type: "text", text: `签到 ${index} ` + "y".repeat(460) }],
+        successKeywords: [`成功${index}` + "a".repeat(50), `完成${index}` + "b".repeat(50)],
+      },
+    }));
+    const bulkText = JSON.stringify(bulkTemplates);
+    const bulkBytes = new TextEncoder().encode(bulkText).byteLength;
+    const bulkPreview = await post("/api/templates/import", { text: bulkText });
+    check(
+      "50 个模板约 61 KB 预览全部通过",
+      bulkBytes > 60 * 1024 &&
+        bulkBytes <= 64 * 1024 &&
+        bulkPreview.status === 200 &&
+        bulkPreview.validCount === 50 &&
+        bulkPreview.invalidCount === 0,
+      `bytes=${bulkBytes} valid=${bulkPreview.validCount} invalid=${bulkPreview.invalidCount} status=${bulkPreview.status}`,
+    );
+    const bulkConfirm = await post("/api/templates", { text: bulkText });
+    check(
+      "按原始文本确认导入 50 个模板成功（不因规范化膨胀 413）",
+      bulkConfirm.status === 200 && bulkConfirm.created?.length === 50,
+      JSON.stringify({
+        status: bulkConfirm.status,
+        created: bulkConfirm.created?.length,
+        skipped: bulkConfirm.skipped?.length,
+        error: bulkConfirm.error,
+      }),
+    );
+    const afterBulkTemplates = await get("/api/templates");
+    check("批量导入后我的模板为 50 个", afterBulkTemplates.templates?.length === 50, `got ${afterBulkTemplates.templates?.length}`);
+    for (const item of afterBulkTemplates.templates || []) {
+      await request("DELETE", `/api/templates/${item.id}`);
+    }
+    const normalizedBatch = (bulkPreview.items || []).map((item) => item.template).filter(Boolean);
+    const normalizedBatchBytes = new TextEncoder().encode(JSON.stringify({ templates: normalizedBatch })).byteLength;
+    const normalizedConfirm = await post("/api/templates", { templates: normalizedBatch });
+    check(
+      "按预览输出（规范化模板数组 >64 KB）批量确认也成功",
+      normalizedBatchBytes > 64 * 1024 &&
+        normalizedConfirm.status === 200 &&
+        normalizedConfirm.created?.length === 50,
+      JSON.stringify({
+        bytes: normalizedBatchBytes,
+        status: normalizedConfirm.status,
+        created: normalizedConfirm.created?.length,
+        error: normalizedConfirm.error,
+      }),
+    );
+    const afterNormalized = await get("/api/templates");
+    for (const item of afterNormalized.templates || []) {
+      await request("DELETE", `/api/templates/${item.id}`);
+    }
+
     const cleanupOff = await post("/api/settings", { cleanupPrevious: false });
     check("全局清理上次消息开关可关闭", cleanupOff.settings?.cleanupPrevious === false);
     const cleanupOn = await post("/api/settings", { cleanupPrevious: true });
@@ -471,8 +1214,12 @@ async function main() {
     // ---------- 通知类型 / 日报 ----------
     const stateNotify = await get("/api/state");
     check(
-      "通知类型目录由服务端下发（11 种）",
-      Array.isArray(stateNotify.notifyCatalog) && stateNotify.notifyCatalog.length === 11,
+      "通知类型目录由服务端下发（14 种，含指标与监控）",
+      Array.isArray(stateNotify.notifyCatalog) &&
+        stateNotify.notifyCatalog.length === 14 &&
+        stateNotify.notifyCatalog.some((item) => item.id === "metric_changed") &&
+        stateNotify.notifyCatalog.some((item) => item.id === "metric_threshold") &&
+        stateNotify.notifyCatalog.some((item) => item.id === "monitor_hit"),
       `got ${stateNotify.notifyCatalog?.length}`,
     );
     const picked = await post("/api/settings", { notifyEvents: ["run_failed", "daily_digest", "hack"], digestHour: 7 });
@@ -636,6 +1383,599 @@ async function main() {
     const state4 = await get("/api/state");
     check("删除后不再出现在列表里", !state4.tasks.some((item) => item.id === task.id));
 
+    // ---------- 入站 Webhook 通道 ----------
+    const hookChannelA = await post("/api/hooks", {
+      name: "集成告警",
+      target: {
+        kind: "channel",
+        id: "-1001234567890",
+        title: "示例运维群",
+        username: "example_group",
+        accessHash: "secret-access-hash",
+      },
+      template: "🚨 {{title}}\n{{body}}\n{{url}}",
+      ratePerMinute: 10,
+      ratePerDay: 50,
+    });
+    const hookA = hookChannelA.channel;
+    const hookAToken = String(hookChannelA.token || "");
+    check(
+      "创建 Webhook 通道并一次性返回 token",
+      hookChannelA.status === 200 && /^ch_[0-9a-f]{16}$/.test(String(hookA?.id || "")) && hookAToken.length >= 40,
+      `status=${hookChannelA.status}`,
+    );
+    const hookCreateJson = JSON.stringify(hookChannelA);
+    check(
+      "通道响应不含 accessHash / tokenHash / hmacSecret",
+      !hookCreateJson.includes("accessHash") &&
+        !hookCreateJson.includes("secret-access-hash") &&
+        !hookCreateJson.includes("tokenHash") &&
+        !hookCreateJson.includes('"hmacSecret"'),
+      hookCreateJson.slice(0, 200),
+    );
+    const storedHook = queryDoSqlite("SELECT token_hash, hmac_secret FROM hook_channels WHERE id = ?", hookA.id)[0];
+    check(
+      "库里只存 token 的 SHA-256 哈希（不存明文）",
+      !!storedHook && /^[0-9a-f]{64}$/.test(String(storedHook.token_hash)) && storedHook.token_hash !== hookAToken,
+      JSON.stringify(storedHook),
+    );
+
+    const hookList = await get("/api/hooks");
+    check(
+      "通道列表返回脱敏目标与今日计数",
+      hookList.status === 200 &&
+        hookList.channels?.length === 1 &&
+        hookList.channels[0].target?.accessHash === undefined &&
+        hookList.channels[0].todayAccepted === 0,
+      JSON.stringify(hookList.channels?.[0]),
+    );
+    const badHookName = await post("/api/hooks", {
+      name: {},
+      target: { kind: "user", id: "123", username: "example_bot" },
+    });
+    check(
+      "创建通道非字符串 name 返回 400（不落成 [object Object]）",
+      badHookName.status === 400,
+      JSON.stringify({ status: badHookName.status, error: badHookName.error }),
+    );
+    const badHookTarget = await post("/api/hooks", {
+      name: "坏目标",
+      target: { kind: "user", id: { bad: true }, username: "example_bot" },
+    });
+    check(
+      "创建通道非字符串 target.id 返回 400",
+      badHookTarget.status === 400,
+      JSON.stringify({ status: badHookTarget.status, error: badHookTarget.error }),
+    );
+    const badHookPatch = await request("PATCH", `/api/hooks/${hookA.id}`, { enabled: "false" });
+    check(
+      "PATCH 通道非布尔 enabled 返回 400",
+      badHookPatch.status === 400,
+      JSON.stringify({ status: badHookPatch.status, error: badHookPatch.error }),
+    );
+    const hookDetail = await get(`/api/hooks/${hookA.id}`);
+    check(
+      "通道详情返回最近投递列表",
+      hookDetail.status === 200 && Array.isArray(hookDetail.deliveries) && hookDetail.deliveries.length === 0,
+      `status=${hookDetail.status}`,
+    );
+
+    const hookPost = async (id, token, body, headers = {}) => {
+      const res = await fetch(`${BASE}/api/hook/${id}`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          ...(token ? { authorization: `Bearer ${token}` } : {}),
+          ...headers,
+        },
+        body: body instanceof Uint8Array ? body : typeof body === "string" ? body : JSON.stringify(body),
+      });
+      const text = await res.text();
+      let data = null;
+      try {
+        data = text ? JSON.parse(text) : null;
+      } catch {
+        data = { raw: text.slice(0, 200) };
+      }
+      return { status: res.status, headers: res.headers, data };
+    };
+
+    let hookRes = await hookPost(hookA.id, "", { title: "无令牌", body: "x" });
+    check("入站无令牌返回 401", hookRes.status === 401, `status=${hookRes.status}`);
+    hookRes = await hookPost(hookA.id, "wrong-token", { title: "错令牌", body: "x" });
+    check("入站错误令牌返回 401", hookRes.status === 401, `status=${hookRes.status}`);
+    const workersDevHookExact = await requestWithHost(
+      "it.workers.dev",
+      "POST",
+      `/api/hook/${hookA.id}`,
+      { "content-type": "application/json", authorization: "Bearer wrong-token" },
+      JSON.stringify({ body: "x" }),
+    );
+    check(
+      "workers.dev 主机精确 /api/hook/<id> 放行到 DO（错误 token 返回 401 而非 403）",
+      workersDevHookExact.status === 401,
+      JSON.stringify(workersDevHookExact),
+    );
+
+    const hookGet = await fetch(`${BASE}/api/hook/${hookA.id}`, {
+      method: "GET",
+      headers: { authorization: `Bearer ${hookAToken}` },
+    });
+    check("入站非 POST 返回 405", hookGet.status === 405 && hookGet.headers.get("allow") === "POST", `status=${hookGet.status}`);
+
+    hookRes = await hookPost(
+      hookA.id,
+      hookAToken,
+      JSON.stringify({ title: "构建失败", body: "main 分支 CI 红了", url: "https://example.com/ci/1" }),
+      { origin: "https://evil.example", "idempotency-key": "it-idem-1" },
+    );
+    const firstHookId = hookRes.data?.id;
+    check(
+      "入站投递通过（不校验 Cookie / Origin）并返回 202 与 no-store",
+      hookRes.status === 202 &&
+        hookRes.data?.queued === true &&
+        typeof firstHookId === "number" &&
+        hookRes.headers.get("cache-control") === "no-store",
+      JSON.stringify({ status: hookRes.status, data: hookRes.data }),
+    );
+    const queuedRow = queryDoSqlite(
+      "SELECT status, payload, content_hash FROM hook_queue WHERE id = ?",
+      firstHookId,
+    )[0];
+    check(
+      "队列落库为 pending、持久化 content_hash 且已完成模板渲染",
+      queuedRow?.status === "pending" &&
+        /^[0-9a-f]{64}$/.test(String(queuedRow?.content_hash ?? "")) &&
+        String(queuedRow?.payload ?? "").includes("🚨 构建失败") &&
+        String(queuedRow?.payload ?? "").includes("https://example.com/ci/1"),
+      JSON.stringify(queuedRow),
+    );
+    const hookListAfterQueue = await get("/api/hooks");
+    check(
+      "今日已受理计数与入队口径一致（pending 也计入限额）",
+      hookListAfterQueue.channels?.find((item) => item.id === hookA.id)?.todayAccepted === 1,
+      JSON.stringify(hookListAfterQueue.channels?.[0]),
+    );
+
+    hookRes = await hookPost(
+      hookA.id,
+      hookAToken,
+      JSON.stringify({ title: "构建失败", body: "main 分支 CI 红了", url: "https://example.com/ci/1" }),
+      { "idempotency-key": "it-idem-1" },
+    );
+    check(
+      "同一幂等键重复请求返回 200 duplicated 且 id 一致",
+      hookRes.status === 200 && hookRes.data?.duplicated === true && hookRes.data?.id === firstHookId,
+      JSON.stringify({ status: hookRes.status, data: hookRes.data }),
+    );
+    hookRes = await hookPost(
+      hookA.id,
+      hookAToken,
+      JSON.stringify({ title: "构建失败", body: "完全不同的内容" }),
+      { "idempotency-key": "it-idem-1" },
+    );
+    check(
+      "同一幂等键不同内容返回 409",
+      hookRes.status === 409,
+      JSON.stringify({ status: hookRes.status, data: hookRes.data }),
+    );
+    hookRes = await hookPost(
+      hookA.id,
+      hookAToken,
+      JSON.stringify({ title: "构建失败", body: "main 分支 CI 红了", url: "https://example.com/ci/1" }),
+    );
+    check(
+      "同内容 60 秒内重复投递返回 duplicated",
+      hookRes.status === 200 && hookRes.data?.duplicated === true && hookRes.data?.id === firstHookId,
+      JSON.stringify({ status: hookRes.status, data: hookRes.data }),
+    );
+    writeDoSqlite("UPDATE hook_queue SET status = 'failed', error = ? WHERE id = ?", "修正前失败", firstHookId);
+    hookRes = await hookPost(
+      hookA.id,
+      hookAToken,
+      JSON.stringify({ title: "构建失败", body: "main 分支 CI 红了", url: "https://example.com/ci/1" }),
+    );
+    check(
+      "failed 记录不参与 60 秒同内容去重，可重新入队",
+      hookRes.status === 202 && hookRes.data?.queued === true && hookRes.data?.id !== firstHookId,
+      JSON.stringify({ status: hookRes.status, data: hookRes.data }),
+    );
+    const hookListAfterFailedRetry = await get("/api/hooks");
+    check(
+      "今日已受理计数包含 failed 与重新入队的记录",
+      hookListAfterFailedRetry.channels?.find((item) => item.id === hookA.id)?.todayAccepted === 2,
+      JSON.stringify(hookListAfterFailedRetry.channels?.[0]),
+    );
+    hookRes = await hookPost(hookA.id, hookAToken, { body: "超长幂等键" }, { "idempotency-key": "k".repeat(129) });
+    check("幂等键超过 128 字符返回 400", hookRes.status === 400, `status=${hookRes.status}`);
+
+    // PATCH 白名单 + 同身份保留 accessHash + 不能写 hmac_secret / token_hash
+    const patchTargetRes = await request("PATCH", `/api/hooks/${hookA.id}`, {
+      name: "集成告警-改名",
+      target: { kind: "channel", id: "-1001234567890", username: "example_group", title: "示例运维群" },
+      hmac_secret: "client-hacked",
+      token_hash: "client-hacked",
+      hmacSecret: "client-hacked",
+    });
+    const storedPatchedTarget = queryDoSqlite("SELECT target, hmac_secret, token_hash FROM hook_channels WHERE id = ?", hookA.id)[0];
+    check(
+      "PATCH 保留服务端 accessHash、拒绝写入 hmac_secret / token_hash",
+      patchTargetRes.status === 200 &&
+        !JSON.stringify(patchTargetRes.channel).includes("accessHash") &&
+        String(storedPatchedTarget?.target ?? "").includes("secret-access-hash") &&
+        storedPatchedTarget?.hmac_secret === null &&
+        storedPatchedTarget?.token_hash === storedHook?.token_hash,
+      JSON.stringify({ status: patchTargetRes.status, stored: storedPatchedTarget }),
+    );
+
+    const bigBody = JSON.stringify({ title: "大包", body: "x".repeat(17 * 1024) });
+    hookRes = await hookPost(hookA.id, hookAToken, bigBody);
+    check("入站请求体超过 16 KB 返回 413", hookRes.status === 413, `status=${hookRes.status}`);
+
+    hookRes = await hookPost(hookA.id, hookAToken, "{bad json", { "content-type": "application/json" });
+    check("入站 JSON 格式错误返回 400", hookRes.status === 400, `status=${hookRes.status}`);
+
+    // 限流：每分钟 1 条的新通道
+    const limitedChannel = await post("/api/hooks", {
+      name: "限流测试",
+      target: { kind: "user", id: "123456789", username: "example_bot" },
+      ratePerMinute: 1,
+      ratePerDay: 10,
+    });
+    const limitedId = limitedChannel.channel?.id;
+    const limitedToken = String(limitedChannel.token || "");
+    hookRes = await hookPost(limitedId, limitedToken, { body: "第一条" }, { "idempotency-key": "limit-1" });
+    check("限流通道第一条投递成功", hookRes.status === 202, `status=${hookRes.status}`);
+    hookRes = await hookPost(limitedId, limitedToken, { body: "第二条" });
+    check(
+      "超过每分钟限额返回 429 且带 Retry-After",
+      hookRes.status === 429 && Number(hookRes.headers.get("retry-after")) > 0,
+      `status=${hookRes.status} retry=${hookRes.headers.get("retry-after")}`,
+    );
+    hookRes = await hookPost(limitedId, limitedToken, { body: "第一条" }, { "idempotency-key": "limit-1" });
+    check(
+      "超限后相同幂等键仍返回已有记录（200 duplicated）",
+      hookRes.status === 200 && hookRes.data?.duplicated === true,
+      JSON.stringify({ status: hookRes.status, data: hookRes.data }),
+    );
+
+    const disabled = await request("PATCH", `/api/hooks/${limitedId}`, { enabled: false });
+    check("通道可停用", disabled.status === 200 && disabled.channel?.enabled === false, `status=${disabled.status}`);
+    hookRes = await hookPost(limitedId, limitedToken, { body: "第三条" });
+    check("停用通道入站投递返回 403", hookRes.status === 403, `status=${hookRes.status}`);
+
+    // 轮换：旧 token 立即失效
+    const rotated = await post(`/api/hooks/${limitedId}/rotate`, {});
+    const rotatedToken = String(rotated.token || "");
+    check(
+      "轮换 token 返回新值且与旧值不同",
+      rotated.status === 200 && rotatedToken.length >= 40 && rotatedToken !== limitedToken,
+      `status=${rotated.status}`,
+    );
+    hookRes = await hookPost(limitedId, limitedToken, { body: "旧令牌" });
+    check("轮换后旧 token 立即失效（401）", hookRes.status === 401, `status=${hookRes.status}`);
+    hookRes = await hookPost(limitedId, rotatedToken, { body: "新令牌" });
+    check("停用状态用新 token 仍返回 403", hookRes.status === 403, `status=${hookRes.status}`);
+
+    // HMAC 模式：时间戳 ±5 分钟 + 必须带幂等键，签名覆盖时间戳/幂等键/原始 body
+    const hmacChannel = await post("/api/hooks", {
+      name: "签名通道",
+      target: { kind: "user", id: "123456789", username: "example_bot" },
+      hmacSecret: "integration-hmac-secret",
+      ratePerMinute: 10,
+      ratePerDay: 10,
+    });
+    const hmacId = hmacChannel.channel?.id;
+    const hmacToken = String(hmacChannel.token || "");
+    check(
+      "HMAC 密钥创建后不回传",
+      !JSON.stringify(hmacChannel).includes("integration-hmac-secret") &&
+        hmacChannel.channel?.hmacSecretConfigured === true,
+      JSON.stringify(hmacChannel.channel),
+    );
+    const hmacBody = JSON.stringify({ title: "签名", body: "sign me" });
+    const hmacSignFor = (timestamp, idem) =>
+      createHmac("sha256", "integration-hmac-secret")
+        .update(`${timestamp}\n${idem}\n${hmacBody}`)
+        .digest("hex");
+    const hmacTimestamp = String(Date.now());
+    const hmacIdem = "hmac-idem-1";
+    hookRes = await hookPost(hmacId, hmacToken, hmacBody, {
+      "x-hook-timestamp": hmacTimestamp,
+      "x-hook-signature": `sha256=${hmacSignFor(hmacTimestamp, hmacIdem)}`,
+    });
+    check("HMAC 模式缺少 Idempotency-Key 返回 400", hookRes.status === 400, `status=${hookRes.status}`);
+    hookRes = await hookPost(hmacId, hmacToken, hmacBody, {
+      "idempotency-key": hmacIdem,
+      "x-hook-signature": `sha256=${hmacSignFor(hmacTimestamp, hmacIdem)}`,
+    });
+    check("HMAC 模式缺少 X-Hook-Timestamp 返回 400", hookRes.status === 400, `status=${hookRes.status}`);
+    const staleTimestamp = String(Date.now() - 6 * 60_000);
+    hookRes = await hookPost(hmacId, hmacToken, hmacBody, {
+      "idempotency-key": hmacIdem,
+      "x-hook-timestamp": staleTimestamp,
+      "x-hook-signature": `sha256=${hmacSignFor(staleTimestamp, hmacIdem)}`,
+    });
+    check("HMAC 时间戳超出 ±5 分钟返回 401", hookRes.status === 401, `status=${hookRes.status}`);
+    hookRes = await hookPost(hmacId, hmacToken, hmacBody, {
+      "idempotency-key": hmacIdem,
+      "x-hook-timestamp": hmacTimestamp,
+      "x-hook-signature": "sha256=deadbeef",
+    });
+    check("HMAC 签名错误返回 401", hookRes.status === 401, `status=${hookRes.status}`);
+
+    // 原始字节校验：带 UTF-8 BOM 的请求体必须按实际发送字节签名
+    const rawJsonText = JSON.stringify({ title: "原始字节", body: "BOM 必须保留" });
+    const rawJsonBytes = new TextEncoder().encode(rawJsonText);
+    const rawWithBom = new Uint8Array(3 + rawJsonBytes.length);
+    rawWithBom.set([0xef, 0xbb, 0xbf], 0);
+    rawWithBom.set(rawJsonBytes, 3);
+    const rawIdem = "hmac-raw-bom";
+    const rawTs = String(Date.now());
+    // 若按「解码后重编码」（丢掉 BOM）计算签名，应被拒绝
+    const reencodedSign = createHmac("sha256", "integration-hmac-secret")
+      .update(`${rawTs}\n${rawIdem}\n${rawJsonText}`)
+      .digest("hex");
+    hookRes = await hookPost(hmacId, hmacToken, rawWithBom, {
+      "idempotency-key": rawIdem,
+      "x-hook-timestamp": rawTs,
+      "x-hook-signature": `sha256=${reencodedSign}`,
+    });
+    check("HMAC 按解码重编码签名（丢 BOM）返回 401", hookRes.status === 401, `status=${hookRes.status}`);
+    // 按实际发送的原始字节（含 BOM）签名应通过
+    const rawBytesSign = createHmac("sha256", "integration-hmac-secret")
+      .update(`${rawTs}\n${rawIdem}\n`)
+      .update(rawWithBom)
+      .digest("hex");
+    hookRes = await hookPost(hmacId, hmacToken, rawWithBom, {
+      "idempotency-key": rawIdem,
+      "x-hook-timestamp": rawTs,
+      "x-hook-signature": `sha256=${rawBytesSign}`,
+    });
+    const rawQueued = queryDoSqlite(
+      "SELECT content_hash FROM hook_queue WHERE id = ?",
+      hookRes.data?.id,
+    )[0];
+    check(
+      "HMAC 原始字节（含 BOM）签名正确才返回 202",
+      hookRes.status === 202 && /^[0-9a-f]{64}$/.test(String(rawQueued?.content_hash ?? "")),
+      JSON.stringify({ status: hookRes.status, data: hookRes.data }),
+    );
+
+    hookRes = await hookPost(hmacId, hmacToken, hmacBody, {
+      "idempotency-key": hmacIdem,
+      "x-hook-timestamp": hmacTimestamp,
+      "x-hook-signature": `sha256=${hmacSignFor(hmacTimestamp, hmacIdem)}`,
+    });
+    check("HMAC 签名正确可入队（202）", hookRes.status === 202, `status=${hookRes.status}`);
+
+    // 删除通道：级联删除 hook_queue 与 kv
+    const deletedHook = await request("DELETE", `/api/hooks/${hmacId}`);
+    const leftoverQueue = queryDoSqlite("SELECT COUNT(*) AS n FROM hook_queue WHERE channel_id = ?", hmacId)[0];
+    const leftoverRate = queryDoSqlite("SELECT COUNT(*) AS n FROM kv WHERE key = ?", `hook:rl:ch:${hmacId}`)[0];
+    check(
+      "删除 Webhook 通道成功并级联清理 queue / kv",
+      deletedHook.status === 200 &&
+        deletedHook.ok === true &&
+        Number(leftoverQueue?.n ?? 0) === 0 &&
+        Number(leftoverRate?.n ?? 0) === 0,
+      JSON.stringify({ status: deletedHook.status, leftoverQueue, leftoverRate }),
+    );
+    hookRes = await hookPost(hmacId, hmacToken, { body: "已删除" });
+    check("删除后入站返回 401", hookRes.status === 401, `status=${hookRes.status}`);
+    const missingHook = await get(`/api/hooks/${hmacId}`);
+    check("删除后详情返回 404", missingHook.status === 404, `status=${missingHook.status}`);
+    const rotateDeletedHook = await post(`/api/hooks/${hmacId}/rotate`, {});
+    check("删除后轮换返回 404", rotateDeletedHook.status === 404, `status=${rotateDeletedHook.status}`);
+    const deleteDeletedHook = await request("DELETE", `/api/hooks/${hmacId}`);
+    check("重复删除返回 404", deleteDeletedHook.status === 404, `status=${deleteDeletedHook.status}`);
+
+    // 日志 source 与 token 不落地
+    const webhookLogs = await get("/api/logs?pageSize=50&q=Webhook");
+    const logText = JSON.stringify(webhookLogs.logs || []);
+    check(
+      "通道操作写 webhook 来源日志且不含 token 明文",
+      Array.isArray(webhookLogs.logs) &&
+        webhookLogs.logs.some((item) => item.source === "webhook") &&
+        !logText.includes(hookAToken) &&
+        !logText.includes(limitedToken) &&
+        !logText.includes(rotatedToken),
+      logText.slice(0, 200),
+    );
+
+    // 无效 token 按来源 IP 限速：同一 IP 1 分钟内最多 30 次失败
+    let sawInvalidRateLimited = false;
+    let retryAfter = "";
+    for (let attempt = 0; attempt < 35; attempt += 1) {
+      const rawRes = await fetch(`${BASE}/api/hook/ch_rateprobe`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: "Bearer definitely-wrong",
+          "cf-connecting-ip": "203.0.113.77",
+        },
+        body: JSON.stringify({ body: `probe-${attempt}` }),
+      });
+      if (rawRes.status === 429) {
+        sawInvalidRateLimited = true;
+        retryAfter = rawRes.headers.get("retry-after") || "";
+        break;
+      }
+    }
+    check(
+      "无效 token 超过每分钟上限返回 429 + Retry-After",
+      sawInvalidRateLimited && Number(retryAfter) > 0,
+      `retryAfter=${retryAfter}`,
+    );
+
+    // ---------- 关键词监控 ----------
+    const emptyMonitors = await get("/api/monitors");
+    check(
+      "监控列表初始为空且返回上限 10",
+      Array.isArray(emptyMonitors.monitors) && emptyMonitors.monitors.length === 0 && emptyMonitors.limit === 10,
+      JSON.stringify({ count: emptyMonitors.monitors?.length, limit: emptyMonitors.limit }),
+    );
+    const badMonitor = await post("/api/monitors", { name: "私聊", source: { kind: "user", id: "123" }, include: ["优惠"] });
+    check(
+      "监控来源私聊被拒绝",
+      badMonitor.status === 400 && /私聊/.test(String(badMonitor.error || "")),
+      `status=${badMonitor.status} error=${badMonitor.error}`,
+    );
+    const badMonitorRegex = await post("/api/monitors", {
+      name: "坏正则",
+      source: { kind: "channel", id: "@some_channel", username: "some_channel" },
+      include: ["(a+)+"],
+      useRegex: true,
+    });
+    check("监控病态正则被拒绝", badMonitorRegex.status === 400, `status=${badMonitorRegex.status}`);
+    const createdMonitor = await post("/api/monitors", {
+      name: "集成监控",
+      source: { kind: "channel", id: "@some_channel", username: "some_channel", accessHash: "integration-access-hash" },
+      include: ["优惠"],
+      exclude: ["广告"],
+      forwardTo: "self",
+      pollMinutes: 5,
+      dailyCap: 5,
+      quietHours: { start: 22, end: 7 },
+    });
+    const monitorId = createdMonitor.monitor?.id;
+    check(
+      "创建监控成功且不返回 accessHash",
+      createdMonitor.status === 200 &&
+        typeof monitorId === "number" &&
+        !JSON.stringify(createdMonitor).includes("accessHash") &&
+        !JSON.stringify(createdMonitor).includes("integration-access-hash") &&
+        createdMonitor.monitor?.baselinePending === true,
+      JSON.stringify(createdMonitor).slice(0, 200),
+    );
+    const monitorStateAfterCreate = await get("/api/state");
+    check(
+      "创建监控后 state.stats 总数/启用/上限同步",
+      monitorStateAfterCreate.stats?.totalMonitors === 1 &&
+        monitorStateAfterCreate.stats?.enabledMonitors === 1 &&
+        monitorStateAfterCreate.stats?.monitorLimit === 10,
+      JSON.stringify(monitorStateAfterCreate.stats),
+    );
+    const storedMonitor = queryDoSqlite(
+      "SELECT source, baseline_pending FROM monitors WHERE id = ?",
+      monitorId,
+    )[0];
+    const storedMonitorSource = String(storedMonitor?.source ?? "");
+    check(
+      "监控写库且丢弃客户端 accessHash",
+      Boolean(storedMonitor) &&
+        storedMonitorSource.includes("some_channel") &&
+        !storedMonitorSource.includes("integration-access-hash") &&
+        Number(storedMonitor.baseline_pending) === 1,
+      JSON.stringify(storedMonitor),
+    );
+    // 模拟服务端此前解析落库的隐藏值，验证同身份 PATCH 只继承服务端 accessHash
+    const seededSource = { ...JSON.parse(storedMonitorSource), accessHash: "integration-server-access-hash" };
+    writeDoSqlite("UPDATE monitors SET source = ? WHERE id = ?", JSON.stringify(seededSource), monitorId);
+    const patchedMonitor = await request("PATCH", `/api/monitors/${monitorId}`, {
+      name: "集成监控改",
+      source: {
+        kind: "channel",
+        id: "@some_channel",
+        username: "some_channel",
+        accessHash: "integration-client-patch-hash",
+      },
+      unknownField: 1,
+    });
+    const storedPatched = queryDoSqlite("SELECT name, source FROM monitors WHERE id = ?", monitorId)[0];
+    check(
+      "PATCH 白名单、丢弃客户端 accessHash 且同身份保留服务端 accessHash",
+      patchedMonitor.status === 200 &&
+        storedPatched?.name === "集成监控改" &&
+        String(storedPatched?.source ?? "").includes("integration-server-access-hash") &&
+        !String(storedPatched?.source ?? "").includes("integration-client-patch-hash") &&
+        !JSON.stringify(patchedMonitor).includes("accessHash"),
+      JSON.stringify({ status: patchedMonitor.status, name: storedPatched?.name, source: storedPatched?.source }),
+    );
+    const disabledMonitor = await request("PATCH", `/api/monitors/${monitorId}`, { enabled: false });
+    check(
+      "停用监控置基线并清空下次轮询",
+      disabledMonitor.status === 200 &&
+        disabledMonitor.monitor?.enabled === false &&
+        disabledMonitor.monitor?.baselinePending === true &&
+        disabledMonitor.monitor?.nextPollAt === null,
+      JSON.stringify(disabledMonitor.monitor),
+    );
+    const monitorStateAfterDisable = await get("/api/state");
+    check(
+      "停用监控后 state.stats.enabledMonitors 同步为 0",
+      monitorStateAfterDisable.stats?.totalMonitors === 1 &&
+        monitorStateAfterDisable.stats?.enabledMonitors === 0,
+      JSON.stringify(monitorStateAfterDisable.stats),
+    );
+    const enabledMonitor = await request("PATCH", `/api/monitors/${monitorId}`, { enabled: true });
+    check(
+      "重新启用监控重置基线并安排下次轮询",
+      enabledMonitor.status === 200 &&
+        enabledMonitor.monitor?.baselinePending === true &&
+        enabledMonitor.monitor?.lastMessageId === null &&
+        typeof enabledMonitor.monitor?.nextPollAt === "number",
+      JSON.stringify(enabledMonitor.monitor),
+    );
+    const monitorStateAfterEnable = await get("/api/state");
+    check(
+      "重新启用监控后 state.stats.enabledMonitors 同步为 1",
+      monitorStateAfterEnable.stats?.totalMonitors === 1 &&
+        monitorStateAfterEnable.stats?.enabledMonitors === 1,
+      JSON.stringify(monitorStateAfterEnable.stats),
+    );
+    const hitsEmpty = await get(`/api/monitors/${monitorId}/hits`);
+    check(
+      "监控命中记录可读",
+      hitsEmpty.status === 200 && Array.isArray(hitsEmpty.hits) && hitsEmpty.hits.length === 0,
+      JSON.stringify(hitsEmpty).slice(0, 200),
+    );
+    writeDoSqlite(
+      "INSERT INTO monitor_hits (monitor_id, source_msg_id, matched, excerpt, status, forwarded, at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+      monitorId,
+      123,
+      JSON.stringify(["优惠"]),
+      "优惠 测试",
+      "confirmed",
+      1,
+      Date.now(),
+    );
+    writeDoSqlite(
+      "INSERT OR REPLACE INTO kv (key, value) VALUES (?, ?)",
+      `notify:monitor_hit:monitor:${monitorId}:at`,
+      String(Date.now()),
+    );
+    const hitBeforeDelete = await get(`/api/monitors/${monitorId}/hits`);
+    check(
+      "命中记录回传摘要与链接",
+      hitBeforeDelete.hits?.length === 1 &&
+        hitBeforeDelete.hits[0]?.forwarded === true &&
+        typeof hitBeforeDelete.hits[0]?.link === "string",
+      JSON.stringify(hitBeforeDelete.hits),
+    );
+    const deletedMonitor = await request("DELETE", `/api/monitors/${monitorId}`);
+    const leftoverHits = queryDoSqlite("SELECT COUNT(*) AS n FROM monitor_hits WHERE monitor_id = ?", monitorId)[0];
+    const leftoverMonitorKv = queryDoSqlite(
+      "SELECT COUNT(*) AS n FROM kv WHERE key = ?",
+      `notify:monitor_hit:monitor:${monitorId}:at`,
+    )[0];
+    check(
+      "删除监控级联清理命中与节流键",
+      deletedMonitor.status === 200 &&
+        Number(leftoverHits?.n ?? 0) === 0 &&
+        Number(leftoverMonitorKv?.n ?? 0) === 0,
+      JSON.stringify({ leftoverHits, leftoverMonitorKv }),
+    );
+    const monitorStateAfterDelete = await get("/api/state");
+    check(
+      "删除监控后 state.stats 总数/启用回落到 0",
+      monitorStateAfterDelete.stats?.totalMonitors === 0 &&
+        monitorStateAfterDelete.stats?.enabledMonitors === 0,
+      JSON.stringify(monitorStateAfterDelete.stats),
+    );
+    const missingMonitor = await get(`/api/monitors/${monitorId}`);
+    check("删除后监控详情返回 404", missingMonitor.status === 404, `status=${missingMonitor.status}`);
+
     // ---------- 安全头 ----------
     res = await fetch(`${BASE}/api/version`);
     check("API 响应带 no-store 与 HSTS", res.headers.get("cache-control") === "no-store" && !!res.headers.get("strict-transport-security"));
@@ -688,6 +2028,50 @@ async function request(method, path, body, extraHeaders = {}) {
     ...(data && typeof data === "object" ? data : {}),
     _raw: data,
   };
+}
+
+async function requestWithHost(host, method, path, headers = {}, body) {
+  return new Promise((resolve, reject) => {
+    const payload = body === undefined ? null : Buffer.from(typeof body === "string" ? body : JSON.stringify(body));
+    const req = httpRequest(
+      {
+        hostname: "127.0.0.1",
+        port: PORT,
+        path,
+        method,
+        headers: {
+          accept: "application/json",
+          host,
+          ...(payload
+            ? { "content-type": "application/json", "content-length": String(payload.length) }
+            : {}),
+          ...headers,
+        },
+      },
+      (res) => {
+        const chunks = [];
+        res.on("data", (chunk) => chunks.push(chunk));
+        res.on("end", () => {
+          const text = Buffer.concat(chunks).toString("utf8");
+          let data = null;
+          try {
+            data = text ? JSON.parse(text) : null;
+          } catch {
+            data = { raw: text.slice(0, 200) };
+          }
+          resolve({
+            status: res.statusCode ?? 0,
+            headers: res.headers,
+            ...(data && typeof data === "object" ? data : {}),
+            _raw: data,
+          });
+        });
+      },
+    );
+    req.on("error", reject);
+    if (payload) req.write(payload);
+    req.end();
+  });
 }
 
 async function get(path) {

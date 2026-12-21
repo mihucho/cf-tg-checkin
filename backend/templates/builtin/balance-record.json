@@ -1,0 +1,35 @@
+{
+  "schema": "cf-tg-checkin/template@1",
+  "id": "balance-record",
+  "name": "余额记录与低余额提醒",
+  "description": "每天查询余额并记录数值，低于阈值时触发告警",
+  "author": "example",
+  "version": "1.0.0",
+  "minAppVersion": "0.25.0",
+  "category": "数据",
+  "tags": ["余额", "提取", "告警"],
+  "variables": [
+    { "key": "time", "label": "查询时间", "default": "21:00" }
+  ],
+  "task": {
+    "name": "余额记录与低余额提醒",
+    "targetHint": "@example_bot",
+    "schedule": { "kind": "daily", "time": "{{time}}" },
+    "steps": [{ "type": "text", "text": "余额" }],
+    "successKeywords": ["余额"],
+    "extractRules": [
+      {
+        "name": "余额",
+        "kind": "number",
+        "pattern": "(?:当前)?余额[：:]\\s*(-?[\\d,]+(?:\\.\\d+)?)",
+        "unit": "元",
+        "alert": {
+          "onChange": true,
+          "thresholdAbove": null,
+          "thresholdBelow": 10,
+          "deltaAtLeast": 1
+        }
+      }
+    ]
+  }
+}

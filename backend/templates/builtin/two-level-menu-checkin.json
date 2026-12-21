@@ -1,0 +1,25 @@
+{
+  "schema": "cf-tg-checkin/template@1",
+  "id": "two-level-menu-checkin",
+  "name": "双层菜单签到",
+  "description": "发送 /start 后依次点击「个人资料」和「签到」两层菜单按钮",
+  "author": "example",
+  "version": "1.0.0",
+  "minAppVersion": "0.24.0",
+  "category": "签到",
+  "tags": ["菜单", "按钮", "每日"],
+  "variables": [
+    { "key": "time", "label": "签到时间", "default": "09:00" }
+  ],
+  "task": {
+    "name": "双层菜单签到",
+    "targetHint": "@example_bot",
+    "schedule": { "kind": "daily", "time": "{{time}}" },
+    "steps": [
+      { "type": "text", "text": "/start" },
+      { "type": "click", "text": "个人资料" },
+      { "type": "click", "text": "签到" }
+    ],
+    "successKeywords": ["签到成功", "已签到"]
+  }
+}
