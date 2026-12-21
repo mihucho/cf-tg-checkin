@@ -83,7 +83,8 @@ push 后 `.github/workflows/release.yml` 会自动：跑检查 →（只有 `ver
 - 新增通知事件 `metric_changed` / `metric_threshold`（默认关闭，走现有通知管线）：同一任务同一规则共用 1 小时节流桶（`notify:metric_alert:task:<id>:rule:<ruleId>:at`），单次判定优先已订阅的阈值告警、未订阅时回退已订阅的变化告警，不同规则互不压制；阈值上下限严格比较且同时配置时要求下限小于上限，变化告警支持最小变化幅度；告警触发时写带任务关联的日志，任务详情与日志页可定位。
 - 任务编辑器新增「数据提取」分组：规则列表、预设选择、类型 / 正则 / 单位、样本试算（可粘贴或预填最近一条回复，保存前重新试算填了样本的规则）、变化与阈值告警设置；概览页新增指标卡片（当前值、较昨日变化、纯 SVG 迷你趋势线），点开弹窗看 30 / 90 天 SVG 趋势图；任务详情显示最新指标。
 - DSL 新增 `#extract:预设` 与 `#extract:"名称":number|text="/正则/"`（正则整体加引号，支持字面空格与 `\"` / `\\` 转义）：同一任务规则名重复报错；仅当名称、kind、pattern 与内置预设完全一致时输出预设简写；`unit` / `alert` 属于附属配置不写入 DSL，含这些配置时「复制指令」与编辑器的等价指令区给出提示；`needsSayPrefix` 增加 `extract:` / `提取:` 保留字，`parseTrigger` 与 `taskToCommand` 互逆并补齐往返测试。
-- 字段闭环：`normalizeTaskInput`（裁剪 / 校验 / 数量上限）、`taskToExport`、克隆与模板套用、`taskFingerprint`（只纳入名称 / 类型 / 正则等可执行字段，仅附属配置不同不影响去重）、`db.ts` 读写列与前端 `app/types.ts` 同步。
+- 字段闭环：`normalizeTaskInput`（裁剪 / 校验 / 数量上限）、`taskToExport`、克隆与模板套用、`taskFingerprint`（不包含 `extractRules`：同一目标/调度/步骤即使提取规则不同也视为同一任务，避免重复执行）、`db.ts` 读写列与前端 `app/types.ts` 同步。
+- 导入任务：`/api/tasks/import` 命中重复任务且条目显式带 `extractRules` 时，经 `normalizeTaskInput` / `updateTask` 校验后更新已有任务规则，返回 `updated` 计数与 `updatedIds`，`skipped` 只保留真正未处理条目；不带 `extractRules` 的旧导出文件重复条目保持跳过且不清空原规则；普通新建与触发重复任务仍被拦截；前端导入提示同时展示新增 / 更新 / 跳过数量。
 
 ## 入站 Webhook
 

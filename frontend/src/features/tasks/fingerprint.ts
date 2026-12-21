@@ -1,10 +1,11 @@
 /**
  * 前端重复任务检测指纹：与后端 taskFingerprint + findDuplicateTask 保持同一口径。
  *
- * 覆盖全部可执行配置（目标/话题、调度、步骤、提取规则可执行字段、归一化后的重试策略）
- * 加任务名称；只有行为相同的任务才判为重复。重试策略归一化规则必须与 backend/flow.ts 一致。
+ * 覆盖核心可执行配置（目标/话题、调度、步骤、归一化后的重试策略）加任务名称；
+ * extractRules 不参与去重（同一目标/调度/步骤即使提取规则不同也视为同一任务）；
+ * 只有行为相同的任务才判为重复。重试策略归一化规则必须与 backend/flow.ts 一致。
  */
-import type { ExtractRule, RetryPolicy, Target, TaskSchedule, TaskStep } from "../../app/types";
+import type { RetryPolicy, Target, TaskSchedule, TaskStep } from "../../app/types";
 
 export interface FingerprintTaskLike {
   name?: string | null;
@@ -13,7 +14,6 @@ export interface FingerprintTaskLike {
   threadId?: number | null;
   schedule?: TaskSchedule | null;
   steps?: TaskStep[] | null;
-  extractRules?: ExtractRule[] | null;
   retryPolicy?: RetryPolicy | null;
   autoRetry?: boolean;
 }
@@ -93,11 +93,6 @@ function targetKeyOf(target: Target | null | undefined, inheritedThreadId: numbe
 /** 与后端 taskFingerprint + findDuplicateTask 等价的去重 key（末尾包含任务名称） */
 export function taskDuplicateKey(task: FingerprintTaskLike): string {
   const targetsKey = (task.targets ?? []).map((target) => targetKeyOf(target, task.threadId)).join(",");
-  const extractKey = (task.extractRules ?? []).map((rule) => ({
-    name: rule.name,
-    kind: rule.kind,
-    pattern: rule.pattern,
-  }));
   const retryPolicyCleared = task.retryPolicy === null;
   const retryKey =
     normalizeRetryPolicy(task.retryPolicy) ??
@@ -107,7 +102,6 @@ export function taskDuplicateKey(task: FingerprintTaskLike): string {
     targetsKey,
     JSON.stringify(task.schedule ?? {}),
     JSON.stringify(task.steps ?? []),
-    JSON.stringify(extractKey),
     JSON.stringify(retryKey),
     task.name ?? "",
   ].join("|");

@@ -8,7 +8,6 @@ import type {
   BranchAction,
   BranchThen,
   BranchWhen,
-  ExtractRule,
   NormalizedTaskInput,
   RetryPolicy,
   Schedule,
@@ -391,9 +390,11 @@ export function shouldMigrateLegacySentKey(input: {
 /**
  * 判定"是不是同一个任务"用的指纹（不含 name，name 单独比较）。
  *
- * 契约：指纹覆盖全部可执行配置 —— 目标、话题、调度、步骤、提取规则的可执行字段、
- * 归一化后的重试策略（含 allowSideEffectRetry；旧 autoRetry 迁移出的等价策略同样参与）。
- * 只有行为相同的配置才判重复：例如旧开关策略（allowSideEffectRetry=true）与显式关闭该开关的同数值策略指纹不同。
+ * 契约：指纹覆盖核心可执行配置 —— 目标、话题、调度、步骤与归一化后的重试策略
+ * （含 allowSideEffectRetry；旧 autoRetry 迁移出的等价策略同样参与）。
+ * extractRules 不参与去重：同一目标/调度/步骤即使提取规则不同也视为同一任务，避免重复执行；
+ * 重新导入时可携带新的 extractRules 更新已有任务。只有行为相同的核心配置才判重复：
+ * 例如旧开关策略（allowSideEffectRetry=true）与显式关闭该开关的同数值策略指纹不同。
  */
 export function taskFingerprint(input: {
   target?: Target | null;
@@ -401,7 +402,6 @@ export function taskFingerprint(input: {
   schedule?: Schedule | null;
   steps?: Step[] | null;
   threadId?: number | null;
-  extractRules?: ExtractRule[] | null;
   retryPolicy?: RetryPolicy | null;
   autoRetry?: boolean;
 }): string {
@@ -409,12 +409,6 @@ export function taskFingerprint(input: {
   const targetsKey = (input.targets ?? [])
     .map((target) => targetIdentityKey(target, input.threadId))
     .join(",");
-  // 提取规则只把可执行字段（名称/类型/正则）纳入指纹：unit / alert 等附属配置不同不影响去重
-  const extractKey = (input.extractRules ?? []).map((rule) => ({
-    name: rule.name,
-    kind: rule.kind,
-    pattern: rule.pattern,
-  }));
   // 重试策略属于可执行配置：归一化后参与指纹（旧 autoRetry 映射为等价 retryPolicy）
   const retryPolicyCleared = input.retryPolicy === null;
   const retryKey =
@@ -425,7 +419,6 @@ export function taskFingerprint(input: {
     targetsKey,
     JSON.stringify(input.schedule ?? {}),
     JSON.stringify(input.steps ?? []),
-    JSON.stringify(extractKey),
     JSON.stringify(retryKey),
   ].join("|");
 }

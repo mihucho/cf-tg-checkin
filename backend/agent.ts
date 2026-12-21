@@ -1433,18 +1433,35 @@ export class TgAgent implements DurableObject {
         if (!incoming.length) return jsonError("没有可导入的任务", 400);
 
         const created: number[] = [];
+        const updated: number[] = [];
         const skipped: Array<{ name: string; reason: string }> = [];
         for (const item of incoming) {
           try {
             const result = this.createTask(item);
-            if (result.created) created.push(result.task.id);
-            else skipped.push({ name: String(item?.name ?? "未命名"), reason: `已存在相同任务 #${result.task.id}` });
+            if (result.created) {
+              created.push(result.task.id);
+            } else if (item.extractRules !== undefined) {
+              // 重复任务显式携带提取规则：只更新规则，避免重新导入修改后的 JSON 后规则丢失
+              const patch: Partial<TaskInput> = { extractRules: item.extractRules };
+              const updatedTask = this.updateTask(result.task.id, patch);
+              if (!updatedTask) throw new Error("更新任务失败");
+              updated.push(result.task.id);
+            } else {
+              skipped.push({ name: String(item?.name ?? "未命名"), reason: `已存在相同任务 #${result.task.id}` });
+            }
           } catch (error) {
             skipped.push({ name: String(item?.name ?? "未命名"), reason: publicError(error) });
           }
         }
         await this.scheduleNextAlarm();
-        return json({ ok: true, created: created.length, ids: created, skipped });
+        return json({
+          ok: true,
+          created: created.length,
+          ids: created,
+          updated: updated.length,
+          updatedIds: updated,
+          skipped,
+        });
       }
 
       if (path === "/tasks/run-all" && method === "POST") {

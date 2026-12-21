@@ -234,7 +234,7 @@ test("taskFingerprint：重试策略（含 allowSideEffectRetry）属于可执�
   );
 });
 
-test("前端重复任务指纹：与后端一致，extractRules / retryPolicy 不同不算重复、相同算重复", () => {
+test("前端重复任务指纹：与后端一致，extractRules 不同仍算重复，retryPolicy 不同不算重复", () => {
   const base = {
     name: "重复检测",
     target: { kind: "user" as const, id: "1", username: "bot" },
@@ -247,16 +247,16 @@ test("前端重复任务指纹：与后端一致，extractRules / retryPolicy �
   const key = taskDuplicateKey(base);
   assert.equal(key, `${taskFingerprint(base)}|${base.name}`, "前端 key 必须与后端 fingerprint + name 一致");
 
-  // extractRules：可执行字段不同算不同任务；id / unit 等附属配置不同不影响
-  assert.notEqual(
+  // extractRules 不参与指纹：同目标/调度/步骤即使规则完全不同也算同一任务
+  assert.equal(
     key,
     taskDuplicateKey({ ...base, extractRules: [{ ...base.extractRules[0], pattern: "积分(\\d+)\\s" }] }),
   );
-  assert.notEqual(
+  assert.equal(
     key,
     taskDuplicateKey({ ...base, extractRules: [{ ...base.extractRules[0], name: "点数" }] }),
   );
-  assert.notEqual(
+  assert.equal(
     key,
     taskDuplicateKey({ ...base, extractRules: [{ ...base.extractRules[0], kind: "text" }] }),
   );
@@ -264,7 +264,7 @@ test("前端重复任务指纹：与后端一致，extractRules / retryPolicy �
     key,
     taskDuplicateKey({ ...base, extractRules: [{ ...base.extractRules[0], id: "r2", unit: "点" }] }),
   );
-  assert.notEqual(key, taskDuplicateKey({ ...base, extractRules: [] }));
+  assert.equal(key, taskDuplicateKey({ ...base, extractRules: [] }));
 
   // retryPolicy：实际行为不同算不同任务；归一化后等价算相同任务
   assert.notEqual(

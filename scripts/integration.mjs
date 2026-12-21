@@ -841,7 +841,15 @@ async function main() {
     const exported = await get("/api/tasks/export");
     check("导出包含全部任务且不含运行态字段", exported.tasks.length >= 2 && !("id" in exported.tasks[0]) && !("nextRunAt" in exported.tasks[0]));
     const imported = await post("/api/tasks/import", { tasks: exported.tasks });
-    check("原样导入全部跳过", imported.created === 0 && imported.skipped.length === exported.tasks.length, JSON.stringify(imported.skipped?.[0]));
+    const exportedWithRules = exported.tasks.filter((item) => Object.prototype.hasOwnProperty.call(item, "extractRules")).length;
+    check(
+      "原样导入：带提取规则的重复任务更新，其余跳过",
+      imported.created === 0 &&
+        imported.updated === exportedWithRules &&
+        imported.updatedIds?.length === exportedWithRules &&
+        imported.skipped.length === exported.tasks.length - exportedWithRules,
+      JSON.stringify({ updated: imported.updated, skipped: imported.skipped?.length, exportedWithRules }),
+    );
 
     // ---------- 设置 / 模板 ----------
     const saved = await post("/api/settings", { templates: [{ id: "t1", name: "集成模板", command: "tg 09:30 @a_bot 签到" }] });

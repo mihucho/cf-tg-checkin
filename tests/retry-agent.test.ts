@@ -865,6 +865,102 @@ test("createTask → findDuplicateTask 生产链路：重试策略参与指纹�
   }
 });
 
+test("导入：重复任务带 extractRules 更新已有规则，不带/非法规则跳过，普通重复新建仍被拒", async () => {
+  const env = setup();
+  try {
+    const now = Date.now();
+    const target = { kind: "user" as const, id: "import_bot", username: "import_bot", peerKind: "bot" as const };
+    const oldRules = [{ name: "积分", kind: "number" as const, pattern: "积分：(\\d+)", unit: "分" }];
+    const existing = env.store.createTask(
+      baseInput({ target, steps: [{ type: "text", text: "签到" }], extractRules: oldRules }),
+      now,
+      now + 10_000_000,
+    );
+    const base = baseInput({ target, steps: [{ type: "text", text: "签到" }] });
+    const importTasks = async (tasks: unknown[]) => {
+      const response = await env.agent.fetch(
+        new Request("http://do/tasks/import", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ tasks }),
+        }),
+      );
+      return {
+        status: response.status,
+        body: (await response.json()) as {
+          created?: number;
+          updated?: number;
+          updatedIds?: number[];
+          skipped?: Array<{ name?: string; reason?: string }>;
+        },
+      };
+    };
+
+    // 旧导出文件不带 extractRules：保持跳过，不清空原规则
+    let res = await importTasks([base]);
+    assert.equal(res.status, 200);
+    assert.equal(res.body.created, 0);
+    assert.equal(res.body.updated, 0);
+    assert.equal(res.body.skipped?.length, 1);
+    assert.equal(env.store.getTask(existing.id)?.extractRules?.[0].name, "积分");
+
+    // 重复任务显式带 extractRules：更新到已有任务
+    const nextRules = [
+      {
+        name: "余额",
+        kind: "number",
+        pattern: "余额：(\\d+)",
+        unit: "元",
+        alert: { onChange: true, thresholdAbove: null, thresholdBelow: 10, deltaAtLeast: null },
+      },
+    ];
+    res = await importTasks([{ ...base, extractRules: nextRules }]);
+    assert.equal(res.status, 200);
+    assert.equal(res.body.created, 0);
+    assert.equal(res.body.updated, 1);
+    assert.deepEqual(res.body.updatedIds, [existing.id]);
+    assert.equal(res.body.skipped?.length, 0);
+    const updated = env.store.getTask(existing.id)!;
+    assert.equal(updated.extractRules?.[0].name, "余额");
+    assert.equal(updated.extractRules?.[0].pattern, "余额：(\\d+)");
+    assert.equal(updated.extractRules?.[0].unit, "元");
+    assert.equal(updated.extractRules?.[0].alert?.thresholdBelow, 10);
+
+    // 普通新建接口遇到重复任务仍被拦截，且不会改动规则
+    const createRes = await env.agent.fetch(
+      new Request("http://do/tasks", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ ...base, extractRules: [{ name: "其他", kind: "number", pattern: "(\\d+)" }] }),
+      }),
+    );
+    assert.equal(createRes.status, 409);
+    assert.equal(env.store.getTask(existing.id)?.extractRules?.[0].name, "余额");
+
+    // 非法规格重复条目：跳过且不改已有规则
+    res = await importTasks([{ ...base, extractRules: [{ name: "坏", kind: "number", pattern: "(a+)+" }] }]);
+    assert.equal(res.body.updated, 0);
+    assert.equal(res.body.skipped?.length, 1);
+    assert.equal(env.store.getTask(existing.id)?.extractRules?.[0].name, "余额");
+
+    // 新任务带提取规则仍可正常创建
+    const newTarget = { kind: "user" as const, id: "import_new_bot", username: "import_new_bot", peerKind: "bot" as const };
+    res = await importTasks([
+      {
+        ...base,
+        name: "导入新任务",
+        target: newTarget,
+        extractRules: [{ name: "等级", kind: "text", pattern: "等级：(\\S+)" }],
+      },
+    ]);
+    assert.equal(res.body.created, 1);
+    assert.equal(res.body.updated, 0);
+    assert.equal(res.body.skipped?.length, 0);
+  } finally {
+    env.dispose();
+  }
+});
+
 test("重试编排：branch retry-task 复用重试机制（跳过 retryOn 与副作用拦截，计入每日上限）", async () => {
   const env = setup({ onSend: () => ({ replies: ["太频繁，请稍后再试"] }) });
   try {

@@ -229,7 +229,7 @@ test("normalizeExtractRules：裁剪、数量上限、名称唯一、正则校�
   assert.throws(() => normalizeExtractRules([{ name: "x", kind: "number", pattern: "(" }]), /无法编译/);
 });
 
-test("字段闭环：extractRules 走 normalizeTaskInput / taskToExport / taskFingerprint", () => {
+test("字段闭环：extractRules 走 normalizeTaskInput / taskToExport，但不参与 taskFingerprint", () => {
   const rules: ExtractRule[] = [
     {
       id: "r_score",
@@ -254,8 +254,8 @@ test("字段闭环：extractRules 走 normalizeTaskInput / taskToExport / taskFi
   const auxiliaryOnly = taskInput({
     extractRules: [{ ...rules[0], unit: "点", alert: { onChange: false, thresholdAbove: null, thresholdBelow: null, deltaAtLeast: null } }],
   });
-  assert.notEqual(taskFingerprint(base), taskFingerprint(changedPattern), "可执行字段不同要换指纹");
-  assert.equal(taskFingerprint(base), taskFingerprint(auxiliaryOnly), "仅附属配置不同不换指纹");
+  assert.equal(taskFingerprint(base), taskFingerprint(changedPattern), "提取规则不同仍视为同一任务，避免重复执行");
+  assert.equal(taskFingerprint(base), taskFingerprint(auxiliaryOnly), "提取规则不参与指纹");
   assert.equal(extractRulesHaveAuxiliary(rules), true);
   assert.equal(extractRulesHaveAuxiliary([rule()]), false);
   assert.equal(extractRulesHaveAuxiliary(undefined), false);

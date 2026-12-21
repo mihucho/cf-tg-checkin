@@ -197,6 +197,23 @@ test("Store：createTask → findDuplicateTask 生产链路按可执行重试策
   );
 });
 
+test("Store：findDuplicateTask 不比较 extractRules；重复命中后可通过 updateTask 更新规则", () => {
+  const { store } = makeStore();
+  const now = 9_000_000;
+  const oldRules = [{ name: "积分", kind: "number" as const, pattern: "积分：(\\d+)", unit: "分" }];
+  const created = store.createTask(makeInput({ extractRules: oldRules }), now, now + 1000);
+  const newRules = [{ name: "余额", kind: "number" as const, pattern: "余额：(\\d+)" }];
+  assert.equal(
+    store.findDuplicateTask(makeInput({ extractRules: newRules }))?.id,
+    created.id,
+    "提取规则不同仍视为同一任务",
+  );
+  const updated = store.updateTask(created.id, { extractRules: newRules }, now + 1)!;
+  assert.equal(updated.extractRules?.[0].name, "余额");
+  assert.equal(updated.extractRules?.[0].pattern, "余额：(\\d+)");
+  assert.equal(store.getTask(created.id)?.extractRules?.[0].name, "余额");
+});
+
 test("Store：只改其它字段不丢重试状态；停用/重新启用清空重试链；显式 undefined 清 retryPolicy", () => {
   const { store } = makeStore();
   const now = 8_000_000;

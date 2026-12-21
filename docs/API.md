@@ -196,7 +196,7 @@
 - 执行器失败出口返回结构化 `failureKind`（`timeout` / `no-reply` / `button-missing` / `busy` / `rejected` / `auth` / `config`）与 `sideEffect`：发起不可逆发送/点击 RPC 前保守标记 `sideEffect=true`（客户端超时/断线抛错时仍视为可能已产生副作用），只有确定未执行的预检查错误保持 `false`；重试策略只依赖结构化字段，不匹配中文文案。多目标逐个记录结果，已有目标成功时不整任务重试；被 tick 截止时间截断的未执行目标生成 `failureKind: "timeout"` 的合成结果并在消息/详情/日志中记录跳过数量。步骤失败时仍扫描最后一个动作之后的回复（含原地编辑与 callback 文本），命中成功关键词只设置 `successGuard` 不改判成功。自动重试仅对无副作用失败生效，已产生副作用默认不重试，除非存在 `branch stop-ok`、配置了成功关键词、`retryPolicy.allowSideEffectRetry === true` 或 `branch retry-task`；旧 `autoRetry` 开关由服务端迁移为 `allowSideEffectRetry: true` 以保持历史行为，客户端不能通过伪造来源字段绕过；命中成功关键词或 `stop-ok` 不再重试。
 - 重试调度使用 `tasks.retry_policy / retry_at / retry_attempt / retry_day / retry_count_day` 独立列，不覆盖 `next_run_at`：`dueTasks` 排除 `retry_at IS NOT NULL`，`dueRetries` 独立查询并按任务 id 取并集去重；到期重试跳过 `already-ran-today` / `too-soon` 但仍检查任务启用、账号会话与时间预算。中间重试不调 `recordRun`、不推进 `next_run_at`、不计 `failStreak`、不推送 `run_failed`、不提前停用 once 任务；只在终态（成功 / 不可重试 / 次数耗尽 / 每日上限）推进一次原调度。成功清空重试状态与 `failStreak`；终态失败清 `retry_at`、重置 `retry_attempt` 并保留当日计数。连接/会话不可用导致未尝试的重试只顺延 `retry_at`（不消耗 `retry_attempt` 与每日计数），避免过期 `retry_at` 造成 alarm 风暴。每个本地日最多发起 5 次重试（跨日归零），退避 0 的任务在本轮 tick 内显式再跑一次（每任务每轮最多一次，受链式重试耗时上限与 tick 预算约束，预算不足留给 alarm）。手动执行不读取也不新建重试链，手动成功会清掉残留 `retry_at`。
 - DSL：条件 `if:contains="文本"` / `if:not="文本"` / `if:regex="正则"` / `if:button="按钮文本"`，后跟动作 `stop-ok` / `stop-fail` / `btn:"按钮"` / `say:"文本"` / `retry` / `skip`（`btn:"0,1"` 是按钮文本，未加引号的 `btn:0,1` 才是行列坐标）；重试 `#retry:<次数>@<退避分钟列表>[:<retryOn 列表>][:allow-side-effect]`，省略 `retryOn` 表示 `timeout,no-reply,button-missing,busy`，支持 `any`；开启允许副作用重试时输出 `:allow-side-effect`（且显式列出 retryOn，无歧义往返）。旧 `autoRetry=true` 输出 `#retry:2@0:any:allow-side-effect` 保持行为不丢失。
-- 任务指纹覆盖全部可执行配置（目标/话题/调度/步骤/提取规则可执行字段/归一化后的重试策略，含 `allowSideEffectRetry`）：旧 `autoRetry` 迁移出的等价策略同样参与，只有行为相同的配置才判重复。
+- 任务指纹覆盖目标/话题、调度、步骤与归一化后的重试策略（含 `allowSideEffectRetry`）：旧 `autoRetry` 迁移出的等价策略同样参与，只有行为相同的核心配置才判重复；`extractRules` 不参与指纹，同一目标/调度/步骤即使提取规则不同也视为同一任务，避免重复执行。
 
 ### LogEntry
 
@@ -230,12 +230,17 @@
 | POST | `/api/tasks/delete-batch` | `{ ids: number[] }`（最多 200 个） | `{ ok: true, deleted: number }` |
 | POST | `/api/tasks/group-rename` | `{ from: string, to: string }`（`from` 为空 = 未分组） | `{ ok, updated, from, to }` |
 | GET | `/api/tasks/export` | `group`（可选：分组名；`__ungrouped` = 未分组；不传 = 全部） | `{ format, version, exportedAt, tasks: TaskInput[] }`（去掉运行态字段，可备份/迁移） |
-| POST | `/api/tasks/import` | `{ tasks: TaskInput[], group?: string }`（`group` = 没分组的任务落到哪个分组） | `{ ok, created, ids, skipped: [{name, reason}] }`（重复任务自动跳过） |
+| POST | `/api/tasks/import` | `{ tasks: TaskInput[], group?: string }`（`group` = 没分组的任务落到哪个分组） | `{ ok, created, ids, updated, updatedIds, skipped: [{name, reason}] }`（重复任务默认跳过；带 `extractRules` 的重复条目更新已有规则） |
 | POST | `/api/tasks/run-all?limit=8&after=0&group=名称` | –（`__ungrouped` = 只跑未分组；`after` = 已执行到的任务 id，keyset 续跑游标） | `{ ok, logs, processed, remaining, nextCursor, nextOffset }`（分批执行，前端按 `nextCursor` 续跑；`nextOffset` 为兼容字段，值等于 `nextCursor`） |
 | GET | `/api/tasks/:id/logs?limit=20&before=<id>` | – | `{ logs: [LogEntry] }` |
 
 `run-all` 的旧游标参数 `offset=0` 仍等价于从头开始；`offset>0` 会返回 400
 「接口已更新，请刷新页面后重试」，防止已打开的旧页面重复执行同一批任务。
+
+`/api/tasks/import` 命中重复任务（同名称 + 同目标/调度/步骤/重试策略）时：条目显式携带 `extractRules`
+（字段存在）会经 `normalizeTaskInput` / `updateTask` 校验后更新已有任务的提取规则，计入 `updated` / `updatedIds`；
+不带 `extractRules` 的重复条目保持跳过且不清空原规则；校验失败的条目进入 `skipped`。普通 `POST /api/tasks`
+和触发器建任务遇到重复仍返回 409，不会更新已有任务。
 
 ### 实时执行日志
 

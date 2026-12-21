@@ -26,12 +26,12 @@ function ImportDialog({ controller }: { controller: ImportController }) {
       try {
         const parsed = JSON.parse(value) as unknown;
         const tasks = Array.isArray(parsed) ? parsed : (parsed as { tasks?: unknown })?.tasks;
-        const res = await api<{ created: number; skipped?: unknown[] }>("/api/tasks/import", {
+        const res = await api<{ created: number; updated?: number; skipped?: unknown[] }>("/api/tasks/import", {
           method: "POST",
           body: { tasks, group: activeTaskGroupName() || undefined },
         });
         toast(
-          `导入完成：新增 ${res.created} 个${res.skipped && res.skipped.length ? `，跳过 ${res.skipped.length} 个` : ""}`,
+          `导入完成：新增 ${res.created} 个，更新 ${res.updated ?? 0} 个，跳过 ${res.skipped?.length ?? 0} 个`,
           { kind: "ok" },
         );
         closeModal();
@@ -46,7 +46,7 @@ function ImportDialog({ controller }: { controller: ImportController }) {
 
   return (
     <div className="stack-sm">
-      <p className="hint">支持本工具导出的 JSON（也接受单个任务的 JSON 数组）。导入时会自动跳过完全相同的任务。</p>
+      <p className="hint">支持本工具导出的 JSON（也接受单个任务的 JSON 数组）。重复任务默认跳过；如果重复条目带有提取规则，会把新的提取规则更新到已有任务。</p>
       <div className="input-row">
         <Button size="sm" type="button" onClick={() => fileInputRef.current?.click()}>
           <Icon name="upload" size={15} />
