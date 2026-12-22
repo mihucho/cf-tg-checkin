@@ -12,6 +12,8 @@
 
 import type { WebhookKind } from "../types";
 import type { DigestCard } from "./digest";
+import { simpleContent } from "./content";
+import type { NotifyTone } from "./events";
 
 export type { WebhookKind };
 
@@ -26,14 +28,19 @@ export interface WebhookMessage {
    * 通用 JSON 渠道的 ok 字段表示通知类型：失败提醒为 false，其余为 true。
    */
   ok?: boolean;
-  /** 日报/周报的卡片内容：钉钉、飞书、企业微信会渲染成 Markdown / 卡片 */
+  /** 事件卡片内容：钉钉、企微、飞书统一渲染成 Markdown / 卡片 */
   card?: DigestCard;
+  /** 事件 id（通用 JSON 的 event 字段） */
+  event?: string | null;
+  /** 语气级别：决定各渠道标题颜色 / 卡片模板 */
+  tone?: NotifyTone;
 }
 
 export interface WebhookPayload {
   url: string;
   body: string;
   kind: WebhookKind;
+  contentType: string;
 }
 
 export interface WebhookTemplate {
@@ -50,7 +57,7 @@ export interface WebhookTemplate {
  * 各渠道的固定地址：选了渠道就只剩「填 token」这一件事，不用自己拼 URL。
  * 自定义渠道（自建服务）没有模板，仍然填完整地址。
  */
-export const WEBHOOK_TEMPLATES: Record<Exclude<WebhookKind, "generic">, WebhookTemplate> = {
+export const WEBHOOK_TEMPLATES: Record<"dingtalk" | "wecom" | "feishu", WebhookTemplate> = {
   dingtalk: {
     base: "https://oapi.dingtalk.com/robot/send",
     queryKey: "access_token",
@@ -85,13 +92,93 @@ export function usableWebhookToken(raw: unknown): string | null {
   return token;
 }
 
+/** Bark：解析设备 Key 与自建服务器地址（支持裸 key、完整推送地址、自建地址） */
+function parseBarkInput(raw: string): { server: string; key: string } {
+  const value = String(raw ?? "").trim();
+  const looksUrl =
+    /^https?:\/\//i.test(value) || /^[a-z0-9.-]+\.[a-z]{2,}(\/|\?|$)/i.test(value);
+  if (!looksUrl) return { server: "https://api.day.app", key: value.replace(/^\/+|\/+$/g, "") };
+  try {
+    const url = new URL(/^https?:\/\//i.test(value) ? value : `https://${value}`);
+    let key = url.searchParams.get("device_key") ?? url.searchParams.get("key") ?? "";
+    if (!key) {
+      const segments = url.pathname
+        .split("/")
+        .filter(Boolean)
+        .map((segment) => decodeURIComponent(segment));
+      if (segments[0] && segments[0] !== "push") key = segments[0];
+    }
+    return { server: url.origin, key };
+  } catch {
+    return { server: "https://api.day.app", key: value };
+  }
+}
+
+function barkUrlFromToken(raw: string): string {
+  const { server, key } = parseBarkInput(raw);
+  const base = `${server.replace(/\/+$/, "")}/push`;
+  return key ? `${base}?device_key=${encodeURIComponent(key)}` : base;
+}
+
+/** Server酱 SendKey：支持裸 key 或粘贴完整推送地址 */
+function extractServerChanKey(raw: string): string {
+  const value = String(raw ?? "").trim();
+  if (!value) return "";
+  const looksUrl =
+    /^https?:\/\//i.test(value) || /^[a-z0-9.-]+\.[a-z]{2,}\//i.test(value);
+  if (looksUrl) {
+    try {
+      const url = new URL(/^https?:\/\//i.test(value) ? value : `https://${value}`);
+      const match = url.pathname.match(/\/(?:send\/)?([^/]+)\.send$/i);
+      if (match) return decodeURIComponent(match[1]);
+    } catch {
+      /* 非法地址按裸 key 处理 */
+    }
+  }
+  return value.replace(/\.send$/i, "");
+}
+
+function serverChanUrlFromToken(raw: string): string {
+  const key = extractServerChanKey(raw);
+  if (!key) return "";
+  const sc3 = /^sctp(\d+)t/i.exec(key);
+  if (sc3) {
+    return `https://${sc3[1]}.push.ft07.com/send/${encodeURIComponent(key)}.send`;
+  }
+  return `https://sctapi.ftqq.com/${encodeURIComponent(key)}.send`;
+}
+
+/** PushPlus token：支持裸 token 或粘贴完整接口地址 */
+function extractPushPlusToken(raw: string): string {
+  const value = String(raw ?? "").trim();
+  if (!value) return "";
+  const looksUrl =
+    /^https?:\/\//i.test(value) || /^[a-z0-9.-]+\.[a-z]{2,}(\/|\?|$)/i.test(value);
+  if (looksUrl) {
+    try {
+      const url = new URL(/^https?:\/\//i.test(value) ? value : `https://${value}`);
+      return url.searchParams.get("token") ?? "";
+    } catch {
+      /* 非法地址按裸 token 处理 */
+    }
+  }
+  return value;
+}
+
 /** 用固定模板 + token 拼出地址（token 里如果是一整个 URL，会先把 token 抠出来） */
 export function webhookUrlFromToken(kind: WebhookKind, rawToken: string): string {
   const value = String(rawToken ?? "").trim();
   if (!value) return "";
-  const template = kind === "generic" ? null : WEBHOOK_TEMPLATES[kind];
-  if (!template) return value; // 自定义渠道：原样当地址用
+  if (kind === "generic") return value; // 自定义渠道：原样当地址用
+  if (kind === "bark") return barkUrlFromToken(value);
+  if (kind === "serverchan") return serverChanUrlFromToken(value);
+  if (kind === "pushplus") {
+    const token = extractPushPlusToken(value);
+    const clean = token.split(/[&#?\s]/)[0] ?? "";
+    return clean ? `https://www.pushplus.plus/send?token=${encodeURIComponent(clean)}` : "";
+  }
 
+  const template = WEBHOOK_TEMPLATES[kind];
   // 用户直接粘了完整地址 / 自带参数时，先把 token 解析出来
   const token = webhookTokenFromUrl(kind, value) || value;
   // token 里混进了别的 query（很少见）：只取第一段
@@ -107,8 +194,11 @@ export function webhookUrlFromToken(kind: WebhookKind, rawToken: string): string
 export function webhookTokenFromUrl(kind: WebhookKind, rawUrl: string): string {
   const value = String(rawUrl ?? "").trim();
   if (!value) return "";
-  const template = kind === "generic" ? null : WEBHOOK_TEMPLATES[kind];
-  if (!template) return value;
+  if (kind === "generic") return value;
+  if (kind === "bark") return parseBarkInput(value).key;
+  if (kind === "serverchan") return extractServerChanKey(value);
+  if (kind === "pushplus") return extractPushPlusToken(value);
+  const template = WEBHOOK_TEMPLATES[kind];
 
   try {
     const url = new URL(/^https?:\/\//i.test(value) ? value : `https://${value}`);
@@ -131,6 +221,11 @@ export function webhookTokenFromUrl(kind: WebhookKind, rawUrl: string): string {
 export function normalizeWebhookUrl(rawValue: string, kind: WebhookKind): string {
   const value = String(rawValue ?? "").trim();
   if (!value) return "";
+  if (kind === "bark" || kind === "serverchan" || kind === "pushplus") {
+    if (/^https?:\/\//i.test(value)) return webhookUrlFromToken(kind, value);
+    if (/^[a-z0-9.-]+\.[a-z]{2,}(\/|\?|$)/i.test(value)) return webhookUrlFromToken(kind, `https://${value}`);
+    return webhookUrlFromToken(kind, value);
+  }
   // 已经是完整地址
   if (/^https?:\/\//i.test(value)) return value;
   // 少了协议头（oapi.dingtalk.com/robot/send?access_token=…）
@@ -158,7 +253,9 @@ export function maskWebhookUrl(rawUrl: string): string {
       const shown = val.length <= 8 ? "****" : `${val.slice(0, 4)}****${val.slice(-4)}`;
       return `${prefix}${shown}`;
     });
-    const path = url.pathname.replace(/\/([A-Za-z0-9_-]{8,})$/, "/****");
+    const path = url.pathname
+      .replace(/\/([^/]+?)(\.send)$/i, "/****$2")
+      .replace(/\/([A-Za-z0-9_-]{8,})$/, "/****");
     return `${url.protocol}//${url.host}${path || "/"}${masked}`;
   } catch {
     // 压根不是地址（比如只填了 token）：原样露出前 12 个字符，方便看出填错了
@@ -179,6 +276,9 @@ export function detectWebhookKind(rawUrl: string): WebhookKind {
   if (host.endsWith("dingtalk.com") || host.endsWith("dingtalkapps.com")) return "dingtalk";
   if (host.endsWith("weixin.qq.com")) return "wecom";
   if (host.endsWith("feishu.cn") || host.endsWith("larksuite.com")) return "feishu";
+  if (host.endsWith("ftqq.com") || host.endsWith("ft07.com")) return "serverchan";
+  if (host.endsWith("pushplus.plus")) return "pushplus";
+  if (host.endsWith("day.app")) return "bark";
   return "generic";
 }
 
@@ -217,36 +317,125 @@ export async function buildWebhookUrl(
   return url.toString();
 }
 
-/**
- * 卡片 → Markdown（钉钉 / 企业微信用）。
- *
- * 这两家的 markdown 是子集：钉钉支持 `###` 标题，企业微信不支持；
- * 两家都**不支持表格**，所以不用两列堆叠，改成
- *   一行加粗汇总 + 列表明细 + 列表备注
- * —— 比 `**指标**：值` 硬换行好看，也不会把备注挤成一行。
- */
-export function cardToMarkdown(card: DigestCard, options: { heading?: boolean } = {}): string {
-  const lines: string[] = [];
-  const useHeading = options.heading !== false;
-
-  lines.push(useHeading ? `### ${card.title}` : `**${card.title}**`, "");
-  if (card.summary) lines.push(`**${card.summary}**`, "");
-  // 明细与备注合成一个列表（中间空行在钉钉里会被当成两个列表，读起来断裂）
-  for (const bullet of card.bullets) lines.push(`- ${bullet}`);
-  for (const footnote of card.footnotes) lines.push(`- ${footnote}`);
-
-  return lines.join("\n").trim();
+/** 用户来源文本做最小 markdown 转义，并把换行收敛成单行 */
+export function sanitizeMarkdownInline(text: string): string {
+  return String(text ?? "")
+    .replace(/\r\n?/g, "\n")
+    .split("\n")
+    .map((line) => line.replace(/[ \t]+/g, " ").trim())
+    .filter(Boolean)
+    .join(" ")
+    .replace(/([\\`*_~\[\]()#>])/g, "\\$1");
 }
 
-/** 飞书交互卡片（两列 fields 是最接近表格的排版，且稳定支持） */
-export function cardToFeishu(card: DigestCard): Record<string, unknown> {
+function quoteMarkdownLines(text: string): string[] {
+  return String(text ?? "")
+    .replace(/\r\n?/g, "\n")
+    .split("\n")
+    .map((line) => sanitizeMarkdownInline(line))
+    .filter(Boolean);
+}
+
+/** 按 UTF-8 字节截断（企微 markdown.content 上限 4096 字节） */
+function clipUtf8Bytes(text: string, maxBytes: number): string {
+  const encoder = new TextEncoder();
+  if (encoder.encode(text).length <= maxBytes) return text;
+  const suffix = "…";
+  const budget = maxBytes - encoder.encode(suffix).length;
+  let out = "";
+  let bytes = 0;
+  for (const char of text) {
+    const size = encoder.encode(char).length;
+    if (bytes + size > budget) break;
+    out += char;
+    bytes += size;
+  }
+  return `${out.trimEnd()}${suffix}`;
+}
+
+/** 仅正文（不含标题）：给 Server酱 / PushPlus / Bark 的 markdown 正文复用 */
+export function cardToMarkdownBody(card: DigestCard): string {
+  const lines: string[] = [];
+  if (card.summary) lines.push(`**${sanitizeMarkdownInline(card.summary)}**`);
+  for (const bullet of card.bullets) lines.push(`- ${sanitizeMarkdownInline(bullet)}`);
+  if (card.quote) for (const line of quoteMarkdownLines(card.quote)) lines.push(`> ${line}`);
+  for (const footnote of card.footnotes) lines.push(`- ${sanitizeMarkdownInline(footnote)}`);
+  return lines.join("\n");
+}
+
+function sliceChars(text: string, max: number): string {
+  const chars = Array.from(String(text ?? ""));
+  return chars.length > max ? chars.slice(0, max).join("") : chars.join("");
+}
+
+/** 标题类单行字段：换行收敛为空格后按字符截断 */
+function clipSingleLine(text: string, max: number): string {
+  return sliceChars(String(text ?? "").replace(/\s+/g, " ").trim(), max);
+}
+
+/** 钉钉 markdown：### 标题 + 加粗摘要 + 列表明细 + 引用块（不支持表格/颜色） */
+export function cardToDingtalkMarkdown(card: DigestCard): string {
+  const lines: string[] = [`### ${sanitizeMarkdownInline(card.title)}`];
+  if (card.summary) lines.push("", `**${sanitizeMarkdownInline(card.summary)}**`);
+  if (card.bullets.length) {
+    lines.push("");
+    for (const bullet of card.bullets) lines.push(`- ${sanitizeMarkdownInline(bullet)}`);
+  }
+  if (card.quote) {
+    lines.push("");
+    for (const line of quoteMarkdownLines(card.quote)) lines.push(`> ${line}`);
+  }
+  if (card.footnotes.length) {
+    lines.push("");
+    for (const footnote of card.footnotes) lines.push(`- ${sanitizeMarkdownInline(footnote)}`);
+  }
+  return lines.join("\n");
+}
+
+/** 企业微信 markdown：标题用 <font color> 区分语气，列表用 • 手工模拟（传统 markdown 不支持列表语法） */
+export function cardToWecomMarkdown(card: DigestCard, tone: NotifyTone = "info"): string {
+  const color = tone === "danger" || tone === "warning" ? "warning" : tone === "success" ? "info" : "comment";
+  const lines: string[] = [`<font color="${color}">${sanitizeMarkdownInline(card.title)}</font>`];
+  if (card.summary) lines.push("", `**${sanitizeMarkdownInline(card.summary)}**`);
+  if (card.bullets.length) {
+    lines.push("");
+    for (const bullet of card.bullets) lines.push(`• ${sanitizeMarkdownInline(bullet)}`);
+  }
+  if (card.quote) {
+    lines.push("");
+    for (const line of quoteMarkdownLines(card.quote)) lines.push(`> ${line}`);
+  }
+  if (card.footnotes.length) {
+    lines.push("");
+    for (const footnote of card.footnotes) lines.push(`• ${sanitizeMarkdownInline(footnote)}`);
+  }
+  return clipUtf8Bytes(lines.join("\n"), 4096);
+}
+
+/** 飞书交互卡片（JSON 1.0）：header 颜色按 tone 选，fields 放关键字段 */
+export function cardToFeishu(card: DigestCard, tone: NotifyTone = "info"): Record<string, unknown> {
+  const templates: Record<NotifyTone, string> = {
+    danger: "red",
+    warning: "orange",
+    success: "green",
+    info: "blue",
+  };
   const elements: unknown[] = [];
+  if (card.summary) {
+    elements.push({
+      tag: "div",
+      text: { tag: "lark_md", content: `**${sanitizeMarkdownInline(card.summary)}**` },
+    });
+  }
   if (card.rows.length) {
     elements.push({
       tag: "div",
       fields: card.rows.map((row) => ({
         is_short: true,
-        text: { tag: "lark_md", content: `**${row.label}**\n${row.value}` },
+        text: {
+          tag: "lark_md",
+          content: `**${sanitizeMarkdownInline(row.label)}**\n${sanitizeMarkdownInline(row.value)}`,
+        },
       })),
     });
   }
@@ -254,16 +443,36 @@ export function cardToFeishu(card: DigestCard): Record<string, unknown> {
     if (elements.length) elements.push({ tag: "hr" });
     elements.push({
       tag: "div",
-      text: { tag: "lark_md", content: `**明细**\n${card.bullets.map((item) => `- ${item}`).join("\n")}` },
+      text: {
+        tag: "lark_md",
+        content: `**明细**\n${card.bullets.map((item) => `- ${sanitizeMarkdownInline(item)}`).join("\n")}`,
+      },
+    });
+  }
+  if (card.quote) {
+    elements.push({
+      tag: "div",
+      text: {
+        tag: "lark_md",
+        content: `**引用**\n${quoteMarkdownLines(card.quote).join("\n")}`,
+      },
     });
   }
   if (card.footnotes.length) {
-    elements.push({ tag: "note", elements: [{ tag: "lark_md", content: card.footnotes.join(" · ") }] });
+    elements.push({
+      tag: "note",
+      elements: [
+        {
+          tag: "lark_md",
+          content: card.footnotes.map((line) => sanitizeMarkdownInline(line)).join(" · "),
+        },
+      ],
+    });
   }
   return {
     config: { wide_screen_mode: true },
     header: {
-      template: card.title.includes("周报") ? "indigo" : "blue",
+      template: templates[tone],
       title: { tag: "plain_text", content: card.title },
     },
     elements,
@@ -271,42 +480,69 @@ export function cardToFeishu(card: DigestCard): Record<string, unknown> {
 }
 
 /** 各平台的包体 */
-export function buildWebhookBody(kind: WebhookKind, message: WebhookMessage): string {
+export function buildWebhookBody(
+  kind: WebhookKind,
+  message: WebhookMessage,
+  options: { url?: string } = {},
+): string {
   const content = message.title ? `${message.title}\n${message.text}` : message.text;
-  const card = message.card;
+  // 所有事件在三家 IM 都走卡片排版；调用方没给 card 时按标题/正文拼一张最小卡片
+  const card = message.card ?? simpleContent(message.title, message.text).card;
+  const tone = message.tone ?? "info";
 
-  if (card) {
-    if (kind === "dingtalk") {
-      return JSON.stringify({
-        msgtype: "markdown",
-        markdown: { title: card.title, text: cardToMarkdown(card, { heading: true }) },
-        at: { isAtAll: false },
-      });
-    }
-    if (kind === "wecom") {
-      // 企业微信的 markdown 不支持 `###` 标题
-      return JSON.stringify({ msgtype: "markdown", markdown: { content: cardToMarkdown(card, { heading: false }) } });
-    }
-    if (kind === "feishu") {
-      return JSON.stringify({ msg_type: "interactive", card: cardToFeishu(card) });
-    }
+  if (kind === "bark") {
+    const { key } = parseBarkInput(options.url ?? "");
+    const markdown = clipUtf8Bytes(cardToMarkdownBody(card), 2800);
+    const level = tone === "danger" || tone === "warning" ? "timeSensitive" : "active";
+    return JSON.stringify({
+      device_key: key,
+      title: clipSingleLine(card.title, 100),
+      body: clipSingleLine(card.summary ?? card.title, 200),
+      ...(markdown ? { markdown } : {}),
+      group: "签到系统",
+      level,
+    });
+  }
+  if (kind === "serverchan") {
+    const title = clipSingleLine(card.title, 32);
+    const desp = cardToMarkdownBody(card);
+    return new URLSearchParams({ title, desp }).toString();
+  }
+  if (kind === "pushplus") {
+    const token = extractPushPlusToken(options.url ?? "");
+    return JSON.stringify({
+      token,
+      title: clipSingleLine(card.title, 100),
+      content: sliceChars(cardToMarkdownBody(card), 20_000),
+      template: "markdown",
+    });
+  }
+  if (kind === "dingtalk") {
+    return JSON.stringify({
+      msgtype: "markdown",
+      markdown: { title: card.title, text: cardToDingtalkMarkdown(card) },
+      at: { isAtAll: false },
+    });
+  }
+  if (kind === "wecom") {
+    return JSON.stringify({ msgtype: "markdown", markdown: { content: cardToWecomMarkdown(card, tone) } });
+  }
+  if (kind === "feishu") {
+    return JSON.stringify({ msg_type: "interactive", card: cardToFeishu(card, tone) });
   }
 
   switch (kind) {
-    case "dingtalk":
-      return JSON.stringify({ msgtype: "text", text: { content }, at: { isAtAll: false } });
-    case "wecom":
-      return JSON.stringify({ msgtype: "text", text: { content } });
-    case "feishu":
-      return JSON.stringify({ msg_type: "text", content: { text: content } });
     default:
-      // 通用：保持原有字段（自建服务可能已经在用），再加一个拼好的 text 方便直接展示
+      // 通用 JSON：保留既有字段（自建服务可能已经在用），新增 event / tone / 结构化 card
       return JSON.stringify({
         taskId: message.taskId ?? null,
         taskName: message.taskName ?? null,
         ok: message.ok ?? true,
+        event: message.event ?? null,
+        tone,
         message: message.text,
         text: content,
+        card,
         at: message.at,
       });
   }
@@ -320,10 +556,13 @@ export async function buildWebhookPayload(
 ): Promise<WebhookPayload> {
   const kind = options.kind ?? detectWebhookKind(rawUrl);
   const timestamp = options.now ?? Date.now();
+  const url = await buildWebhookUrl(rawUrl, secret, timestamp, kind);
   return {
     kind,
-    url: await buildWebhookUrl(rawUrl, secret, timestamp, kind),
-    body: buildWebhookBody(kind, message),
+    url,
+    body: buildWebhookBody(kind, message, { url }),
+    contentType:
+      kind === "serverchan" ? "application/x-www-form-urlencoded; charset=utf-8" : "application/json",
   };
 }
 
@@ -337,9 +576,37 @@ export interface WebhookResult {
  * 钉钉 / 企业微信 / 飞书 都用 HTTP 200 + 业务错误码，必须读 body。
  */
 export function parseWebhookResult(kind: WebhookKind, status: number, rawBody: string): WebhookResult {
-  if (status < 200 || status >= 300) return { ok: false, error: `HTTP ${status}` };
-
   const body = rawBody.trim();
+  if (kind === "bark" || kind === "serverchan" || kind === "pushplus") {
+    if (status !== 200) return { ok: false, error: `HTTP ${status}` };
+    if (!body) return { ok: false, error: "响应为空" };
+    let parsed: unknown = null;
+    try {
+      parsed = JSON.parse(body);
+    } catch {
+      return { ok: false, error: "响应格式异常" };
+    }
+    if (!parsed || typeof parsed !== "object") return { ok: false, error: "响应格式异常" };
+    const record = parsed as Record<string, unknown>;
+    if (kind === "bark") {
+      const code = record.code;
+      if (code !== undefined && code !== null && Number(code) === 200) return { ok: true };
+      return { ok: false, error: `${code ?? "?"}：${String(record.message ?? record.msg ?? "未知错误")}` };
+    }
+    if (kind === "serverchan") {
+      const code = record.code;
+      if (code !== undefined && code !== null && Number(code) === 0) return { ok: true };
+      return { ok: false, error: `${code ?? "?"}：${String(record.message ?? record.msg ?? "未知错误")}` };
+    }
+    const code = record.code;
+    if (code !== undefined && code !== null && Number(code) === 200) return { ok: true };
+    const msg = String(record.msg ?? record.message ?? "未知错误");
+    const dataText = typeof record.data === "string" ? record.data.trim() : "";
+    const detail = dataText && dataText !== msg ? `${msg}（${dataText}）` : msg;
+    return { ok: false, error: `${code ?? "?"}：${detail}` };
+  }
+
+  if (status < 200 || status >= 300) return { ok: false, error: `HTTP ${status}` };
   if (!body) return { ok: true };
 
   let data: unknown = null;

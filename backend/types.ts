@@ -219,7 +219,17 @@ export interface TaskTemplate {
   command: string;
 }
 
-export type WebhookKind = "generic" | "dingtalk" | "wecom" | "feishu";
+export const WEBHOOK_KINDS = [
+  "dingtalk",
+  "wecom",
+  "feishu",
+  "bark",
+  "serverchan",
+  "pushplus",
+  "generic",
+] as const;
+
+export type WebhookKind = (typeof WEBHOOK_KINDS)[number];
 
 export type { NotifyEventId } from "./notify/events";
 import type { NotifyEventId } from "./notify/events";

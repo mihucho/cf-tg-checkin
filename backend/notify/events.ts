@@ -24,10 +24,14 @@ export const NOTIFY_EVENT_IDS = [
 
 export type NotifyEventId = (typeof NOTIFY_EVENT_IDS)[number];
 
+/** 通知语气级别：各渠道据此选择标题颜色 / 卡片模板 */
+export type NotifyTone = "danger" | "warning" | "success" | "info";
+
 export interface NotifyEventMeta {
   id: NotifyEventId;
   label: string;
   hint: string;
+  tone: NotifyTone;
   /** 默认为开：用户不改设置也能收到最关键的那几条 */
   defaultOn?: boolean;
   /** 会被节流成「同类 1 小时内最多一条」 */
@@ -41,6 +45,7 @@ export interface NotifyEventMeta {
 export const NOTIFY_EVENTS: NotifyEventMeta[] = [
   {
     id: "run_failed",
+    tone: "danger",
     label: "执行失败",
     hint: "某个任务跑失败了（同一任务 1 小时内最多一条）",
     defaultOn: true,
@@ -49,6 +54,7 @@ export const NOTIFY_EVENTS: NotifyEventMeta[] = [
   },
   {
     id: "auto_paused",
+    tone: "danger",
     label: "连续失败自动暂停",
     hint: "连续失败达到阈值、任务被自动停用时",
     defaultOn: true,
@@ -56,11 +62,13 @@ export const NOTIFY_EVENTS: NotifyEventMeta[] = [
   },
   {
     id: "run_recovered",
+    tone: "success",
     label: "失败后恢复",
     hint: "之前连续失败、这次终于成功时（只在恢复那一次发）",
   },
   {
     id: "session_expired",
+    tone: "danger",
     label: "会话过期",
     hint: "Telegram 登录失效，需要到「账号」页重新登录",
     defaultOn: true,
@@ -69,6 +77,7 @@ export const NOTIFY_EVENTS: NotifyEventMeta[] = [
   },
   {
     id: "connection_error",
+    tone: "danger",
     label: "连接异常",
     hint: "连不上 Telegram（网络/机房问题），整批任务都没跑成",
     defaultOn: true,
@@ -77,6 +86,7 @@ export const NOTIFY_EVENTS: NotifyEventMeta[] = [
   },
   {
     id: "login_failed",
+    tone: "danger",
     label: "登录失败",
     hint: "有人多次输错管理界面口令（被临时锁定时提醒，1 小时最多一次）",
     throttled: true,
@@ -84,22 +94,26 @@ export const NOTIFY_EVENTS: NotifyEventMeta[] = [
   },
   {
     id: "run_success",
+    tone: "success",
     label: "执行成功",
     hint: "每次任务成功都提醒（任务多的话会很吵，默认关闭）",
   },
   {
     id: "daily_digest",
+    tone: "info",
     label: "日报",
     hint: "每天固定时间汇总当天成功/失败次数与失败任务",
     defaultOn: true,
   },
   {
     id: "weekly_digest",
+    tone: "info",
     label: "周报",
     hint: "每周固定时间：本周 vs 上周对比 + 失败最多的任务",
   },
   {
     id: "storage_warning",
+    tone: "danger",
     label: "存储告警",
     hint: "Durable Object 存储用量超过设定阈值时提醒（每天最多一次）",
     throttled: true,
@@ -108,6 +122,7 @@ export const NOTIFY_EVENTS: NotifyEventMeta[] = [
   },
   {
     id: "success_rate_low",
+    tone: "danger",
     label: "成功率告警",
     hint: "某任务最近 7 天成功率低于阈值时提醒（每个任务每天最多一条）",
     throttled: true,
@@ -116,12 +131,14 @@ export const NOTIFY_EVENTS: NotifyEventMeta[] = [
   },
   {
     id: "metric_changed",
+    tone: "warning",
     label: "指标变化",
     hint: "提取规则开启变化告警且数值变化时提醒（同一规则 1 小时最多一条）",
     throttled: true,
   },
   {
     id: "metric_threshold",
+    tone: "danger",
     label: "指标阈值告警",
     hint: "提取数值超过上限或低于下限时提醒（同一规则 1 小时最多一条）",
     throttled: true,
@@ -129,6 +146,7 @@ export const NOTIFY_EVENTS: NotifyEventMeta[] = [
   },
   {
     id: "monitor_hit",
+    tone: "info",
     label: "监控命中",
     hint: "关键词监控命中并转发时提醒（同一监控 1 小时最多一条）",
     defaultOn: true,
@@ -154,6 +172,11 @@ export function normalizeNotifyEvents(value: unknown): NotifyEventId[] {
 
 export function notifyEventMeta(id: NotifyEventId): NotifyEventMeta {
   return NOTIFY_EVENTS.find((item) => item.id === id) ?? NOTIFY_EVENTS[0];
+}
+
+/** 事件对应的语气级别（单一来源） */
+export function notifyEventTone(id: NotifyEventId): NotifyTone {
+  return notifyEventMeta(id).tone;
 }
 
 /** 某个事件是否需要在推送前做「同类节流」 */

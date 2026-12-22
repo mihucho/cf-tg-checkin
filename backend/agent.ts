@@ -11,6 +11,7 @@ import { password as PasswordModule } from "teleproto";
 import type { TelegramClient } from "teleproto";
 import bigInt from "big-integer";
 import { Store } from "./db";
+import { WEBHOOK_KINDS } from "./types";
 import type {
   AccountInfo,
   AgentState,
@@ -40,20 +41,38 @@ import {
   shouldSendWeeklyDigest,
   topFailingTasks,
   weekStart,
+  type DigestMetricItem,
+  type DigestMetricsSummary,
+  type DigestMonitorSummary,
 } from "./notify/digest";
-import { describeLowRate, pickLowRateTasks, taskRates } from "./notify/rate";
+import { pickLowRateTasks, taskRates } from "./notify/rate";
 import { buildTestMessage } from "./notify/test";
 import {
-  failureNoticeText,
+  buildAutoPausedContent,
+  buildConnectionProblemContent,
+  buildLoginFailedContent,
+  buildRunFailedContent,
+  buildRunRecoveredContent,
+  buildRunSuccessContent,
+  buildStorageWarningContent,
+  buildSuccessRateLowContent,
+  finalizeNotifyContent,
+  formatBytes,
+  renderTelegramText,
+  simpleContent,
+  type NotifyContent,
+} from "./notify/content";
+import {
   NOTIFY_EVENTS,
   isFailureEvent,
   isNotifyEventId,
   isThrottleActive,
   isThrottledEvent,
   normalizeNotifyEvents,
+  notifyEventTone,
   notifyThrottleKey,
 } from "./notify/events";
-import type { NotifyEventId } from "./notify/events";
+import type { NotifyEventId, NotifyTone } from "./notify/events";
 import {
   WEBHOOK_TEMPLATES,
   buildWebhookPayload,
@@ -110,6 +129,7 @@ import {
   MAX_EXTRACT_INPUT,
   extractRuleFromReplies,
   extractRulesHaveAuxiliary,
+  formatMetricValue,
   groupMetricsByTarget,
   metricPruneDeadline,
   nextMetricMaintenanceAt,
@@ -340,18 +360,6 @@ const PEER_KIND_TEXT: Record<string, string> = {
 };
 
 /** 字节数转人话（存储告警用） */
-function formatBytes(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
-  const units = ["B", "KB", "MB", "GB"];
-  let value = bytes;
-  let unit = 0;
-  while (value >= 1024 && unit < units.length - 1) {
-    value /= 1024;
-    unit += 1;
-  }
-  return `${value.toFixed(value < 10 && unit > 0 ? 1 : 0)} ${units[unit]}`;
-}
-
 /** 按消息 id 去重（分批拉取时相邻批次可能重叠） */
 function dedupeById<T extends { id: number }>(items: T[]): T[] {
   const seen = new Map<number, T>();
@@ -511,7 +519,7 @@ export class TgAgent implements DurableObject {
           // 明确清空过就别再自动回填
           this.store.setKv("adminId:autoFilled", "1");
         }
-        // 固定渠道（钉钉/企微/飞书）只提交 token，地址由模板生成；空值与脱敏值表示保持不变。
+        // 固定渠道只提交 token，地址由渠道规则生成；空值与脱敏值表示保持不变。
         if (notifyWebhookToken !== undefined) {
           const token = usableWebhookToken(notifyWebhookToken);
           if (token) {
@@ -1665,7 +1673,7 @@ export class TgAgent implements DurableObject {
             result.telegram = { ok: false };
             try {
               await this.withClient((client) =>
-                this.sendControlMessage(client, "me", `${sample.title}\n${sample.text}`),
+                this.sendControlMessage(client, "me", renderTelegramText(sample)),
               );
               result.telegram = { ok: true };
             } catch (error) {
@@ -1685,6 +1693,8 @@ export class TgAgent implements DurableObject {
               title: sample.title,
               text: sample.text,
               card: sample.card,
+              tone: sample.tone,
+              event: "notify_test",
             });
             result.webhook = {
               ok: sent.ok,
@@ -1705,10 +1715,14 @@ export class TgAgent implements DurableObject {
         if (request.headers.get("x-internal-call") !== "notify") return jsonError("仅限内部调用", 403);
         const body = await readJson<{ type?: string; detail?: string }>(request);
         if (!isNotifyEventId(body.type)) return jsonError("未知通知类型", 400);
-        await this.notifyEvent(null, body.type, {
-          title: body.type === "login_failed" ? "🔒 管理界面登录被暂时锁定" : "通知",
-          text: String(body.detail ?? "").slice(0, 300),
-        });
+        const detail = String(body.detail ?? "").slice(0, 300);
+        await this.notifyEvent(
+          null,
+          body.type,
+          body.type === "login_failed"
+            ? buildLoginFailedContent(detail)
+            : simpleContent("通知", detail, notifyEventTone(body.type)),
+        );
         return json({ ok: true });
       }
 
@@ -2025,6 +2039,142 @@ export class TgAgent implements DurableObject {
     this.store.deleteKv(`notify:${kind}:lastFailMessage`);
   }
 
+  /** 给日报/周报拼指标摘要条目（按任务 + 目标 + 规则取最新值，可带上周对比） */
+  private digestMetricItems(
+    currentPoints: MetricPoint[],
+    previousPoints: MetricPoint[],
+    tasks: Task[],
+    includePrevious: boolean,
+  ): DigestMetricItem[] {
+    const taskMap = new Map(tasks.map((task) => [task.id, task]));
+    const keyOf = (point: MetricPoint) => `${point.taskId}:${point.targetKey}:${point.ruleId}`;
+    const latest = new Map<string, MetricPoint>();
+    for (const point of currentPoints) latest.set(keyOf(point), point);
+    const previous = new Map<string, MetricPoint>();
+    for (const point of previousPoints) previous.set(keyOf(point), point);
+    const formatValue = (point: MetricPoint, task: Task | undefined): string => {
+      const rule = task?.extractRules?.find((item) => item.id === point.ruleId);
+      if (rule) return formatMetricValue(rule, point);
+      if (point.valueNum !== null) return String(roundMetric(point.valueNum));
+      return point.valueText ?? "—";
+    };
+    const items = [...latest.entries()]
+      .map(([key, point]) => {
+        const task = taskMap.get(point.taskId);
+        const rule = task?.extractRules?.find((item) => item.id === point.ruleId);
+        const targetLabel =
+          task && task.targets && task.targets.length > 1
+            ? this.metricTargetLabel(task, point.targetKey)
+            : null;
+        let previousText: string | null = null;
+        let changeText: string | null = null;
+        if (includePrevious) {
+          const prev = previous.get(key);
+          if (prev) {
+            const prevTask = taskMap.get(prev.taskId);
+            previousText = formatValue(prev, prevTask);
+            if (point.valueNum !== null && prev.valueNum !== null) {
+              const delta = roundMetric(point.valueNum - prev.valueNum);
+              const unitSuffix = rule?.unit ? ` ${rule.unit}` : "";
+              changeText = `${delta > 0 ? "+" : ""}${delta}${unitSuffix}`;
+            }
+          }
+        }
+        return {
+          at: point.at,
+          item: {
+            taskId: point.taskId,
+            taskName: task?.name ?? `任务 #${point.taskId}`,
+            ruleId: point.ruleId,
+            ruleName: rule?.name ?? point.ruleName,
+            ...(targetLabel ? { targetLabel } : {}),
+            value: formatValue(point, task),
+            ...(previousText ? { previous: previousText } : {}),
+            ...(changeText ? { change: changeText } : {}),
+          } satisfies DigestMetricItem,
+        };
+      })
+      .sort((a, b) => b.at - a.at)
+      .map((entry) => entry.item);
+    return items;
+  }
+
+  /** 当天指标提取/告警摘要；无数据返回 undefined（日报整段省略） */
+  private dailyDigestMetrics(now: number, dayStart: number, tasks: Task[]): DigestMetricsSummary | undefined {
+    const points = this.store.listMetrics({ since: dayStart, until: now + 1, limit: 5000 });
+    const alerts = this.store.countMetricAlertLogsSince(dayStart);
+    if (!points.length && !alerts) return undefined;
+    return {
+      count: points.length,
+      alerts,
+      items: points.length ? this.digestMetricItems(points, [], tasks, false) : [],
+    };
+  }
+
+  /** 当天监控命中摘要；无命中返回 undefined（日报整段省略） */
+  private dailyDigestMonitors(now: number, dayStart: number): DigestMonitorSummary | undefined {
+    const monitors = this.store.listMonitors();
+    if (!monitors.length) return undefined;
+    let hits = 0;
+    let forwarded = 0;
+    const top: DigestMonitorSummary["top"] = [];
+    for (const monitor of monitors) {
+      const h = this.store.countMonitorHitsBetween(monitor.id, dayStart, now + 1);
+      const f = this.store.countMonitorForwardedBetween(monitor.id, dayStart, now + 1);
+      hits += h;
+      forwarded += f;
+      if (h > 0) top.push({ name: monitor.name, hits: h });
+    }
+    if (!hits) return undefined;
+    top.sort((a, b) => b.hits - a.hits || a.name.localeCompare(b.name));
+    return { hits, forwarded, unforwarded: Math.max(0, hits - forwarded), top };
+  }
+
+  /** 本周指标摘要（带上周最新值对比）；本周无记录返回 undefined */
+  private weeklyDigestMetrics(
+    now: number,
+    thisWeek: number,
+    lastWeek: number,
+    tasks: Task[],
+  ): DigestMetricsSummary | undefined {
+    const current = this.store.listMetrics({ since: thisWeek, until: now + 1, limit: 5000 });
+    if (!current.length) return undefined;
+    const previous = this.store.listMetrics({ since: lastWeek, until: thisWeek - 1, limit: 5000 });
+    return {
+      count: current.length,
+      items: this.digestMetricItems(current, previous, tasks, true),
+    };
+  }
+
+  /** 本周监控命中/转发摘要（带上周对比）；两周都无命中返回 undefined */
+  private weeklyDigestMonitors(
+    now: number,
+    thisWeek: number,
+    lastWeek: number,
+  ): DigestMonitorSummary | undefined {
+    const monitors = this.store.listMonitors();
+    if (!monitors.length) return undefined;
+    let hits = 0;
+    let forwarded = 0;
+    let previousHits = 0;
+    let previousForwarded = 0;
+    const top: DigestMonitorSummary["top"] = [];
+    for (const monitor of monitors) {
+      const h = this.store.countMonitorHitsBetween(monitor.id, thisWeek, now + 1);
+      const f = this.store.countMonitorForwardedBetween(monitor.id, thisWeek, now + 1);
+      const ph = this.store.countMonitorHitsBetween(monitor.id, lastWeek, thisWeek);
+      const pf = this.store.countMonitorForwardedBetween(monitor.id, lastWeek, thisWeek);
+      hits += h;
+      forwarded += f;
+      previousHits += ph;
+      previousForwarded += pf;
+      if (h > 0) top.push({ name: monitor.name, hits: h, previousHits: ph });
+    }
+    if (!hits && !previousHits) return undefined;
+    top.sort((a, b) => b.hits - a.hits || a.name.localeCompare(b.name));
+    return { hits, forwarded, previousHits, previousForwarded, top };
+  }
+
   /**
    * 到点就发当天日报：统计来自事件计数，失败任务名来自日志。
    * 用 kv 里的 lastSentAt 保证一天只发一次（alarm 可能一小时内被唤醒很多次）。
@@ -2076,6 +2226,8 @@ export class TgAgent implements DurableObject {
           enabledTasks: counts.enabled,
           nextRunAt: this.earliestUpcomingRunAt(),
           lastMessage: tasks.find((task) => task.lastMessage)?.lastMessage ?? null,
+          metrics: this.dailyDigestMetrics(now, dayStart, tasks),
+          monitors: this.dailyDigestMonitors(now, dayStart),
         },
         { timezone: settings.timezone ?? 8, now },
       );
@@ -2089,7 +2241,7 @@ export class TgAgent implements DurableObject {
               this.sendControlMessage(
                 withDeadlineClient(client, deadline),
                 "me",
-                `${content.title}\n${content.text}`,
+                renderTelegramText(content),
               ),
             { deadline },
           );
@@ -2102,7 +2254,13 @@ export class TgAgent implements DurableObject {
       if (deadline - Date.now() >= MIN_RPC_BUDGET_MS) {
         webhook = await this.sendWebhook(
           settings,
-          { title: content.title, text: content.text, card: content.card },
+          {
+            title: content.title,
+            text: content.text,
+            card: content.card,
+            tone: content.tone,
+            event: "daily_digest",
+          },
           deadline,
         );
       } else if (!delivered) {
@@ -2189,6 +2347,8 @@ export class TgAgent implements DurableObject {
           totalTasks: counts.total,
           enabledTasks: counts.enabled,
           nextRunAt: this.earliestUpcomingRunAt(),
+          metrics: this.weeklyDigestMetrics(now, thisWeek, lastWeek, tasks),
+          monitors: this.weeklyDigestMonitors(now, thisWeek, lastWeek),
         },
         { timezone: tz, now },
       );
@@ -2201,7 +2361,7 @@ export class TgAgent implements DurableObject {
               this.sendControlMessage(
                 withDeadlineClient(client, deadline),
                 "me",
-                `${content.title}\n${content.text}`,
+                renderTelegramText(content),
               ),
             { deadline },
           );
@@ -2214,7 +2374,13 @@ export class TgAgent implements DurableObject {
       if (deadline - Date.now() >= MIN_RPC_BUDGET_MS) {
         webhook = await this.sendWebhook(
           settings,
-          { title: content.title, text: content.text, card: content.card },
+          {
+            title: content.title,
+            text: content.text,
+            card: content.card,
+            tone: content.tone,
+            event: "weekly_digest",
+          },
           deadline,
         );
       } else if (!delivered) {
@@ -2273,12 +2439,14 @@ export class TgAgent implements DurableObject {
     await this.notifyEvent(
       null,
       "storage_warning",
-      {
-        title: "💾 存储用量偏高",
-        text:
-          `已用 ${formatBytes(usage.bytes)}（约 ${usage.percent}%，阈值 ${threshold}%）。\n` +
-          "可以先清空日志，或减少任务数量；长期偏高说明该换更大额度了。",
-      },
+      buildStorageWarningContent({
+        bytes: usage.bytes,
+        percent: usage.percent,
+        threshold,
+        logCount: this.store.countLogs(),
+        taskCount: this.store.listTasks().length,
+        monitorCount: this.store.countMonitors(),
+      }),
       { deadline },
     );
   }
@@ -2306,8 +2474,15 @@ export class TgAgent implements DurableObject {
         null,
         "success_rate_low",
         {
-          title: `📉 任务「${item.name}」成功率偏低`,
-          text: describeLowRate(item, { threshold, windowDays }),
+          ...buildSuccessRateLowContent({
+            taskName: item.name,
+            taskId: item.taskId,
+            rate: item,
+            threshold,
+            windowDays,
+            nextRunAt: this.upcomingRunAt(task),
+            timezone: settings.timezone,
+          }),
           task,
         },
         { deadline },
@@ -2676,7 +2851,7 @@ export class TgAgent implements DurableObject {
         detail: logs.join("\n") || null,
       });
       // 连不上 / 会话过期会导致整批任务都跑不了，单独推一条
-      await this.notifyConnectionProblem(null, failure, tickDeadline);
+      await this.notifyConnectionProblem(null, failure, tickDeadline, { affectedCount: dueEntries.length });
       }
     }
 
@@ -3449,7 +3624,7 @@ export class TgAgent implements DurableObject {
         this.notifyEvent(
           bounded,
           "monitor_hit",
-          { title: payload.title, text: payload.text, task: null },
+          { title: payload.title, text: payload.text, card: payload.card, tone: payload.tone, task: null },
           {
             subjectKey: options.subjectKey,
             force: options.force,
@@ -4840,7 +5015,7 @@ export class TgAgent implements DurableObject {
       const message = errorMessage(error);
       const stillExists = tasks.filter((task) => this.store.getTask(task.id) !== null);
       // 这时还没进到 runSingleTask，通知得在这里发，否则「手动执行失败」永远不通知
-      if (stillExists.length) await this.notifyConnectionProblem(null, message);
+      if (stillExists.length) await this.notifyConnectionProblem(null, message, undefined, { affectedCount: stillExists.length });
       return tasks.map((task) => {
         const source: LogSource = options.manual ? "manual" : "auto";
         if (!this.store.getTask(task.id)) {
@@ -5028,6 +5203,11 @@ export class TgAgent implements DurableObject {
     let failedReply: string | null = null;
     let sideEffectHint = false;
     let log: LogEntry;
+    const targetLabelOf = (target: Target) =>
+      target.username ? `@${target.username}` : target.title || target.id;
+    const noticeTargets = task.targets && task.targets.length > 1 ? task.targets : [task.target];
+    const totalTargets = noticeTargets.length;
+    let failedTargets = noticeTargets.map(targetLabelOf);
 
     /**
      * 失败后按结构化结果决定是否安排重试。
@@ -5224,6 +5404,11 @@ export class TgAgent implements DurableObject {
       const ok = passed === targets.length;
       if (!ok) {
         failedReply = outcomes.find((item) => !item.outcome.ok)?.outcome.replyFullText ?? null;
+        failedTargets = outcomes
+          .filter((item) => !item.outcome.ok)
+          .map((item) => targetLabelOf(item.target));
+      } else {
+        failedTargets = [];
       }
       const outcome = {
         ok,
@@ -5372,6 +5557,15 @@ export class TgAgent implements DurableObject {
     // 连续失败到阈值 → 自动暂停（避免天天失败还一直跑）
     const streak = this.store.failStreakOf(task.id);
     const taskNotifyOptions = options.deadline !== undefined ? { deadline: options.deadline } : {};
+    /** 通知里展示的下次执行时间：按实际收尾会写入的 nextRunAt 预估 */
+    const nextRunAtForNotice = (): number | null => {
+      const fresh = this.store.getTask(task.id);
+      if (!fresh || !fresh.enabled || fresh.schedule.kind === "once") return null;
+      const wasDue = task.nextRunAt !== null && task.nextRunAt <= Date.now();
+      if (options.manual && !wasDue) return fresh.nextRunAt;
+      return computeNextRun(fresh.schedule, Date.now(), settings.timezone, { afterExecution: true });
+    };
+    const durationMs = log?.durationMs ?? Date.now() - startedAt;
     if (log && !log.ok && shouldAutoPause(streak)) {
       this.store.updateTask(task.id, { enabled: false, nextRunAt: null }, Date.now());
       this.store.addLog({
@@ -5388,8 +5582,12 @@ export class TgAgent implements DurableObject {
         client,
         "auto_paused",
         {
-          title: `⏸ 任务「${task.name}」已自动暂停`,
-          text: `连续失败 ${streak} 次，已停用该任务。\n原因：${(log.message || "执行失败").slice(0, 200)}`,
+          ...buildAutoPausedContent({
+            taskName: task.name,
+            taskId: task.id,
+            streak,
+            reason: log.message || "执行失败",
+          }),
           task,
         },
         taskNotifyOptions,
@@ -5399,7 +5597,10 @@ export class TgAgent implements DurableObject {
       const type = this.classifyRunFailure(reason);
       // 连接/会话类错误不按「任务失败」发，避免每个任务各发一条
       if (type === "connection_error" || type === "session_expired") {
-        await this.notifyConnectionProblem(client, reason, options.deadline);
+        await this.notifyConnectionProblem(client, reason, options.deadline, {
+          taskName: task.name,
+          affectedCount: 1,
+        });
       } else {
         // 链式重试的失败绕过 1 小时节流：第一轮失败已占用节流窗口，
         // 不强发的话用户收不到「重试也没救回来」的信号
@@ -5407,10 +5608,19 @@ export class TgAgent implements DurableObject {
           client,
           "run_failed",
           {
-            title: options.retry
-              ? `⚠️ 任务「${task.name}」自动重试后仍失败`
-              : `⚠️ 任务「${task.name}」执行失败`,
-            text: failureNoticeText(reason, failedReply),
+            ...buildRunFailedContent({
+              taskName: task.name,
+              taskId: task.id,
+              failedTargets,
+              totalTargets,
+              reason,
+              reply: failedReply,
+              streak,
+              durationMs,
+              nextRunAt: nextRunAtForNotice(),
+              retried: options.retry === true,
+              timezone: settings.timezone,
+            }),
             task,
           },
           { ...(options.retry ? { force: true } : {}), ...taskNotifyOptions },
@@ -5422,8 +5632,15 @@ export class TgAgent implements DurableObject {
           client,
           "run_recovered",
           {
-            title: `✅ 任务「${task.name}」恢复正常`,
-            text: `之前连续失败 ${streakBefore} 次，这次执行成功。`,
+            ...buildRunRecoveredContent({
+              taskName: task.name,
+              taskId: task.id,
+              previousStreak: streakBefore,
+              result: log.message || "执行成功",
+              durationMs,
+              nextRunAt: nextRunAtForNotice(),
+              timezone: settings.timezone,
+            }),
             task,
           },
           taskNotifyOptions,
@@ -5433,8 +5650,14 @@ export class TgAgent implements DurableObject {
         client,
         "run_success",
         {
-          title: `✅ 任务「${task.name}」执行成功`,
-          text: log.message || "执行完成",
+          ...buildRunSuccessContent({
+            taskName: task.name,
+            taskId: task.id,
+            result: log.message || "执行完成",
+            durationMs,
+            nextRunAt: nextRunAtForNotice(),
+            timezone: settings.timezone,
+          }),
           task,
         },
         taskNotifyOptions,
@@ -5548,6 +5771,14 @@ export class TgAgent implements DurableObject {
     };
   }
 
+  /** 任务下一次计划执行时间（停用 / 一次性任务返回 null） */
+  private upcomingRunAt(task: Task | null | undefined): number | null {
+    if (!task || !task.enabled || task.schedule.kind === "once") return null;
+    const now = Date.now();
+    if (task.nextRunAt && task.nextRunAt > now) return task.nextRunAt;
+    return computeNextRun(task.schedule, now, this.store.getSettings().timezone, { afterExecution: false });
+  }
+
   /** 目标 key → 可读标签（多个目标时概览/详情能看出是哪一个） */
   private metricTargetLabel(task: Task, targetKey: string): string {
     const targets = task.targets && task.targets.length > 1 ? task.targets : [task.target];
@@ -5613,22 +5844,36 @@ export class TgAgent implements DurableObject {
   private async notifyEvent(
     client: TelegramClient | null,
     type: NotifyEventId,
-    payload: { title: string; text: string; task?: Task | null },
+    payload: {
+      title: string;
+      text: string;
+      card?: NotifyContent["card"];
+      tone?: NotifyTone;
+      task?: Task | null;
+    },
     options: { force?: boolean; deadline?: number; subjectKey?: string; throttleKey?: string } = {},
   ): Promise<boolean> {
     const settings = this.store.getSettings();
     const selected = settings.notifyEvents ?? [];
     if (!selected.includes(type)) return false;
 
+    const now = Date.now();
     const throttleKey =
       options.throttleKey ?? notifyThrottleKey(type, options.subjectKey ?? payload.task?.id);
     // force 跳过窗口检查：同任务的下次失败从这条通知重新起算
     if (isThrottledEvent(type) && !options.force) {
       const last = Number(this.store.getKv(throttleKey) ?? 0);
-      if (isThrottleActive(last, Date.now(), type)) return false;
+      if (isThrottleActive(last, now, type)) return false;
     }
 
-    const text = `${payload.title}\n${payload.text}\n时间：${formatInTimezone(Date.now(), settings.timezone)}`;
+    const tone = payload.tone ?? notifyEventTone(type);
+    const content = finalizeNotifyContent(
+      payload.card
+        ? { title: payload.title, text: payload.text, card: payload.card, tone }
+        : simpleContent(payload.title, payload.text, tone),
+      { now, timezone: settings.timezone },
+    );
+    const text = renderTelegramText(content);
 
     let delivered = false;
     if (settings.notifyOnFailure !== false && client) {
@@ -5645,8 +5890,11 @@ export class TgAgent implements DurableObject {
       {
         taskId: payload.task?.id ?? null,
         taskName: payload.task?.name ?? null,
-        title: payload.title,
-        text: payload.text,
+        title: content.title,
+        text: content.text,
+        card: content.card,
+        tone: content.tone,
+        event: type,
         ok: !isFailureEvent(type),
       },
       options.deadline,
@@ -5654,12 +5902,12 @@ export class TgAgent implements DurableObject {
     if (webhook.ok) delivered = true;
 
     // 节流戳只在至少一个通道送达后提交：都没发出去时不占窗口，下一次事件还能重试
-    if (delivered) this.store.setKv(throttleKey, String(Date.now()));
+    if (delivered) this.store.setKv(throttleKey, String(now));
     return delivered;
   }
 
   /** 连不上 / 会话过期：这两类要区分开，处理方式不一样 */
-  private classifyRunFailure(reason: string): NotifyEventId {
+  private classifyRunFailure(reason: string): "session_expired" | "connection_error" {
     return /AUTH_KEY|SESSION_(REVOKED|EXPIRED)|USER_DEACTIVATED|AUTH_KEY_UNREGISTERED/i.test(reason)
       ? "session_expired"
       : "connection_error";
@@ -5670,18 +5918,17 @@ export class TgAgent implements DurableObject {
     client: TelegramClient | null,
     reason: string,
     deadline?: number,
+    scope: { taskName?: string | null; affectedCount?: number } = {},
   ): Promise<void> {
     const type = this.classifyRunFailure(reason);
     await this.notifyEvent(
       client,
       type,
-      {
-        title: type === "session_expired" ? "⚠️ Telegram 登录已失效" : "⚠️ 签到台连不上 Telegram",
-        text:
-          (type === "session_expired"
-            ? "会话被注销或过期，所有任务都不会执行。请到「账号」页重新登录。"
-            : "所有到期任务都没能执行，通常是网络/机房问题，稍后会自动重试。") + `\n原因：${reason.slice(0, 200)}`,
-      },
+      buildConnectionProblemContent(type, {
+        taskName: scope.taskName,
+        affectedCount: scope.affectedCount,
+        reason,
+      }),
       deadline !== undefined ? { deadline } : {},
     );
   }
@@ -5703,6 +5950,8 @@ export class TgAgent implements DurableObject {
       /** 是不是「出问题」的通知（通用 Webhook 的 ok 字段） */
       ok?: boolean;
       card?: import("./notify/digest").DigestCard;
+      tone?: NotifyTone;
+      event?: string | null;
     },
     deadline?: number,
   ): Promise<{ ok: boolean; kind: WebhookKind; error?: string }> {
@@ -5733,14 +5982,13 @@ export class TgAgent implements DurableObject {
         settings.notifyWebhookSecret ?? "",
         {
           ...message,
-          text: `${message.text}\n时间：${formatInTimezone(now, settings.timezone)}`,
           at: now,
         },
         { kind, now },
       );
       const response = await fetch(payload.url, {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers: { "content-type": payload.contentType },
         body: payload.body,
         signal: AbortSignal.timeout(Math.max(1, Math.min(8000, remaining))),
       });
@@ -5754,7 +6002,7 @@ export class TgAgent implements DurableObject {
           ok: false,
           level: "warn",
           message: `Webhook 推送失败（${payload.kind}）：${result.error}`,
-          detail: "检查地址、加签密钥是否正确；钉钉的加签密钥只存服务端，留空保存表示不修改。",
+          detail: "检查地址、Token、加签密钥是否正确；钉钉的加签密钥只存服务端，留空保存表示不修改。",
           source: "system",
         });
       }
@@ -6007,9 +6255,9 @@ function sanitizeSettings(patch: Partial<Settings>): Partial<Settings> {
     clean.notifyWebhook = String(patch.notifyWebhook).trim().slice(0, 300);
   }
   if (patch.notifyWebhookKind !== undefined) {
-    const kinds = ["generic", "dingtalk", "wecom", "feishu"];
-    if (kinds.includes(String(patch.notifyWebhookKind))) {
-      clean.notifyWebhookKind = patch.notifyWebhookKind;
+    const kind = String(patch.notifyWebhookKind);
+    if ((WEBHOOK_KINDS as readonly string[]).includes(kind)) {
+      clean.notifyWebhookKind = kind as WebhookKind;
     }
   }
   if (patch.notifyWebhookSecret !== undefined) {

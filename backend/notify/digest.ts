@@ -5,6 +5,55 @@
  */
 import type { LogEntry, Task } from "../types";
 import { localDayStart, localParts } from "../schedule/time";
+import { finalizeNotifyContent } from "./content";
+import { notifyEventTone, type NotifyTone } from "./events";
+
+export interface DigestMetricItem {
+  taskId?: number | null;
+  taskName: string;
+  ruleId?: string | null;
+  ruleName: string;
+  targetLabel?: string | null;
+  /** 最新值（已格式化，含单位） */
+  value: string;
+  /** 上周最新值（周报对比用，能算就算） */
+  previous?: string | null;
+  /** 变化（周报对比用） */
+  change?: string | null;
+}
+
+export interface DigestMetricsSummary {
+  /** 区间内提取条数 */
+  count: number;
+  /** 指标告警触发次数（日报用） */
+  alerts?: number;
+  items: DigestMetricItem[];
+}
+
+/** 指标行前缀：任务名带 ID 避免重名，多目标才带目标标签 */
+function metricPrefix(item: DigestMetricItem): string {
+  const hasId = item.taskId !== undefined && item.taskId !== null;
+  const task = hasId ? `${item.taskName}（#${item.taskId}）` : item.taskName;
+  const target = item.targetLabel ? `（${item.targetLabel}）` : "";
+  return `${task}${hasId ? "· " : " · "}${item.ruleName}${target}：`;
+}
+
+export interface DigestMonitorItem {
+  name: string;
+  hits: number;
+  /** 上周命中数（周报对比用） */
+  previousHits?: number;
+}
+
+export interface DigestMonitorSummary {
+  hits: number;
+  forwarded: number;
+  /** 未转发 / 待核对数（日报用） */
+  unforwarded?: number;
+  previousHits?: number;
+  previousForwarded?: number;
+  top: DigestMonitorItem[];
+}
 
 export interface DigestStats {
   /** 当天执行次数（成功 / 失败） */
@@ -19,6 +68,10 @@ export interface DigestStats {
   nextRunAt: number | null;
   /** 最近一次执行结果（给日报补一句上下文） */
   lastMessage?: string | null;
+  /** 当天指标提取与告警摘要（无数据时省略整段） */
+  metrics?: DigestMetricsSummary;
+  /** 当天监控命中摘要（无数据时省略整段） */
+  monitors?: DigestMonitorSummary;
 }
 
 /** 日报/周报的结构化内容：纯文本给 Telegram，卡片给钉钉/飞书 */
@@ -35,6 +88,8 @@ export interface DigestCard {
   rows: DigestCardRow[];
   /** 需要逐条列出的内容（失败任务等） */
   bullets: string[];
+  /** 长文本引用（机器人回复、失败原因等）：各渠道按自己的引用样式渲染 */
+  quote?: string;
   /** 末尾的灰字备注 */
   footnotes: string[];
 }
@@ -43,6 +98,7 @@ export interface DigestContent {
   title: string;
   text: string;
   card: DigestCard;
+  tone: NotifyTone;
 }
 
 /**
@@ -124,7 +180,56 @@ export function buildDigest(stats: DigestStats, options: { timezone: number; now
     footnotes.push(`最近一次：${stats.lastMessage.slice(0, 80)}`);
   }
 
-  return { title, text: lines.join("\n"), card: { title, summary, rows, bullets, footnotes } };
+  const metrics = stats.metrics;
+  if (metrics && (metrics.count > 0 || (metrics.alerts ?? 0) > 0)) {
+    const alerts = metrics.alerts ?? 0;
+    const parts: string[] = [];
+    if (metrics.count > 0) parts.push(`提取 ${metrics.count} 条`);
+    if (alerts > 0) parts.push(`告警 ${alerts} 次`);
+    const headline = `指标：${parts.join(" · ")}`;
+    lines.push(headline);
+    bullets.push(headline);
+    if (metrics.count > 0) rows.push({ label: "指标提取", value: `${metrics.count} 条` });
+    if (alerts > 0) rows.push({ label: "指标告警", value: `${alerts} 次` });
+    const shown = metrics.items.slice(0, 5);
+    for (const item of shown) {
+      const line = `${metricPrefix(item)}${item.value}`;
+      lines.push(line);
+      bullets.push(line);
+    }
+    if (metrics.items.length > shown.length) {
+      const more = `其余 ${metrics.items.length - shown.length} 项指标未列出`;
+      lines.push(more);
+      footnotes.push(more);
+    }
+  }
+
+  const monitors = stats.monitors;
+  if (monitors && monitors.hits > 0) {
+    const unforwarded = monitors.unforwarded ?? Math.max(0, monitors.hits - monitors.forwarded);
+    const headline =
+      `监控：命中 ${monitors.hits} 次 · 已转发 ${monitors.forwarded} 次 · 未转发/待核对 ${unforwarded} 次`;
+    lines.push(headline);
+    bullets.push(headline);
+    rows.push({ label: "监控命中", value: `${monitors.hits} 次` });
+    rows.push({ label: "已转发", value: `${monitors.forwarded} 次` });
+    const top = monitors.top.slice(0, 2);
+    if (top.length) {
+      const line = `监控命中最多：${top.map((item) => `${item.name}（${item.hits} 次）`).join("、")}`;
+      lines.push(line);
+      bullets.push(line);
+    }
+  }
+
+  return finalizeNotifyContent(
+    {
+      title,
+      tone: notifyEventTone("daily_digest"),
+      text: lines.join("\n"),
+      card: { title, summary, rows, bullets, footnotes },
+    },
+    { now: options.now, timezone: options.timezone },
+  );
 }
 
 /** 从当天日志里挑出失败的任务名（去重，保留最近的顺序；只算执行日志） */
@@ -162,6 +267,10 @@ export interface WeeklyStats {
   totalTasks: number;
   enabledTasks: number;
   nextRunAt: number | null;
+  /** 本周指标摘要（无数据时省略整段） */
+  metrics?: DigestMetricsSummary;
+  /** 本周监控摘要（无数据时省略整段） */
+  monitors?: DigestMonitorSummary;
 }
 
 /** 本周的起点（本地周一 00:00）在真实时间轴上的毫秒值 */
@@ -343,7 +452,68 @@ export function buildWeeklyDigest(stats: WeeklyStats, options: { timezone: numbe
     footnotes.push(`下次执行 ${text}`);
   }
 
-  return { title, text: lines.join("\n"), card: { title, summary, rows, bullets, footnotes } };
+  const weeklyMetrics = stats.metrics;
+  if (weeklyMetrics && weeklyMetrics.count > 0) {
+    const ruleCount = new Set(
+      weeklyMetrics.items.map((item) => `${item.taskId ?? ""}:${item.ruleId ?? item.ruleName}`),
+    ).size;
+    const headline = `指标：本周提取 ${weeklyMetrics.count} 条（涉及 ${ruleCount} 条规则）`;
+    lines.push(headline);
+    bullets.push(headline);
+    rows.push({ label: "本周指标", value: `${weeklyMetrics.count} 条` });
+    const shown = weeklyMetrics.items.slice(0, 5);
+    for (const item of shown) {
+      let line = `${metricPrefix(item)}${item.value}`;
+      if (item.previous) {
+        line += `（上周 ${item.previous}${item.change ? `，${item.change}` : ""}）`;
+      }
+      lines.push(line);
+      bullets.push(line);
+    }
+    if (weeklyMetrics.items.length > shown.length) {
+      const more = `其余 ${weeklyMetrics.items.length - shown.length} 项指标未列出`;
+      lines.push(more);
+      footnotes.push(more);
+    }
+  }
+
+  const weeklyMonitors = stats.monitors;
+  const prevHits = weeklyMonitors?.previousHits;
+  const prevForwarded = weeklyMonitors?.previousForwarded;
+  if (weeklyMonitors && (weeklyMonitors.hits > 0 || (prevHits ?? 0) > 0)) {
+    let headline = `监控：本周命中 ${weeklyMonitors.hits} 次 · 已转发 ${weeklyMonitors.forwarded} 次`;
+    if (prevHits !== undefined || prevForwarded !== undefined) {
+      headline += `（上周命中 ${prevHits ?? 0} 次 · 转发 ${prevForwarded ?? 0} 次）`;
+    }
+    lines.push(headline);
+    bullets.push(headline);
+    rows.push({ label: "本周监控命中", value: `${weeklyMonitors.hits} 次` });
+    rows.push({ label: "本周已转发", value: `${weeklyMonitors.forwarded} 次` });
+    const top = weeklyMonitors.top.slice(0, 3);
+    if (top.length) {
+      const line =
+        `监控命中最多：` +
+        top
+          .map((item) =>
+            item.previousHits !== undefined
+              ? `${item.name}（本周 ${item.hits} 次，上周 ${item.previousHits} 次）`
+              : `${item.name}（${item.hits} 次）`,
+          )
+          .join("、");
+      lines.push(line);
+      bullets.push(line);
+    }
+  }
+
+  return finalizeNotifyContent(
+    {
+      title,
+      tone: notifyEventTone("weekly_digest"),
+      text: lines.join("\n"),
+      card: { title, summary, rows, bullets, footnotes },
+    },
+    { now: options.now, timezone: options.timezone },
+  );
 }
 
 /** 从日志里统计「每个任务失败几次」，降序返回 */

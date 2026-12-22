@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "./harness.ts";
 import {
   buildDigest,
+  buildWeeklyDigest,
   countTasks,
   digestFailureMessage,
   failedTaskNames,
@@ -239,4 +240,221 @@ test("日报失败日志：原因不变不重复写，达到当天上限时必�
     }),
     /周报发送失败（第 2 次，10 分钟后重试）：超时/,
   );
+});
+
+
+test("buildDigest：追加当天指标与监控摘要", () => {
+  const content = buildDigest(
+    {
+      ok: 2,
+      fail: 0,
+      failedTasks: [],
+      totalTasks: 3,
+      enabledTasks: 3,
+      nextRunAt: null,
+      metrics: {
+        count: 3,
+        alerts: 1,
+        items: [
+          { taskId: 1, taskName: "每日签到", ruleId: "r_point", ruleName: "积分", targetLabel: "@group_a", value: "1200 分" },
+          { taskId: 2, taskName: "群签到", ruleId: "r_level", ruleName: "等级", value: "Lv.5" },
+        ],
+      },
+      monitors: {
+        hits: 4,
+        forwarded: 2,
+        unforwarded: 2,
+        top: [
+          { name: "优惠监控", hits: 3 },
+          { name: "补货监控", hits: 1 },
+          { name: "第三个监控", hits: 1 },
+        ],
+      },
+    },
+    { timezone: TZ, now: NOW },
+  );
+  assert.match(content.text, /执行 2 次：成功 2 · 失败 0（成功率 100%）/);
+  assert.match(content.text, /指标：提取 3 条 · 告警 1 次/);
+  assert.match(content.text, /每日签到（#1）· 积分（@group_a）：1200 分/);
+  assert.match(content.text, /群签到（#2）· 等级：Lv\.5/);
+  assert.match(content.text, /监控：命中 4 次 · 已转发 2 次 · 未转发\/待核对 2 次/);
+  assert.match(content.text, /监控命中最多：优惠监控（3 次）、补货监控（1 次）/);
+  assert.doesNotMatch(content.text, /第三个监控/, "日报只列命中最多 2 个监控");
+  assert.ok(content.card.rows.some((row) => row.label === "指标提取" && row.value === "3 条"));
+  assert.ok(content.card.rows.some((row) => row.label === "监控命中" && row.value === "4 次"));
+});
+
+test("buildDigest：无指标/无监控数据时整段省略", () => {
+  const empty = buildDigest(
+    {
+      ok: 1,
+      fail: 0,
+      failedTasks: [],
+      totalTasks: 1,
+      enabledTasks: 1,
+      nextRunAt: null,
+      metrics: { count: 0, alerts: 0, items: [] },
+      monitors: { hits: 0, forwarded: 0, unforwarded: 0, top: [] },
+    },
+    { timezone: TZ, now: NOW },
+  );
+  assert.doesNotMatch(empty.text, /指标：/);
+  assert.doesNotMatch(empty.text, /监控：/);
+  const omitted = buildDigest(
+    { ok: 1, fail: 0, failedTasks: [], totalTasks: 1, enabledTasks: 1, nextRunAt: null },
+    { timezone: TZ, now: NOW },
+  );
+  assert.doesNotMatch(omitted.text, /指标：/);
+  assert.doesNotMatch(omitted.text, /监控：/);
+});
+
+test("buildWeeklyDigest：本周指标对比上周、监控命中对比上周与 top 3", () => {
+  const content = buildWeeklyDigest(
+    {
+      ok: 10,
+      fail: 2,
+      prevOk: 8,
+      prevFail: 2,
+      topFailed: [],
+      totalTasks: 3,
+      enabledTasks: 3,
+      nextRunAt: null,
+      metrics: {
+        count: 5,
+        items: [
+          {
+            taskId: 1,
+            taskName: "每日签到",
+            ruleId: "r_point",
+            ruleName: "积分",
+            value: "1500 分",
+            previous: "1200 分",
+            change: "+300 分",
+          },
+          { taskId: 2, taskName: "群签到", ruleId: "r_level", ruleName: "等级", value: "Lv.6" },
+        ],
+      },
+      monitors: {
+        hits: 3,
+        forwarded: 2,
+        previousHits: 5,
+        previousForwarded: 4,
+        top: [
+          { name: "优惠监控", hits: 3, previousHits: 5 },
+          { name: "补货监控", hits: 1, previousHits: 0 },
+          { name: "第三个监控", hits: 1, previousHits: 2 },
+          { name: "第四个监控", hits: 1, previousHits: 0 },
+        ],
+      },
+    },
+    { timezone: TZ, now: NOW },
+  );
+  assert.match(content.text, /指标：本周提取 5 条（涉及 2 条规则）/);
+  assert.match(content.text, /每日签到（#1）· 积分：1500 分（上周 1200 分，\+300 分）/);
+  assert.match(content.text, /群签到（#2）· 等级：Lv\.6/);
+  assert.match(content.text, /监控：本周命中 3 次 · 已转发 2 次（上周命中 5 次 · 转发 4 次）/);
+  assert.match(content.text, /监控命中最多：优惠监控（本周 3 次，上周 5 次）/);
+  assert.doesNotMatch(content.text, /第四个监控/, "周报只列命中最多 3 个监控");
+  assert.ok(content.card.rows.some((row) => row.label === "本周指标" && row.value === "5 条"));
+  assert.ok(content.card.rows.some((row) => row.label === "本周监控命中" && row.value === "3 次"));
+});
+
+test("buildWeeklyDigest：无本周指标且两周无监控命中时省略对应段落", () => {
+  const content = buildWeeklyDigest(
+    {
+      ok: 1,
+      fail: 0,
+      prevOk: 0,
+      prevFail: 0,
+      topFailed: [],
+      totalTasks: 1,
+      enabledTasks: 1,
+      nextRunAt: null,
+      metrics: { count: 0, items: [] },
+      monitors: { hits: 0, forwarded: 0, previousHits: 0, previousForwarded: 0, top: [] },
+    },
+    { timezone: TZ, now: NOW },
+  );
+  assert.doesNotMatch(content.text, /指标：/);
+  assert.doesNotMatch(content.text, /监控：/);
+});
+
+
+test("指标摘要：不同任务的同名规则分别列出并带任务 ID", () => {
+  const content = buildDigest(
+    {
+      ok: 2,
+      fail: 0,
+      failedTasks: [],
+      totalTasks: 2,
+      enabledTasks: 2,
+      nextRunAt: null,
+      metrics: {
+        count: 2,
+        items: [
+          { taskId: 11, taskName: "每日签到", ruleId: "r1", ruleName: "积分", value: "100 分" },
+          { taskId: 22, taskName: "每日签到", ruleId: "r1", ruleName: "积分", value: "200 分" },
+        ],
+      },
+    },
+    { timezone: TZ, now: NOW },
+  );
+  assert.match(content.text, /每日签到（#11）· 积分：100 分/);
+  assert.match(content.text, /每日签到（#22）· 积分：200 分/);
+  assert.equal(content.text.split("每日签到（#").length - 1, 2, "同名规则不会被合并");
+});
+
+test("周报指标：同名规则按任务 + 目标各自对比，跨任务同名规则算不同规则", () => {
+  const content = buildWeeklyDigest(
+    {
+      ok: 3,
+      fail: 0,
+      prevOk: 2,
+      prevFail: 0,
+      topFailed: [],
+      totalTasks: 3,
+      enabledTasks: 3,
+      nextRunAt: null,
+      metrics: {
+        count: 5,
+        items: [
+          {
+            taskId: 1,
+            taskName: "每日签到",
+            ruleId: "r_point",
+            ruleName: "积分",
+            targetLabel: "@group_a",
+            value: "1500 分",
+            previous: "1200 分",
+            change: "+300 分",
+          },
+          {
+            taskId: 1,
+            taskName: "每日签到",
+            ruleId: "r_point",
+            ruleName: "积分",
+            targetLabel: "@group_b",
+            value: "800 分",
+            previous: "900 分",
+            change: "-100 分",
+          },
+          {
+            taskId: 2,
+            taskName: "群签到",
+            ruleId: "r_point",
+            ruleName: "积分",
+            value: "50 分",
+            previous: "40 分",
+            change: "+10 分",
+          },
+        ],
+      },
+    },
+    { timezone: TZ, now: NOW },
+  );
+  // 任务 1 的同一规则两个目标只算 1 条；任务 2 的同名规则单独算 1 条
+  assert.match(content.text, /指标：本周提取 5 条（涉及 2 条规则）/);
+  assert.match(content.text, /每日签到（#1）· 积分（@group_a）：1500 分（上周 1200 分，\+300 分）/);
+  assert.match(content.text, /每日签到（#1）· 积分（@group_b）：800 分（上周 900 分，-100 分）/);
+  assert.match(content.text, /群签到（#2）· 积分：50 分（上周 40 分，\+10 分）/);
 });

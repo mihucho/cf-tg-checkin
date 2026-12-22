@@ -15,6 +15,7 @@ import "./webhook.test.ts";
 import "./digest.test.ts";
 import "./rate.test.ts";
 import "./notify-test.test.ts";
+import "./notify-content.test.ts";
 import "./release-doc.test.ts";
 import "./peer.test.ts";
 import "./executor-reply.test.ts";

@@ -53,8 +53,9 @@
     "notifyOnFailure": true,     // 任务失败时给自己发一条 Telegram 消息
     "notifyWebhook": "",         // 脱敏值（如 ?access_token=abcd****cdef）；留空保存 = 不修改
     "notifyWebhookConfigured": false, // 只读：地址是否已配置
-    "notifyWebhookKind": "generic", // 推送渠道：dingtalk | wecom | feishu | generic（自定义渠道）
-                                    // 日报/周报：dingtalk+wecom 用 markdown 包体，feishu 用交互卡片
+    "notifyWebhookKind": "generic", // 推送渠道：dingtalk | wecom | feishu | bark | serverchan | pushplus | generic（自定义渠道）
+                                    // 钉钉/企微用 markdown，飞书用交互卡片；Bark/Server酱/PushPlus 按各自接口发送
+                                    // 通用 JSON 保留 taskId/taskName/ok/message/text/at，并带 event/tone/card
     "notifyWebhookSecret": "",   // 钉钉加签密钥：永远不回传，用 notifyWebhookSecretConfigured 表示是否已配
     "notifyWebhookSecretConfigured": false,
     "notifyEvents": ["run_failed", "auto_paused", "session_expired", "connection_error", "daily_digest"],

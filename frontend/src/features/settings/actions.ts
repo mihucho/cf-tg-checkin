@@ -104,6 +104,9 @@ export async function sendTestNotification(overlay: Record<string, unknown>): Pr
       dingtalk: "钉钉",
       wecom: "企业微信",
       feishu: "飞书",
+      bark: "Bark",
+      serverchan: "Server酱",
+      pushplus: "PushPlus",
       generic: "通用 JSON",
     };
     const channel = (webhook.kind && channelLabels[webhook.kind]) || webhook.kind || "Webhook";

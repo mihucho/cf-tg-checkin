@@ -22,19 +22,21 @@ test("detectWebhookKind：只用于老配置兜底", () => {
   assert.equal(detectWebhookKind("不是 URL"), "generic");
 });
 
-test("buildWebhookBody：各渠道包体结构", () => {
+test("buildWebhookBody：各渠道包体结构（没有 card 也走卡片排版）", () => {
   const dingtalk = JSON.parse(buildWebhookBody("dingtalk", message));
-  assert.equal(dingtalk.msgtype, "text");
-  assert.equal(dingtalk.text.content, `${message.title}\n${message.text}`);
+  assert.equal(dingtalk.msgtype, "markdown");
+  assert.match(dingtalk.markdown.text, /^### /);
+  assert.match(dingtalk.markdown.text, /未匹配到关键词/);
   assert.equal(dingtalk.at.isAtAll, false);
 
   const wecom = JSON.parse(buildWebhookBody("wecom", message));
-  assert.equal(wecom.msgtype, "text");
-  assert.equal(wecom.text.content, `${message.title}\n${message.text}`);
+  assert.equal(wecom.msgtype, "markdown");
+  assert.match(wecom.markdown.content, /^<font color="comment">⚠️/);
+  assert.match(wecom.markdown.content, /未匹配到关键词/);
 
   const feishu = JSON.parse(buildWebhookBody("feishu", message));
-  assert.equal(feishu.msg_type, "text");
-  assert.equal(feishu.content.text, `${message.title}\n${message.text}`);
+  assert.equal(feishu.msg_type, "interactive");
+  assert.match(JSON.stringify(feishu.card.elements), /未匹配到关键词/);
 
   const generic = JSON.parse(buildWebhookBody("generic", { ...message, taskId: 7, taskName: "每日签到" }));
   assert.equal(generic.taskId, 7);
@@ -83,7 +85,7 @@ test("未配置加签密钥时不改 URL", async () => {
 test("渠道优先用设置里的手动选择，而不是按域名猜", async () => {
   const payload = await buildWebhookPayload("https://example.com/hook", "", message, { kind: "feishu" });
   assert.equal(payload.kind, "feishu");
-  assert.equal(JSON.parse(payload.body).msg_type, "text");
+  assert.equal(JSON.parse(payload.body).msg_type, "interactive");
 });
 
 test("parseWebhookResult：HTTP 200 也可能是业务失败", () => {
@@ -144,7 +146,9 @@ test("卡片：飞书用交互卡片 + 两列 fields", () => {
   const body = JSON.parse(buildWebhookBody("feishu", { ...message, card: digestCard }));
   assert.equal(body.msg_type, "interactive");
   assert.equal(body.card.header.title.content, "📊 签到日报 10/24");
-  const fields = body.card.elements[0].fields;
+  const fieldsElement = body.card.elements.find((item: { fields?: unknown[] }) => Array.isArray(item.fields));
+  assert.ok(fieldsElement, "飞书卡片应包含两列 fields");
+  const fields = fieldsElement.fields;
   assert.ok(fields.length >= 3);
   assert.equal(fields[0].is_short, true);
   assert.match(fields[0].text.content, /执行次数/);
@@ -168,15 +172,16 @@ test("卡片：企业微信用 markdown，周报标题换颜色", () => {
     },
     { timezone: 8, now: Date.UTC(2026, 9, 24, 4, 0) },
   ).card;
-  const wecom = JSON.parse(buildWebhookBody("wecom", { ...message, card: weekly }));
+  const wecom = JSON.parse(buildWebhookBody("wecom", { ...message, card: weekly, tone: "info" }));
   assert.equal(wecom.msgtype, "markdown");
-  // 企业微信不支持 ### 标题，用加粗标题代替
-  assert.match(wecom.markdown.content, /^\*\*📈 签到周报/);
+  // 企业微信不用 ### 标题，用 <font color> 区分语气
+  assert.match(wecom.markdown.content, /^<font color="comment">📈 签到周报/);
   assert.doesNotMatch(wecom.markdown.content, /^###/m);
   assert.match(wecom.markdown.content, /\*\*本周执行 25 次：成功 20 · 失败 5（成功率 80%）\*\*/);
+  assert.match(wecom.markdown.content, /^• 失败最多：每日签到（3 次）/m);
 
-  const feishu = JSON.parse(buildWebhookBody("feishu", { ...message, card: weekly }));
-  assert.equal(feishu.card.header.template, "indigo", "周报用另一种主题色");
+  const feishu = JSON.parse(buildWebhookBody("feishu", { ...message, card: weekly, tone: "info" }));
+  assert.equal(feishu.card.header.template, "blue", "info 语气用蓝色卡片头");
 });
 
 test("卡片：没有执行记录时也给一句人话（不留空白）", () => {
@@ -325,4 +330,210 @@ test("maskWebhookUrl：短值与短路径段也一律打码", () => {
     maskWebhookUrl("https://open.feishu.cn/open-apis/bot/v2/hook/abcdefgh"),
     "https://open.feishu.cn/open-apis/bot/v2/hook/****",
   );
+});
+
+/* ------------------------------------------------ 新增渠道：Bark / Server酱 / PushPlus */
+
+import {
+  buildWebhookBody as buildChannelBody,
+  buildWebhookPayload as buildChannelPayload,
+  cardToMarkdownBody,
+  maskWebhookUrl as maskChannelUrl,
+  normalizeWebhookUrl as normalizeChannelUrl,
+  parseWebhookResult as parseChannelResult,
+  webhookTokenFromUrl as tokenFromChannelUrl,
+  webhookUrlFromToken as urlFromChannelToken,
+} from "../backend/notify/webhook.ts";
+import { buildRunFailedContent, finalizeNotifyContent } from "../backend/notify/content.ts";
+
+const channelContent = finalizeNotifyContent(
+  buildRunFailedContent({
+    taskName: "每日签到",
+    taskId: 7,
+    failedTargets: ["@example_bot"],
+    reason: "未匹配到关键词\n请检查任务",
+    reply: "请先绑定账号",
+    streak: 2,
+    timezone: 8,
+  }),
+  { now: Date.UTC(2026, 9, 24, 12, 0, 0), timezone: 8 },
+);
+const channelMessage = {
+  ...channelContent,
+  taskId: 7,
+  taskName: "每日签到",
+  event: "run_failed",
+  ok: false,
+  at: Date.UTC(2026, 9, 24, 12, 0, 0),
+};
+
+test("新渠道：Bark 地址解析支持裸 key、完整推送地址与自建服务", () => {
+  assert.equal(
+    urlFromChannelToken("bark", "device-key-1"),
+    "https://api.day.app/push?device_key=device-key-1",
+  );
+  assert.equal(
+    urlFromChannelToken("bark", "https://api.day.app/device-key-1/标题/正文"),
+    "https://api.day.app/push?device_key=device-key-1",
+  );
+  assert.equal(
+    urlFromChannelToken("bark", "https://bark.example.com/push?device_key=device-key-1"),
+    "https://bark.example.com/push?device_key=device-key-1",
+  );
+  assert.equal(
+    urlFromChannelToken("bark", "bark.example.com/device-key-1"),
+    "https://bark.example.com/push?device_key=device-key-1",
+  );
+  assert.equal(tokenFromChannelUrl("bark", "https://api.day.app/push?device_key=device-key-1"), "device-key-1");
+  assert.equal(
+    normalizeChannelUrl("https://bark.example.com/device-key-1", "bark"),
+    "https://bark.example.com/push?device_key=device-key-1",
+  );
+});
+
+test("新渠道：Server酱 Turbo / Server酱³ 按 SendKey 前缀选端点", () => {
+  assert.equal(
+    urlFromChannelToken("serverchan", "SCT123456example"),
+    "https://sctapi.ftqq.com/SCT123456example.send",
+  );
+  assert.equal(
+    urlFromChannelToken("serverchan", "sctp12345tABCDEF"),
+    "https://12345.push.ft07.com/send/sctp12345tABCDEF.send",
+  );
+  assert.equal(
+    urlFromChannelToken("serverchan", "https://sctapi.ftqq.com/SCT123456example.send"),
+    "https://sctapi.ftqq.com/SCT123456example.send",
+  );
+  assert.equal(
+    tokenFromChannelUrl("serverchan", "https://12345.push.ft07.com/send/sctp12345tABCDEF.send"),
+    "sctp12345tABCDEF",
+  );
+  assert.equal(
+    normalizeChannelUrl("sctp12345tABCDEF", "serverchan"),
+    "https://12345.push.ft07.com/send/sctp12345tABCDEF.send",
+  );
+});
+
+test("新渠道：PushPlus 地址固定到 send?token=", () => {
+  assert.equal(
+    urlFromChannelToken("pushplus", "pp-token-123"),
+    "https://www.pushplus.plus/send?token=pp-token-123",
+  );
+  assert.equal(
+    urlFromChannelToken("pushplus", "https://www.pushplus.plus/send?token=pp-token-123"),
+    "https://www.pushplus.plus/send?token=pp-token-123",
+  );
+  assert.equal(
+    tokenFromChannelUrl("pushplus", "https://www.pushplus.plus/send?token=pp-token-123"),
+    "pp-token-123",
+  );
+  assert.equal(
+    normalizeChannelUrl("pp-token-123", "pushplus"),
+    "https://www.pushplus.plus/send?token=pp-token-123",
+  );
+});
+
+test("新渠道：maskWebhookUrl 对 token / SendKey / device_key 全部打码", () => {
+  const serverchan = maskChannelUrl("https://sctapi.ftqq.com/SCT123456example.send");
+  assert.equal(serverchan, "https://sctapi.ftqq.com/****.send");
+  const sc3 = maskChannelUrl("https://12345.push.ft07.com/send/sctp12345tABCDEF.send");
+  assert.equal(sc3, "https://12345.push.ft07.com/send/****.send");
+  const pushplus = maskChannelUrl("https://www.pushplus.plus/send?token=pp-token-123456");
+  assert.equal(pushplus, "https://www.pushplus.plus/send?token=pp-t****3456");
+  assert.ok(!pushplus.includes("pp-token-123456"));
+  const bark = maskChannelUrl("https://api.day.app/push?device_key=device-key-123456");
+  assert.match(bark, /device_key=devi\*\*\*\*3456/);
+  assert.ok(!bark.includes("device-key-123456"));
+});
+
+test("新渠道：Bark 包体为 POST /push JSON，带 device_key / title / body / markdown / level", async () => {
+  const payload = await buildChannelPayload(
+    "https://api.day.app/push?device_key=device-key-1",
+    "",
+    channelMessage,
+    { kind: "bark", now: 1 },
+  );
+  assert.equal(payload.url, "https://api.day.app/push?device_key=device-key-1");
+  assert.equal(payload.contentType, "application/json");
+  const body = JSON.parse(payload.body);
+  assert.equal(body.device_key, "device-key-1");
+  assert.equal(body.title, channelContent.title);
+  assert.match(body.markdown, /\*\*任务「每日签到」执行失败\*\*/);
+  assert.match(body.markdown, /^- 目标：/m);
+  assert.match(body.markdown, /请先绑定账号/);
+  assert.ok(body.body.length > 0);
+  assert.equal(body.group, "签到系统");
+  assert.equal(body.level, "timeSensitive");
+});
+
+test("新渠道：Server酱表单包体，title 去换行并截断到 32 字，desp 为 markdown", async () => {
+  const longTitle = finalizeNotifyContent(
+    {
+      ...channelContent,
+      title: "标".repeat(40) + "\n第二行",
+      card: { ...channelContent.card, title: "标".repeat(40) + "\n第二行" },
+    },
+    { now: Date.UTC(2026, 9, 24, 12, 0, 0), timezone: 8 },
+  );
+  const payload = await buildChannelPayload(
+    "https://sctapi.ftqq.com/SCT123456example.send",
+    "",
+    { ...channelMessage, ...longTitle },
+    { kind: "serverchan", now: 1 },
+  );
+  assert.match(payload.contentType, /application\/x-www-form-urlencoded/);
+  const params = new URLSearchParams(payload.body);
+  assert.equal(params.get("title")!.length, 32);
+  assert.ok(!params.get("title")!.includes("\n"));
+  assert.match(params.get("desp")!, /请先绑定账号/);
+  assert.equal(params.get("desp"), cardToMarkdownBody(channelContent.card));
+});
+
+test("新渠道：PushPlus JSON 包体使用 markdown 模板并带 token / title / content", async () => {
+  const payload = await buildChannelPayload(
+    "https://www.pushplus.plus/send?token=pp-token-123",
+    "",
+    channelMessage,
+    { kind: "pushplus", now: 1 },
+  );
+  assert.equal(payload.contentType, "application/json");
+  const body = JSON.parse(payload.body);
+  assert.equal(body.token, "pp-token-123");
+  assert.equal(body.template, "markdown");
+  assert.equal(body.title, channelContent.title);
+  assert.match(body.content, /请先绑定账号/);
+  assert.match(body.content, /- 时间：10\/24 20:00/);
+});
+
+test("新渠道：响应判定（Bark code 200 / Server酱 code 0 / PushPlus code 200）", () => {
+  assert.equal(parseChannelResult("bark", 200, '{"code":200,"message":"success"}').ok, true);
+  const barkFail = parseChannelResult("bark", 200, '{"code":400,"message":"device_key invalid"}');
+  assert.equal(barkFail.ok, false);
+  assert.match(barkFail.error ?? "", /400：device_key invalid/);
+  assert.equal(parseChannelResult("bark", 500, '{"code":200}').ok, false);
+
+  assert.equal(parseChannelResult("serverchan", 200, '{"code":0,"message":"ok"}').ok, true);
+  const scFail = parseChannelResult("serverchan", 200, '{"code":40001,"message":"bad sendkey"}');
+  assert.equal(scFail.ok, false);
+  assert.match(scFail.error ?? "", /40001：bad sendkey/);
+  const sc3 = parseChannelResult("serverchan", 200, '{"code":0,"message":""}');
+  assert.equal(sc3.ok, true);
+
+  assert.equal(parseChannelResult("pushplus", 200, '{"code":200,"msg":"请求成功"}').ok, true);
+  const ppFail = parseChannelResult("pushplus", 200, '{"code":905,"msg":"用户未实名"}');
+  assert.equal(ppFail.ok, false);
+  assert.match(ppFail.error ?? "", /905：用户未实名/);
+  const ppData = parseChannelResult("pushplus", 200, '{"code":999,"msg":"校验错误","data":"token 为空"}');
+  assert.match(ppData.error ?? "", /999：校验错误（token 为空）/);
+
+  assert.equal(parseChannelResult("bark", 200, "").ok, false);
+  assert.equal(parseChannelResult("serverchan", 200, "not json").ok, false);
+  assert.equal(parseChannelResult("pushplus", 200, '{"code":200}').ok, true);
+});
+
+test("新渠道：detectWebhookKind 兜底识别域名", () => {
+  assert.equal(detectWebhookKind("https://sctapi.ftqq.com/SCTx.send"), "serverchan");
+  assert.equal(detectWebhookKind("https://123.push.ft07.com/send/x.send"), "serverchan");
+  assert.equal(detectWebhookKind("https://www.pushplus.plus/send?token=x"), "pushplus");
+  assert.equal(detectWebhookKind("https://api.day.app/push?device_key=x"), "bark");
 });

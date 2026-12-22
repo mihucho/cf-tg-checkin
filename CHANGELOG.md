@@ -38,6 +38,10 @@ push 后 `.github/workflows/release.yml` 会自动：跑检查 →（只有 `ver
 
 ## [Unreleased]
 
+- 完善系统通知的事件内容：统一生成 `{ title, text, card, tone }`，事件目录定义语气级别（`danger` / `warning` / `success` / `info`）。钉钉使用 `###` 标题 + 加粗摘要 + 列表 + 引用块；企业微信按语气用 `<font color>` 着色、`•` 模拟列表并限制 4096 字节；飞书按 tone 选卡片头颜色（红 / 橙 / 绿 / 蓝）并渲染两列字段、明细、引用与备注；Telegram 私聊使用纯文本版式（`•` 明细、`┃` 引用、末尾时间）；通用 Webhook JSON 保留既有字段并新增 `event` / `tone` / 结构化 `card`；用户文本做最小 Markdown 转义与换行收敛；测试通知精简为标题 / 摘要 / 引用示例 / 说明 / 备注结构（不含配置诊断与假字段）。时间只在每条通知中出现一次，正文总长超过 1500 字时截断。执行失败补充失败目标、原因、机器人回复、连续失败次数、下次执行时间与是否自动重试后仍失败；执行成功 / 恢复、自动暂停、会话过期 / 连接异常、存储告警、成功率告警、指标变化 / 阈值告警、监控命中均补齐影响范围、结果与后续动作等上下文。
+- 日报 / 周报新增指标与监控摘要：日报列出当天指标提取条数、涉及规则的最新值与指标告警次数，以及监控命中 / 已转发 / 未转发待核对数和命中最多的 2 个监控；周报列出本周有指标记录的任务 / 规则最新值与上周对比（能算就算），以及本周监控命中 / 转发总数、命中最多的 3 个监控与上周对比；无数据时对应段落省略。
+- 新增通知渠道 **Bark**（iOS 推送）、**Server酱**（SCT SendKey 与 sctp 前缀 Server酱³）、**PushPlus**：复用现有 `notifyWebhookKind` / `notifyWebhookToken` / `notifyWebhookSecret` 设置，不新增配置项；Bark 发送 `POST {server}/push` JSON（device_key / title / body / markdown / group / level，支持裸 key、完整推送地址与自建服务），Server酱按前缀选择 `sctapi.ftqq.com` 或 `{uid}.push.ft07.com` 并以表单提交 `title` + `desp`（title 去换行且截断 32 字），PushPlus 以 markdown 模板 POST JSON（`code === 200` 仅表示受理成功）；三者响应分别按 Bark `code === 200`、Server酱 `code === 0`、PushPlus `code === 200` 判定并带出错误信息；`maskWebhookUrl` 对新渠道地址中的 token / SendKey / device_key 全部打码；渠道校验白名单改为与 `WebhookKind` 共用 `WEBHOOK_KINDS` 单一来源；前端设置页补齐三个渠道的下拉选项、Token 标签/提示/占位符，测试通知自动使用所选渠道渲染。版本保持 `0.28.3`（与同分支尚未发布的改动合并为同一个 patch）。
+
 ## 关键词监控转发
 
 - 新增 `monitors` / `monitor_hits` 表（`CREATE TABLE IF NOT EXISTS` + 幂等 `ALTER TABLE` 迁移）：监控保存来源、关键词/排除词、匹配模式、正则开关、转发去向、通知、轮询间隔、静默时段、每日转发上限、启停、`baseline_pending`、`last_message_id`、`last_poll_at`、`next_poll_at`、`backoff_until`、来源代次 `generation`；命中记录含 `(monitor_id, generation, source_msg_id)` 唯一索引（旧 `(monitor_id, source_msg_id)` 索引迁移时重建）、来源快照（`source` / `source_username` / `source_id`）、`generation`、`matched` / `excerpt` / `status`（`pending` / `sending` / `confirmed` / `uncertain`）/ `forwarded` / `forwarded_at` / `at`。旧库升级时为缺少快照的命中用升级前的 `monitor.source` 回填，无法确认来源的遗留 `pending` 转 `uncertain` 不自动重试。

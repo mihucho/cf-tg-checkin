@@ -19,6 +19,7 @@ import {
   WEEKDAYS,
   WEBHOOK_KIND_OPTIONS,
   WEBHOOK_TOKEN_LABEL,
+  WEBHOOK_TOKEN_PLACEHOLDER,
   WEBHOOK_URL_HINT,
 } from "./constants";
 import { SelectControl, SettingsField, TextControl } from "./controls";
@@ -194,7 +195,7 @@ export function SecurityPanel({ form, update, settings, catalog }: SecurityPanel
   const configuredWebhookPlaceholder = `已配置：${settings.notifyWebhook || "（已隐藏）"}（留空表示不修改）`;
   const tokenPlaceholder = settings.notifyWebhookConfigured
     ? configuredWebhookPlaceholder
-    : "粘贴机器人 Token，或整条 Webhook 地址";
+    : WEBHOOK_TOKEN_PLACEHOLDER[kind] || "粘贴机器人 Token，或整条 Webhook 地址";
   const urlPlaceholder = settings.notifyWebhookConfigured
     ? configuredWebhookPlaceholder
     : "https://你的服务/hook";

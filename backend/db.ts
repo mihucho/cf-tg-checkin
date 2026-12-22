@@ -1273,6 +1273,17 @@ export class Store {
     return rows.length ? Number(rows[0].total ?? 0) : 0;
   }
 
+  /** 区间内指标告警日志条数（日报摘要用） */
+  countMetricAlertLogsSince(since: number): number {
+    const rows = this.rows<{ total: number | null }>(
+      `SELECT COUNT(*) AS total FROM logs
+       WHERE at >= ? AND source = 'system'
+         AND (message LIKE '%指标阈值告警%' OR message LIKE '%指标变化告警%')`,
+      since,
+    );
+    return rows.length ? Number(rows[0].total ?? 0) : 0;
+  }
+
   clearLogs(): void {
     this.sql.exec("DELETE FROM logs");
   }
@@ -2222,6 +2233,17 @@ export class Store {
       "SELECT COUNT(*) AS total FROM monitor_hits WHERE monitor_id = ? AND at >= ?",
       monitorId,
       since,
+    );
+    return rows.length ? Number(rows[0].total ?? 0) : 0;
+  }
+
+  /** 命中时间落在 [from, to) 的条数（日报/周报区间统计用） */
+  countMonitorHitsBetween(monitorId: number, from: number, to: number): number {
+    const rows = this.rows<{ total: number | null }>(
+      "SELECT COUNT(*) AS total FROM monitor_hits WHERE monitor_id = ? AND at >= ? AND at < ?",
+      monitorId,
+      from,
+      to,
     );
     return rows.length ? Number(rows[0].total ?? 0) : 0;
   }

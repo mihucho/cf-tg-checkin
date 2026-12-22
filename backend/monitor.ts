@@ -25,6 +25,9 @@ import {
 import { validateSafeRegex } from "./metrics";
 import { MIN_RPC_BUDGET_MS, isBudgetExhaustedError } from "./telegram/deadline";
 import { errorMessage, isConnectionError } from "./telegram/client";
+import { buildMonitorAutoPauseContent, buildMonitorHitContent } from "./notify/content";
+import type { DigestCard } from "./notify/digest";
+import type { NotifyTone } from "./notify/events";
 
 export const MAX_MONITORS = 10;
 export const MIN_POLL_MINUTES = 1;
@@ -703,6 +706,8 @@ export interface MonitorStoreLike {
 export interface MonitorNotifyPayload {
   title: string;
   text: string;
+  card?: DigestCard;
+  tone?: NotifyTone;
 }
 
 export interface MonitorNotifyOptions {
@@ -881,15 +886,23 @@ function sourceLabel(source: Target): string {
   return source.username ? `@${source.username}` : source.title || source.id;
 }
 
+function forwardDestinationLabel(dest: MonitorForwardTo): string {
+  if (dest === "self") return "收藏夹";
+  return dest.username ? `@${dest.username}` : dest.title || dest.id || "指定会话";
+}
+
 function formatHitNotify(monitor: Monitor, hit: MonitorHit, result: MonitorDeliverResult, terms: string[]): MonitorNotifyPayload {
   const source = hit.source ?? monitor.source;
-  const lines = [
-    `来源：${sourceLabel(source)}`,
-    `关键词：${terms.join("、") || "—"}`,
-    `内容：${(hit.excerpt || "").replace(/\s+/g, " ").slice(0, 300) || "（无文本）"}`,
-  ];
-  if (result.via === "copy") lines.push("来源禁止转发，已复制文本并附原消息链接");
-  return { title: `🔔 监控命中：${monitor.name}`, text: lines.join("\n") };
+  const content = buildMonitorHitContent({
+    monitorName: monitor.name,
+    source: sourceLabel(source),
+    terms,
+    excerpt: hit.excerpt || "",
+    link: monitorMessageLink(source, hit.sourceMsgId),
+    destination: forwardDestinationLabel(monitor.forwardTo),
+    delivery: result,
+  });
+  return { ...content };
 }
 
 async function notifyHit(
@@ -913,12 +926,10 @@ async function notifyHit(
 async function notifyAutoPause(monitor: Monitor, deps: MonitorPollDeps): Promise<void> {
   if (!deps.notify) return;
   try {
+    const content = buildMonitorAutoPauseContent(monitor.name);
     await deps.notify(
       monitor,
-      {
-        title: `⏸️ 监控已自动暂停：${monitor.name}`,
-        text: "1 小时内命中超过 100 条，已自动暂停该监控。确认来源内容后可在任务页「监控」里重新启用（将重新建立基线）。",
-      },
+      { ...content },
       { subjectKey: `monitor:${monitor.id}`, force: true, deadline: deps.deadline },
     );
   } catch {

@@ -8,6 +8,8 @@
  * 已知的回溯炸弹结构；输入统一截断到 4000 字符，pattern 上限 200 字符。
  */
 import type { ExtractAlert, ExtractKind, ExtractRule, LogEntry, MetricPoint, Task } from "./types";
+import type { DigestCard } from "./notify/digest";
+import { buildMetricAlertContent } from "./notify/content";
 
 export const MAX_EXTRACT_RULES = 8;
 export const MAX_EXTRACT_PATTERN = 200;
@@ -991,7 +993,7 @@ export interface MetricOrchestrationDeps {
   store: MetricOrchestrationStore;
   notify: (
     type: "metric_changed" | "metric_threshold",
-    payload: { title: string; text: string; task: Task },
+    payload: { title: string; text: string; card?: DigestCard; task: Task },
     options: { throttleKey: string; deadline?: number },
   ) => Promise<boolean>;
   subscriptions: MetricAlertSubscriptions;
@@ -1073,15 +1075,33 @@ export async function processTaskMetrics(
       };
       const currentText = formatMetricValue(rule, point);
       const unitSuffix = rule.unit ? ` ${rule.unit}` : "";
+      const previousText = previous ? formatMetricValue(rule, previous) : "—";
+      const deltaText =
+        decision.delta !== null
+          ? `${decision.delta > 0 ? "+" : ""}${roundMetric(decision.delta)}${unitSuffix}`
+          : "";
+      const content = (alertKind: typeof kind) => {
+        const threshold = alertKind === "threshold" ? decision.threshold : null;
+        const limit = threshold === "above" ? rule.alert?.thresholdAbove : rule.alert?.thresholdBelow;
+        return buildMetricAlertContent({
+          kind: alertKind === "threshold" ? "metric_threshold" : "metric_changed",
+          taskName: task.name,
+          taskId: task.id,
+          ruleName: rule.name,
+          targetLabel: item.targetLabel,
+          currentText,
+          previousText,
+          deltaText,
+          threshold:
+            threshold && limit !== undefined && limit !== null
+              ? { side: threshold, limitText: `${limit}${unitSuffix}` }
+              : null,
+        });
+      };
 
       if (kind === "threshold") {
-        const threshold = decision.threshold;
-        const limit = threshold === "above" ? rule.alert?.thresholdAbove : rule.alert?.thresholdBelow;
-        const title = `🚨 指标阈值告警：任务「${task.name}」· ${rule.name}`;
-        const text =
-          `目标：${item.targetLabel}\n当前值：${currentText}，${threshold === "above" ? "高于上限" : "低于下限"} ${limit}` +
-          `\n定位：任务 #${task.id} / 规则「${rule.name}」`;
-        const delivered = await deps.notify("metric_threshold", { title, text, task }, options);
+        const built = content(kind);
+        const delivered = await deps.notify("metric_threshold", { ...built, task }, options);
         summary.alerts.push({ type: "metric_threshold", delivered, throttleKey });
         if (delivered) {
           deps.store.addLog({
@@ -1091,23 +1111,15 @@ export async function processTaskMetrics(
             ok: false,
             level: "warn",
             message: `指标阈值告警：规则「${rule.name}」（${item.targetLabel}）`,
-            detail: text,
+            detail: built.text,
             source: "system",
           });
         }
         continue;
       }
 
-      const previousText = previous ? formatMetricValue(rule, previous) : "—";
-      const deltaText =
-        decision.delta !== null
-          ? `${decision.delta > 0 ? "+" : ""}${roundMetric(decision.delta)}${unitSuffix}`
-          : "";
-      const title = `📊 指标变化：任务「${task.name}」· ${rule.name}`;
-      const text =
-        `目标：${item.targetLabel}\n当前值：${currentText}（上次：${previousText}${deltaText ? `，变化 ${deltaText}` : ""}）` +
-        `\n定位：任务 #${task.id} / 规则「${rule.name}」`;
-      const delivered = await deps.notify("metric_changed", { title, text, task }, options);
+      const built = content(kind);
+      const delivered = await deps.notify("metric_changed", { ...built, task }, options);
       summary.alerts.push({ type: "metric_changed", delivered, throttleKey });
       if (delivered) {
         deps.store.addLog({
