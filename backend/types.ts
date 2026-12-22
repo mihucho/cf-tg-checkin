@@ -115,6 +115,10 @@ export interface ExtractRule {
   name: string;
   kind: ExtractKind;
   pattern: string;
+  /** 数字规则聚合语义：total=每次是当前总量（默认）；sum=每次是新增量，日报/周报按区间求和 */
+  aggregate?: "total" | "sum";
+  /** 阈值告警依据：single=本次提取值（默认）；day=按设置时区当前统计日的当日累计值（仅 sum 数字规则可用） */
+  thresholdBasis?: "single" | "day";
   /** 附属配置（不写入 DSL，随 JSON 导出/导入） */
   unit?: string;
   alert?: ExtractAlert;
@@ -309,6 +313,8 @@ export interface MetricOverviewCard {
   ruleId: string;
   ruleName: string;
   kind: ExtractKind;
+  /** 统计方式：total 取最新值；sum 累计求和 */
+  aggregate: "total" | "sum";
   unit?: string;
   latest: {
     valueNum: number | null;

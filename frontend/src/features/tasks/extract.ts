@@ -60,6 +60,10 @@ export interface ExtractRuleModel {
   name: string;
   kind: "number" | "text";
   pattern: string;
+  /** 数字规则的聚合语义：total=当前总量；sum=本次新增量 */
+  aggregate: "total" | "sum";
+  /** 阈值告警依据：single=本次提取值；day=当日累计（仅累计求和规则可用） */
+  thresholdBasis: "single" | "day";
   unit: string;
   alert: ExtractAlertModel;
   /** 试算样本：粘贴回复原文，或由任务最近一次回复预填 */
@@ -78,6 +82,8 @@ export function defaultExtractRule(sample = "", sampleAuto = Boolean(sample)): E
     name: "",
     kind: "number",
     pattern: "",
+    aggregate: "total",
+    thresholdBasis: "single",
     unit: "",
     alert: { onChange: false, thresholdAbove: "", thresholdBelow: "", deltaAtLeast: "" },
     sample,
@@ -102,6 +108,11 @@ export function fromExtractRule(rule: ExtractRule, sample = ""): ExtractRuleMode
     name: String(rule.name || ""),
     kind: rule.kind === "text" ? "text" : "number",
     pattern: String(rule.pattern || ""),
+    aggregate: rule.kind !== "text" && rule.aggregate === "sum" ? "sum" : "total",
+    thresholdBasis:
+      rule.kind !== "text" && rule.aggregate === "sum" && rule.thresholdBasis === "day"
+        ? "day"
+        : "single",
     unit: String(rule.unit || ""),
     alert: {
       onChange: alert.onChange === true,
@@ -155,6 +166,10 @@ export function extractRuleDrafts(rules: ExtractRuleModel[]): ExtractRule[] {
         name: rule.name.trim().slice(0, 40),
         kind: rule.kind,
         pattern: rule.pattern,
+        ...(rule.kind === "number" && rule.aggregate === "sum" ? { aggregate: "sum" as const } : {}),
+        ...(rule.kind === "number" && rule.aggregate === "sum" && rule.thresholdBasis === "day"
+          ? { thresholdBasis: "day" as const }
+          : {}),
         ...(rule.unit.trim() ? { unit: rule.unit.trim().slice(0, 10) } : {}),
         ...(alert ? { alert } : {}),
       };
@@ -162,7 +177,7 @@ export function extractRuleDrafts(rules: ExtractRuleModel[]): ExtractRule[] {
 }
 
 export async function testExtractRule(
-  rule: Pick<ExtractRuleModel, "kind" | "pattern" | "unit">,
+  rule: Pick<ExtractRuleModel, "kind" | "pattern" | "unit"> & { aggregate?: ExtractRuleModel["aggregate"] },
   input: string,
 ): Promise<{ matched: boolean; message: string }> {
   if (!rule.pattern.trim()) return { matched: false, message: "请填写正则表达式" };
@@ -181,9 +196,15 @@ export async function testExtractRule(
     if (res.matched) {
       const unit = rule.unit.trim() ? ` ${rule.unit.trim()}` : "";
       const value = rule.kind === "number" ? String(res.valueNum ?? "") : String(res.valueText ?? "");
+      const aggregateHint =
+        rule.kind === "number"
+          ? rule.aggregate === "sum"
+            ? "；统计方式：累计求和，本次新增将计入累计，日报/周报按区间求和"
+            : "；统计方式：取最新值，按最新值比较"
+          : "";
       return {
         matched: true,
-        message: `匹配成功：${res.raw ?? ""} → ${value}${unit}（${res.elapsedMs ?? 0}ms）`,
+        message: `匹配成功：${res.raw ?? ""} → ${value}${unit}（${res.elapsedMs ?? 0}ms）${aggregateHint}`,
       };
     }
     return { matched: false, message: res.error || "未匹配到结果" };
@@ -220,6 +241,10 @@ export async function buildExtractRulesPayload(rules: ExtractRuleModel[]): Promi
       name,
       kind: rule.kind,
       pattern: rule.pattern,
+      ...(rule.kind === "number" && rule.aggregate === "sum" ? { aggregate: "sum" as const } : {}),
+      ...(rule.kind === "number" && rule.aggregate === "sum" && rule.thresholdBasis === "day"
+        ? { thresholdBasis: "day" as const }
+        : {}),
       ...(rule.unit.trim() ? { unit: rule.unit.trim().slice(0, 10) } : {}),
       ...(alert ? { alert } : {}),
     });

@@ -311,7 +311,7 @@ export function openLiveRun(task: Task): void {
 export async function runTask(task: Task): Promise<void> {
   const confirmed = await confirmDialog({
     title: "立即执行这个任务？",
-    message: `会用「${task.name}」当前配置真实执行一次：发消息、点按钮都会真的发到 Telegram。手动执行不打乱原来的定时。`,
+    message: `会用「${task.name}」当前配置真实执行一次，消息和按钮都会真的发到 Telegram。`,
     confirmLabel: "立即执行",
   });
   if (!confirmed) return;

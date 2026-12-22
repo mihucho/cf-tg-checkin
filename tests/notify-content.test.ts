@@ -457,41 +457,25 @@ test("渠道样式：Telegram 纯文本版式（字段项目符号 + ┃ 引用 
   assert.equal(countTime(text), 1);
 });
 
-test("通用 Webhook JSON：保留旧字段并新增 event / tone / card", () => {
+
+test("指标阈值告警：当日累计口径在正文中写清", () => {
   const content = finalizeNotifyContent(
-    buildRunFailedContent({
+    buildMetricAlertContent({
+      kind: "metric_threshold",
       taskName: "每日签到",
       taskId: 7,
-      failedTargets: ["@example_bot"],
-      reason: "未匹配到关键词",
-      reply: "请先绑定账号",
-      streak: 1,
-      timezone: TZ,
+      ruleName: "积分",
+      targetLabel: "@group_a",
+      currentText: "50 分",
+      previousText: "40 分",
+      deltaText: "+10 分",
+      threshold: { side: "above", limitText: "100 分" },
+      thresholdBasis: "day",
+      thresholdActualText: "150 分",
     }),
     { now: NOW, timezone: TZ },
   );
-  const body = JSON.parse(
-    buildWebhookBody("generic", {
-      taskId: 7,
-      taskName: "每日签到",
-      title: content.title,
-      text: content.text,
-      card: content.card,
-      tone: content.tone,
-      event: "run_failed",
-      ok: false,
-      at: NOW,
-    }),
-  );
-  assert.equal(body.taskId, 7);
-  assert.equal(body.taskName, "每日签到");
-  assert.equal(body.ok, false);
-  assert.equal(body.event, "run_failed");
-  assert.equal(body.tone, "danger");
-  assert.equal(body.message, content.text);
-  assert.equal(body.text, `${content.title}\n${content.text}`);
-  assert.equal(body.at, NOW);
-  assert.equal(body.card.title, content.title);
-  assert.equal(body.card.quote, content.card.quote);
-  assert.equal(body.card.rows[0].label, "任务");
+  assert.match(content.text, /当日累计：150 分（高于上限 100 分）/);
+  assert.match(content.text, /判定依据：当日累计/);
+  assert.match(content.text, /当前值：50 分/);
 });

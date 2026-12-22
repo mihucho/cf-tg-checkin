@@ -36,18 +36,15 @@ test("buildTestMessage：最简结构（摘要 / 引用 / 明细 / 备注 / 时�
   assert.ok(order.every((idx, i) => idx >= 0 && (i === 0 || idx > order[i - 1])), "摘要 → 引用 → 明细 → 备注 → 时间");
 });
 
-test("failureNoticeText：有机器人回复时附在原因后面", () => {
-  const text = failureNoticeText("未匹配到关键词（签到成功）", "请先绑定账号\n发送 /bind 完成绑定");
-  assert.equal(text, "未匹配到关键词（签到成功）\n机器人回复：请先绑定账号\n发送 /bind 完成绑定");
-});
-
-test("failureNoticeText：没有回复 / 空白回复时只留原因", () => {
+test("failureNoticeText：回复拼接、空值与截断边界", () => {
+  assert.equal(
+    failureNoticeText("未匹配到关键词（签到成功）", "请先绑定账号\n发送 /bind 完成绑定"),
+    "未匹配到关键词（签到成功）\n机器人回复：请先绑定账号\n发送 /bind 完成绑定",
+  );
   assert.equal(failureNoticeText("执行超时", null), "执行超时");
   assert.equal(failureNoticeText("执行超时", ""), "执行超时");
   assert.equal(failureNoticeText("执行超时", "   "), "执行超时");
-});
 
-test("failureNoticeText：原因 300 字、回复 500 字分别截断", () => {
   const reason = "因".repeat(400);
   const reply = "回".repeat(600);
   const text = failureNoticeText(reason, reply);
@@ -55,7 +52,6 @@ test("failureNoticeText：原因 300 字、回复 500 字分别截断", () => {
   assert.equal(line1.length, 300);
   assert.equal(line2, `机器人回复：${"回".repeat(500)}…`);
 });
-
 
 test("buildTestMessage：各渠道按最简结构渲染且不重复", () => {
   const base = {

@@ -127,7 +127,7 @@ function QuickStartCard({ settings }: { settings: Settings }) {
 
 function TrendChart({ trend }: { trend: Array<{ date: string; ok: number; fail: number }> }) {
   if (!trend.length) {
-    return <div className="ov-chart-empty">还没有执行记录，运行任务后会出现近 7 天趋势。</div>;
+    return <div className="ov-chart-empty">还没有执行记录，运行后显示近 7 天趋势。</div>;
   }
   const peak = Math.max(1, ...trend.map((point) => point.ok + point.fail));
   const maxVal = Math.max(3, Math.ceil((peak * 1.2) / 3) * 3);
@@ -421,12 +421,12 @@ export function OverviewPage({ now }: { now: number }) {
             <div>
               <span className="eyebrow">数据提取</span>
               <h2 className="ov-section-title">指标看板</h2>
-              <p className="ov-section-desc">任务回复里提取的最新指标与最近趋势，点开看 30 / 90 天走势。</p>
+              <p className="ov-section-desc">点开卡片看 30 / 90 天走势。</p>
             </div>
           </div>
           <div className="metric-grid">
             {metricCards.map((card) => {
-              const label = `${card.ruleName || "指标"} · ${card.taskName || `任务 #${card.taskId}`}`;
+              const label = `${card.aggregate === "sum" ? "累计求和 " : ""}${card.ruleName || "指标"} · ${card.taskName || `任务 #${card.taskId}`}`;
               return (
                 <Button
                   key={`${card.taskId}-${card.targetKey}-${card.ruleId}`}
@@ -437,7 +437,14 @@ export function OverviewPage({ now }: { now: number }) {
                   onClick={() => openMetricChartDialog(card)}
                 >
                   <span className="upcoming-main">
-                    <span className="upcoming-name">{card.ruleName || "指标"}</span>
+                    <span className="upcoming-name">
+                      {card.ruleName || "指标"}
+                      {card.aggregate === "sum" ? (
+                        <span className="tk-metric-aggregate" title="累计求和">
+                          累计
+                        </span>
+                      ) : null}
+                    </span>
                     <span className="upcoming-meta">
                       {[card.taskName || `任务 #${card.taskId}`, card.targetLabel].filter(Boolean).join(" · ")}
                     </span>
@@ -467,7 +474,6 @@ export function OverviewPage({ now }: { now: number }) {
           <div>
             <span className="eyebrow">健康度</span>
             <h2 className="ov-section-title">运行状态</h2>
-            <p className="ov-section-desc">连接、调度与最近一次检查是否正常。</p>
           </div>
         </div>
         <div className="ov-status-cards">
@@ -545,7 +551,7 @@ export function OverviewPage({ now }: { now: number }) {
             <header className="card-head">
               <div>
                 <h2 className="card-title">接下来</h2>
-                <p className="card-desc">最近的排期任务。</p>
+                
               </div>
               <a className="link" href="#/tasks">
                 <span>全部任务</span>
@@ -594,7 +600,7 @@ export function OverviewPage({ now }: { now: number }) {
             <header className="card-head">
               <div>
                 <h2 className="card-title">最近活动</h2>
-                <p className="card-desc">最新的执行结果与系统事件。</p>
+                
               </div>
               <a className="link" href="#/logs">
                 <span>查看全部</span>

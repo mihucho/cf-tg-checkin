@@ -129,9 +129,9 @@ function StepCredentials({ account, pending }: { account: AccountInfo; pending: 
         >
           my.telegram.org
         </a>{" "}
-        的 API development tools 里创建一个应用，就能看到这两个值。它们只会发给服务端。
+        的 API development tools 创建应用即可看到这两个值。
       </FormNote>
-      <Field id="account-api-id" label="应用 ID" hint="纯数字。my.telegram.org 里叫 api_id。">
+      <Field id="account-api-id" label="应用 ID" hint="纯数字。">
         <Input
           id="account-api-id"
           name="apiId"
@@ -146,7 +146,7 @@ function StepCredentials({ account, pending }: { account: AccountInfo; pending: 
       <Field
         id="account-api-hash"
         label="应用密钥"
-        hint="只在服务端保存；重新登录时需要再填一次。"
+        hint="只在服务端保存。"
       >
         <Input
           id="account-api-hash"
@@ -163,7 +163,7 @@ function StepCredentials({ account, pending }: { account: AccountInfo; pending: 
       <Field
         id="account-phone"
         label="手机号"
-        hint="国际格式，含国家码，例如 +8613800000000。"
+        hint="含国家码，例如 +8613800000000。"
       >
         <Input
           id="account-phone"
@@ -225,13 +225,13 @@ function StepCode({
   return (
     <form className="form-grid" noValidate onSubmit={handleSubmit}>
       <FormNote>
-        {`验证码已发送到 ${destination}，在 Telegram 的「Telegram 服务通知」里查看。`}
+        {`验证码已发送到 ${destination}，在 Telegram「服务通知」里查看。`}
       </FormNote>
       {hint ? <Banner kind="info">{hint}</Banner> : null}
       <Field
         id="account-code"
         label="验证码"
-        hint="5 位左右数字；如果没收到，可以返回上一步重新发送。"
+        hint="没收到可返回上一步重发。"
       >
         <Input
           id="account-code"
@@ -329,7 +329,6 @@ export function AccountWizard({
     <SectionCard
       className="account-auth-card"
       title="登录 Telegram 账号"
-      description="用你在 my.telegram.org 申请的应用登录，按步骤完成。"
     >
       <div className="wizard">
         <Stepper step={step} />

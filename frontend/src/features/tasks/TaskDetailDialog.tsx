@@ -22,7 +22,13 @@ import { reloadLogsFromFirstPage } from "@/features/logs/actions";
 import { isExecutionLog } from "@/features/logs/helpers";
 import { formatMetricValue } from "@/features/metrics/format";
 import { TaskMetricsChart } from "@/features/metrics/TaskMetricsChart";
-import { buildTaskMetricSeries } from "@/features/metrics/taskSeries";
+import {
+  applyMetricSeriesMode,
+  buildTaskMetricSeries,
+  metricAggregateLabel,
+  metricSeriesModeLabel,
+  type TaskMetricSeriesMode,
+} from "@/features/metrics/taskSeries";
 import { openLiveRun } from "./LiveRunDialog";
 import { openEditor } from "./openEditor";
 
@@ -58,6 +64,7 @@ function TaskDetailDialog({ task }: { task: Task }) {
   const [runs, setRuns] = useState<LogEntry[]>([]);
   const [metricGroups, setMetricGroups] = useState<MetricGroup[]>([]);
   const [selectedMetricKey, setSelectedMetricKey] = useState("");
+  const [metricMode, setMetricMode] = useState<TaskMetricSeriesMode>("raw");
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -101,6 +108,7 @@ function TaskDetailDialog({ task }: { task: Task }) {
   const numericSeries = buildTaskMetricSeries(metricGroups, multiTarget);
   const activeSeries =
     numericSeries.find((series) => series.key === selectedMetricKey) ?? numericSeries[0] ?? null;
+  const activeDisplaySeries = activeSeries ? applyMetricSeriesMode(activeSeries, metricMode) : null;
   const seriesGroupKeys = new Set(
     numericSeries.map((series) => `${series.targetKey}\u0000${series.ruleId}`),
   );
@@ -149,24 +157,52 @@ function TaskDetailDialog({ task }: { task: Task }) {
                     activeItemClassName="is-active"
                     role="tablist"
                     ariaLabel="指标图表切换"
-                    items={numericSeries.map((series) => ({
-                      key: series.key,
-                      label: (
-                        <span className="task-metric-tab-label">
-                          <span
-                            className="metric-tab-dot"
-                            style={{ background: series.color }}
-                            aria-hidden="true"
-                          />
-                          <span className="task-metric-tab-name">{series.name}</span>
-                          <span className="task-metric-tab-value num">{series.latestLabel}</span>
-                        </span>
-                      ),
-                    }))}
-                    onChange={setSelectedMetricKey}
+                    items={numericSeries.map((series) => {
+                      const display =
+                        series.key === activeSeries.key
+                          ? applyMetricSeriesMode(series, metricMode)
+                          : series;
+                      return {
+                        key: series.key,
+                        label: (
+                          <span className="task-metric-tab-label">
+                            <span
+                              className="metric-tab-dot"
+                              style={{ background: series.color }}
+                              aria-hidden="true"
+                            />
+                            <span className="task-metric-tab-name">{series.name}</span>
+                            <span className="task-metric-aggregate">
+                              {metricAggregateLabel(series.aggregate)}
+                            </span>
+                            <span className="task-metric-tab-value num">{display.latestLabel}</span>
+                          </span>
+                        ),
+                      };
+                    })}
+                    onChange={(key) => {
+                      setSelectedMetricKey(key);
+                      setMetricMode("raw");
+                    }}
                   />
-                  <div role="tabpanel" aria-label={activeSeries.name}>
-                    <TaskMetricsChart series={activeSeries} timezone={tz} />
+                  {activeSeries.aggregate === "sum" ? (
+                    <SlidingTabs
+                      activeKey={metricMode}
+                      className="task-metric-tabs task-metric-mode-tabs"
+                      indicatorClassName="task-metric-tab-indicator"
+                      itemClassName="task-metric-tab"
+                      activeItemClassName="is-active"
+                      role="tablist"
+                      ariaLabel="统计口径切换"
+                      items={[
+                        { key: "raw", label: metricSeriesModeLabel("raw") },
+                        { key: "cumulative", label: metricSeriesModeLabel("cumulative") },
+                      ]}
+                      onChange={(key) => setMetricMode(key === "cumulative" ? "cumulative" : "raw")}
+                    />
+                  ) : null}
+                  <div role="tabpanel" aria-label={`${activeSeries.name}（${activeDisplaySeries ? (activeSeries.aggregate === "sum" ? metricSeriesModeLabel(metricMode) : metricAggregateLabel(activeSeries.aggregate)) : metricAggregateLabel(activeSeries.aggregate)}）`}>
+                    <TaskMetricsChart series={activeSeries} mode={metricMode} timezone={tz} />
                   </div>
                 </div>
               ) : null}

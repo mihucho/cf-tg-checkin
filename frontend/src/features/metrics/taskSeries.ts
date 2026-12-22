@@ -24,12 +24,54 @@ export interface TaskMetricSeries {
   targetKey: string;
   name: string;
   unit: string;
+  aggregate: "total" | "sum";
   color: string;
   points: TaskMetricSeriesPoint[];
   latestValueNum: number;
   latestAt: number;
   /** 图例展示用：最新值（含单位） */
   latestLabel: string;
+}
+
+export type TaskMetricSeriesMode = "raw" | "cumulative";
+
+/** 统计方式文案（取最新值 / 累计求和） */
+export function metricAggregateLabel(aggregate: string | null | undefined): string {
+  return aggregate === "sum" ? "累计求和" : "取最新值";
+}
+
+/** 图表口径文案（单次值 / 累计值） */
+export function metricSeriesModeLabel(mode: TaskMetricSeriesMode): string {
+  return mode === "cumulative" ? "累计值" : "单次值";
+}
+
+/** 累计值 = 当前查询区间内从第一个点起的运行累计 */
+export function cumulativeMetricPoints(points: TaskMetricSeriesPoint[]): TaskMetricSeriesPoint[] {
+  let running = 0;
+  return points.map((point) => {
+    running += point.valueNum;
+    return { at: point.at, valueNum: Math.round(running * 1_000_000) / 1_000_000 };
+  });
+}
+
+/** 按口径生成展示系列：累计求和规则在 cumulative 模式下展示运行累计，其余保持单次值 */
+export function applyMetricSeriesMode(
+  series: TaskMetricSeries,
+  mode: TaskMetricSeriesMode,
+): TaskMetricSeries {
+  if (series.aggregate !== "sum" || mode !== "cumulative" || !series.points.length) return series;
+  const points = cumulativeMetricPoints(series.points);
+  const latest = points[points.length - 1];
+  return {
+    ...series,
+    points,
+    latestValueNum: latest.valueNum,
+    latestAt: latest.at,
+    latestLabel: formatMetricValue(
+      { kind: "number", unit: series.unit },
+      { valueNum: latest.valueNum, valueText: null },
+    ),
+  };
 }
 
 function seriesColor(index: number): string {
@@ -69,6 +111,7 @@ export function buildTaskMetricSeries(groups: MetricGroup[], multiTarget: boolea
       targetKey: String(group.targetKey || ""),
       name,
       unit,
+      aggregate: group.kind !== "text" && group.aggregate === "sum" ? "sum" : "total",
       color: seriesColor(result.length),
       points,
       latestValueNum: latest.valueNum,

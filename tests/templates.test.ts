@@ -1603,3 +1603,38 @@ test("内置模板 branch-already-checked：先发 /start，命中「已签到�
   assert.equal(second.ok, true, second.detail);
   assert.deepEqual(notYet.sent, ["/start", "签到"]);
 });
+
+
+test("模板校验：提取规则支持 thresholdBasis（single / day），非法值拒绝", () => {
+  const make = (thresholdBasis: string) =>
+    basePackage({
+      id: "threshold-basis-template",
+      name: "阈值依据模板",
+      task: {
+        name: "阈值依据任务",
+        targetHint: "@example_bot",
+        schedule: { kind: "daily", time: "09:30" },
+        steps: [{ type: "text", text: "签到" }],
+        successKeywords: ["签到成功"],
+        extractRules: [
+          {
+            id: "r_sum",
+            name: "积分",
+            kind: "number",
+            pattern: "积分[：:]\\s*(\\d+)",
+            aggregate: "sum",
+            thresholdBasis,
+            unit: "分",
+          },
+        ],
+      },
+    });
+  const valid = validateRaw(make("day"));
+  assert.equal(valid.ok, true, valid.ok ? "" : valid.error);
+  if (valid.ok) {
+    assert.equal(valid.template.task.extractRules?.[0]?.thresholdBasis, "day");
+  }
+  const single = validateRaw(make("single"));
+  assert.equal(single.ok, true, single.ok ? "" : single.error);
+  assertInvalid(make("week"), /thresholdBasis/);
+});

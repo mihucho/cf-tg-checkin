@@ -46,7 +46,7 @@ function ImportDialog({ controller }: { controller: ImportController }) {
 
   return (
     <div className="stack-sm">
-      <p className="hint">支持本工具导出的 JSON（也接受单个任务的 JSON 数组）。重复任务默认跳过；如果重复条目带有提取规则，会把新的提取规则更新到已有任务。</p>
+      <p className="hint">支持导出的 JSON；重复任务跳过，带提取规则时更新已有任务。</p>
       <div className="input-row">
         <Button size="sm" type="button" onClick={() => fileInputRef.current?.click()}>
           <Icon name="upload" size={15} />

@@ -154,6 +154,8 @@
       "name": "积分",              // ≤40 字，同一任务内唯一
       "kind": "number",            // number | text
       "pattern": "当前积分[：:]\\s*([\\d,]+)",  // ≤200 字，可编译且通过安全子集校验
+      "aggregate": "sum",          // 统计方式（数字规则）：total 取最新值（默认，如剩余次数）| sum 累计求和（如每次 +1 积分）；文本规则忽略；不写入 DSL，随 JSON 导出/导入与模板携带
+      "thresholdBasis": "day",     // 阈值告警依据（仅 aggregate=sum 的数字规则）：single 本次提取值（默认）| day 按设置时区当前统计日的任务+目标+规则当日累计值；不写入 DSL
       "unit": "分",                // 附属配置（≤10 字，不写入 DSL，随 JSON 导出）
       "alert": {                   // 附属配置（不写入 DSL）
         "onChange": true,          // 值变化通知
@@ -225,7 +227,7 @@
 | DELETE | `/api/tasks/:id` | – | `{ ok: true }` |
 | POST | `/api/tasks/:id/run` | – | `{ ok: boolean, log: LogEntry }`；任务正在执行时返回 409 |
 | GET | `/api/tasks/:id/live` | – | 实时执行状态：`{ taskId, taskName, startedAt, finishedAt, running, ok, message, events: [{ at, level, message }] }` |
-| GET | `/api/tasks/:id/command` | – | `{ command: string, hint: string \| null }`（把这个任务转成指令文本；含单位/告警等附属配置时 `hint` 提示改用导出） |
+| GET | `/api/tasks/:id/command` | – | `{ command: string, hint: string \| null }`（把这个任务转成指令文本；含统计方式/单位/告警等附属配置时 `hint` 提示改用导出） |
 | POST | `/api/tasks/:id/clone` | – | `{ task }`（复制一份，名字加「副本」、默认停用） |
 | POST | `/api/tasks/batch-update` | `{ ids: number[], enabled?: boolean, group?: string }` | `{ ok, updated }`（一次改多个任务的启停/分组） |
 | POST | `/api/tasks/delete-batch` | `{ ids: number[] }`（最多 200 个） | `{ ok: true, deleted: number }` |
@@ -388,12 +390,12 @@ tick 每轮分批清理（单批 ≤200 行）；删除任务时级联删除其�
 | 方法 | 路径 | 请求体 / 参数 | 响应 |
 | --- | --- | --- | --- |
 | POST | `/api/extract/test` | `{ pattern, kind: "number" \| "text", input }`（`input` 截断 4000 字符） | `{ ok, matched, raw, valueNum, valueText, error, elapsedMs, truncated }`；正则不合法/高危结构返回 400 `{ error }` |
-| GET | `/api/metrics?taskId=&targetKey=&ruleId=&days=30` | `days` 1–365，默认 30 | `{ taskId, targetKey, ruleId, days, groups: [{ taskId, taskName, targetKey, targetLabel, ruleId, ruleName, kind, unit, series, latest, dayChange, weekChange }], series, latest, dayChange, weekChange }`；按目标 + 规则分组，`latest/dayChange/weekChange` 仅在只有一个分组时有值 |
-| GET | `/api/metrics/overview` | – | `{ cards: MetricOverviewCard[] }`（服务端聚合：名称、当前值、较昨日/较上周变化、迷你趋势序列）；`/api/state` 的 `metrics` 字段也提供同一份数据 |
+| GET | `/api/metrics?taskId=&targetKey=&ruleId=&days=30` | `days` 1–365，默认 30 | `{ taskId, targetKey, ruleId, days, groups: [{ taskId, taskName, targetKey, targetLabel, ruleId, ruleName, kind, aggregate, unit, series, latest, dayChange, weekChange }], series, latest, dayChange, weekChange }`；`aggregate` 为统计方式（`total` 取最新值 / `sum` 累计求和，文本与老数据默认 `total`）；按目标 + 规则分组，`latest/dayChange/weekChange` 仅在只有一个分组时有值；返回区间内全部数据点，不受 5000 点上限截断 |
+| GET | `/api/metrics/overview` | – | `{ cards: MetricOverviewCard[] }`（服务端聚合：名称、当前值、`aggregate` 统计方式、较昨日/较上周变化、迷你趋势序列）；`/api/state` 的 `metrics` 字段也提供同一份数据 |
 
 正则校验（保存任务与试算共用）：pattern ≤200 字符、可编译、必须包含至少一个捕获组（捕获组 1 为值，非捕获组 / 环视 / 转义括号不计入）、不允许换行/控制字符；拒绝反向引用（`\1`、`\k<...>`）、嵌套量词与重复的交替分组（如 `(a+)+`、`(a*)*`、`(a|aa)+`、`(a+){1,20}`、`((a|aa))+`）以及相邻重叠的无限量词（如 `a*a*`、`.*.*`，含被零宽结构 / 空分组 / 可空分组隔开，且会传播可空分组内部的无限量词）。`POST /api/extract/test` 的 `kind` 默认 `number`。
 
-告警事件 `metric_changed` / `metric_threshold` 走现有通知管线，默认关闭；同一任务同一规则共用 1 小时节流桶（`notify:metric_alert:task:<id>:rule:<ruleId>:at`），单次判定优先已订阅的阈值告警；阈值事件未订阅时回退到已订阅的变化告警，不同规则互不压制。`alert` 同时配置上下限时必须 `thresholdBelow < thresholdAbove`。`unit` 与 `alert` 属于附属配置，不写入指令 DSL，以 JSON 导出/导入为准。
+告警事件 `metric_changed` / `metric_threshold` 走现有通知管线，默认关闭；同一任务同一规则共用 1 小时节流桶（`notify:metric_alert:task:<id>:rule:<ruleId>:at`），单次判定优先已订阅的阈值告警；阈值事件未订阅时回退到已订阅的变化告警，不同规则互不压制。`alert` 同时配置上下限时必须 `thresholdBelow < thresholdAbove`。`aggregate`（统计方式：`total` 取最新值 / `sum` 累计求和）与 `unit`、`alert` 属于附属配置，不写入指令 DSL，以 JSON 导出/导入为准。日报/周报中 `total` 规则取区间内最新值，`sum` 规则按「任务 + 目标 + 规则」对区间内数值点求和（日报显示「今日累计」，周报显示「本周累计」并与上周求和对比）；周报「涉及 N 条规则」按 `taskId + ruleId` 去重。阈值告警默认按本次提取值判定，`thresholdBasis: "day"`（仅累计求和数字规则可用）时按 `Settings.timezone` 本地日的该任务+目标+规则当日累计值（含本次）判定，告警正文与日志标注「当日累计」或「本次提取」；变化告警始终按单次提取值判定。
 
 监控命中通知事件 `monitor_hit` 走同一管线（默认开启、可关、1 小时节流），主体键为 `monitor:<id>`，节流键 `notify:monitor_hit:monitor:<id>:at`；自动暂停通知带 `force` 不受节流窗口压制。
 

@@ -41,7 +41,7 @@ import {
   shouldSendWeeklyDigest,
   topFailingTasks,
   weekStart,
-  type DigestMetricItem,
+  buildDigestMetricItemsFromGroups,
   type DigestMetricsSummary,
   type DigestMonitorSummary,
 } from "./notify/digest";
@@ -2039,75 +2039,38 @@ export class TgAgent implements DurableObject {
     this.store.deleteKv(`notify:${kind}:lastFailMessage`);
   }
 
-  /** 给日报/周报拼指标摘要条目（按任务 + 目标 + 规则取最新值，可带上周对比） */
+  /** 给日报/周报拼指标摘要条目（total 取最新值，sum 按区间求和） */
   private digestMetricItems(
-    currentPoints: MetricPoint[],
-    previousPoints: MetricPoint[],
+    currentGroups: ReturnType<Store["metricDigestGroups"]>,
+    previousGroups: ReturnType<Store["metricDigestGroups"]>,
     tasks: Task[],
     includePrevious: boolean,
-  ): DigestMetricItem[] {
-    const taskMap = new Map(tasks.map((task) => [task.id, task]));
-    const keyOf = (point: MetricPoint) => `${point.taskId}:${point.targetKey}:${point.ruleId}`;
-    const latest = new Map<string, MetricPoint>();
-    for (const point of currentPoints) latest.set(keyOf(point), point);
-    const previous = new Map<string, MetricPoint>();
-    for (const point of previousPoints) previous.set(keyOf(point), point);
-    const formatValue = (point: MetricPoint, task: Task | undefined): string => {
-      const rule = task?.extractRules?.find((item) => item.id === point.ruleId);
-      if (rule) return formatMetricValue(rule, point);
-      if (point.valueNum !== null) return String(roundMetric(point.valueNum));
-      return point.valueText ?? "—";
-    };
-    const items = [...latest.entries()]
-      .map(([key, point]) => {
-        const task = taskMap.get(point.taskId);
-        const rule = task?.extractRules?.find((item) => item.id === point.ruleId);
-        const targetLabel =
-          task && task.targets && task.targets.length > 1
-            ? this.metricTargetLabel(task, point.targetKey)
-            : null;
-        let previousText: string | null = null;
-        let changeText: string | null = null;
-        if (includePrevious) {
-          const prev = previous.get(key);
-          if (prev) {
-            const prevTask = taskMap.get(prev.taskId);
-            previousText = formatValue(prev, prevTask);
-            if (point.valueNum !== null && prev.valueNum !== null) {
-              const delta = roundMetric(point.valueNum - prev.valueNum);
-              const unitSuffix = rule?.unit ? ` ${rule.unit}` : "";
-              changeText = `${delta > 0 ? "+" : ""}${delta}${unitSuffix}`;
-            }
-          }
-        }
-        return {
-          at: point.at,
-          item: {
-            taskId: point.taskId,
-            taskName: task?.name ?? `任务 #${point.taskId}`,
-            ruleId: point.ruleId,
-            ruleName: rule?.name ?? point.ruleName,
-            ...(targetLabel ? { targetLabel } : {}),
-            value: formatValue(point, task),
-            ...(previousText ? { previous: previousText } : {}),
-            ...(changeText ? { change: changeText } : {}),
-          } satisfies DigestMetricItem,
-        };
-      })
-      .sort((a, b) => b.at - a.at)
-      .map((entry) => entry.item);
-    return items;
+  ) {
+    return buildDigestMetricItemsFromGroups({
+      current: currentGroups,
+      previous: previousGroups,
+      tasks,
+      includePrevious,
+      targetLabel: (task, targetKey) => this.metricTargetLabel(task, targetKey),
+    });
   }
 
   /** 当天指标提取/告警摘要；无数据返回 undefined（日报整段省略） */
   private dailyDigestMetrics(now: number, dayStart: number, tasks: Task[]): DigestMetricsSummary | undefined {
-    const points = this.store.listMetrics({ since: dayStart, until: now + 1, limit: 5000 });
+    const count = this.store.countMetrics(dayStart, now + 1);
     const alerts = this.store.countMetricAlertLogsSince(dayStart);
-    if (!points.length && !alerts) return undefined;
+    if (!count && !alerts) return undefined;
     return {
-      count: points.length,
+      count,
       alerts,
-      items: points.length ? this.digestMetricItems(points, [], tasks, false) : [],
+      items: count
+        ? this.digestMetricItems(
+            this.store.metricDigestGroups(dayStart, now + 1),
+            [],
+            tasks,
+            false,
+          )
+        : [],
     };
   }
 
@@ -2137,12 +2100,16 @@ export class TgAgent implements DurableObject {
     lastWeek: number,
     tasks: Task[],
   ): DigestMetricsSummary | undefined {
-    const current = this.store.listMetrics({ since: thisWeek, until: now + 1, limit: 5000 });
-    if (!current.length) return undefined;
-    const previous = this.store.listMetrics({ since: lastWeek, until: thisWeek - 1, limit: 5000 });
+    const count = this.store.countMetrics(thisWeek, now + 1);
+    if (!count) return undefined;
     return {
-      count: current.length,
-      items: this.digestMetricItems(current, previous, tasks, true),
+      count,
+      items: this.digestMetricItems(
+        this.store.metricDigestGroups(thisWeek, now + 1),
+        this.store.metricDigestGroups(lastWeek, thisWeek - 1),
+        tasks,
+        true,
+      ),
     };
   }
 
@@ -5456,21 +5423,8 @@ export class TgAgent implements DurableObject {
         detail: outcome.detail || null,
       });
       if (retryLog) {
-        // 中间重试：不 recordRun、不推进 next_run_at、不计 failStreak、不推送
-        try {
-          await this.processExtractedMetrics(client, task, outcomes, retryLog.id ?? null, options.deadline);
-        } catch (error) {
-          this.store.addLog({
-            taskId: task.id,
-            taskName: task.name,
-            at: Date.now(),
-            ok: true,
-            level: "warn",
-            message: `指标提取异常：${errorMessage(error)}`,
-            detail: null,
-            source: "system",
-          });
-        }
+        // 中间重试：不 recordRun、不推进 next_run_at、不计 failStreak、不推送，也不提取指标
+        // （指标只在最终结果落库，避免自动重试成功时同一次执行被累计两次）
         this.finishLive(task.id, false, retryLog.message);
         return retryLog;
       }
@@ -5718,6 +5672,7 @@ export class TgAgent implements DurableObject {
         },
         logId,
         ...(deadline !== undefined ? { deadline } : {}),
+        timezone: settings.timezone,
         notify: (type, payload, options) => this.notifyEvent(client, type, payload, options),
       },
     );
@@ -5731,7 +5686,7 @@ export class TgAgent implements DurableObject {
     days: number;
   }) {
     const since = Date.now() - options.days * 86_400_000;
-    const points = this.store.listMetrics({
+    const points = this.store.listAllMetrics({
       taskId: options.taskId,
       targetKey: options.targetKey,
       ruleId: options.ruleId,
@@ -5750,6 +5705,7 @@ export class TgAgent implements DurableObject {
         ruleId: latest.ruleId,
         ruleName: rule?.name ?? latest.ruleName,
         kind: (rule?.kind ?? (latest.valueNum !== null ? "number" : "text")) as ExtractKind,
+        aggregate: rule?.kind === "number" && rule.aggregate === "sum" ? ("sum" as const) : ("total" as const),
         unit: rule?.unit,
         series: group.series,
         latest,
@@ -5815,6 +5771,7 @@ export class TgAgent implements DurableObject {
         ruleId: rule.id,
         ruleName: rule.name,
         kind: rule.kind,
+        aggregate: rule.kind === "number" && rule.aggregate === "sum" ? ("sum" as const) : ("total" as const),
         ...(rule.unit ? { unit: rule.unit } : {}),
         latest: {
           valueNum: latest.valueNum,

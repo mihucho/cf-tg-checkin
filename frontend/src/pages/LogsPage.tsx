@@ -152,7 +152,7 @@ export function LogsPage() {
     <PageHead
       eyebrow="记录"
       title="日志"
-      description="任务执行记录与错误细节。点击行可展开细节，服务端只保留最近 2000 条。"
+      description="点击行展开细节，只保留最近 2000 条。"
       actions={[
         <Button key="refresh" loading={refreshing} onClick={() => void handleRefresh()}>
           <Icon name="refresh" size={15} />

@@ -8,6 +8,11 @@ import { Button } from "@/components/ui/button";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { EmptyState } from "@/components/PagePrimitives";
 import { formatMetricChange, formatMetricNumber, formatMetricValue } from "./format";
+import {
+  cumulativeMetricPoints,
+  metricSeriesModeLabel,
+  type TaskMetricSeriesMode,
+} from "./taskSeries";
 
 const RANGE_OPTIONS = [
   { value: "30", label: "30 天" },
@@ -117,6 +122,7 @@ function MetricChartView({ card }: { card: MetricOverviewCard }) {
   const [groups, setGroups] = useState<MetricGroup[] | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [mode, setMode] = useState<TaskMetricSeriesMode>("raw");
 
   useEffect(() => {
     let cancelled = false;
@@ -145,10 +151,16 @@ function MetricChartView({ card }: { card: MetricOverviewCard }) {
   }, [card.taskId, card.targetKey, card.ruleId, days]);
 
   const group = groups?.[0] ?? null;
-  const points = (group?.series ?? [])
+  const aggregate = group?.aggregate ?? card.aggregate ?? "total";
+  const rawPoints = (group?.series ?? [])
     .filter((point) => typeof point.valueNum === "number" && Number.isFinite(point.valueNum))
     .map((point) => ({ at: Number(point.at) || 0, valueNum: Number(point.valueNum) }));
-  const latest = group?.latest ?? card.latest ?? null;
+  const points =
+    aggregate === "sum" && mode === "cumulative" ? cumulativeMetricPoints(rawPoints) : rawPoints;
+  const latest =
+    aggregate === "sum" && mode === "cumulative" && points.length
+      ? { valueNum: points[points.length - 1].valueNum, valueText: null, at: points[points.length - 1].at }
+      : group?.latest ?? card.latest ?? null;
   const unit = group?.unit ?? card.unit;
   const ruleMeta = { kind: group?.kind ?? card.kind, unit };
 
@@ -170,14 +182,35 @@ function MetricChartView({ card }: { card: MetricOverviewCard }) {
           ))}
         </RadioGroup>
       </div>
+      {aggregate === "sum" ? (
+        <RadioGroup
+          aria-label="统计口径"
+          value={mode}
+          onValueChange={(value) => setMode(value === "cumulative" ? "cumulative" : "raw")}
+        >
+          <RadioGroupItem value="raw">
+            <span>{metricSeriesModeLabel("raw")}</span>
+          </RadioGroupItem>
+          <RadioGroupItem value="cumulative">
+            <span>{metricSeriesModeLabel("cumulative")}</span>
+          </RadioGroupItem>
+        </RadioGroup>
+      ) : null}
       <div className="field-hint">
         {[
-          formatMetricChange(group?.dayChange ?? card.dayChange, unit),
-          group?.weekChange === null || group?.weekChange === undefined
-            ? "较上周 —"
-            : `较上周 ${Number(group.weekChange) > 0 ? "+" : ""}${formatMetricNumber(group.weekChange)}${unit ? ` ${unit}` : ""}`,
+          aggregate === "sum" ? metricSeriesModeLabel(mode) : "",
+          ...(aggregate !== "sum" || mode === "raw"
+            ? [
+                formatMetricChange(group?.dayChange ?? card.dayChange, unit),
+                group?.weekChange === null || group?.weekChange === undefined
+                  ? "较上周 —"
+                  : `较上周 ${Number(group.weekChange) > 0 ? "+" : ""}${formatMetricNumber(group.weekChange)}${unit ? ` ${unit}` : ""}`,
+              ]
+            : []),
           `${points.length} 个数据点`,
-        ].join(" · ")}
+        ]
+          .filter(Boolean)
+          .join(" · ")}
       </div>
       {loading ? (
         <div className="hint">正在读取指标序列…</div>
@@ -208,7 +241,7 @@ function MetricChartView({ card }: { card: MetricOverviewCard }) {
 /** 打开指标详情弹窗：30 / 90 天趋势图（SVG） */
 export function openMetricChartDialog(card: MetricOverviewCard): void {
   openModal({
-    title: `${card.ruleName || "指标"} · ${card.taskName || `任务 #${card.taskId}`}`,
+    title: `${card.aggregate === "sum" ? "累计求和 · " : ""}${card.ruleName || "指标"} · ${card.taskName || `任务 #${card.taskId}`}`,
     size: "lg",
     body: createElement(MetricChartView, { key: `${card.taskId}-${card.targetKey}-${card.ruleId}`, card }),
     footer: createElement(

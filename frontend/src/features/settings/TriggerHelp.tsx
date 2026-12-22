@@ -23,9 +23,7 @@ export function TriggerHelp() {
       <div className="settings-extra-head">
         <div className="settings-extra-title">
           <h3 className="settings-section-title">指令写法</h3>
-          <p className="card-desc">
-            在收藏夹（或设置里的「指令来源」）里发一条消息，就能创建和管理任务。
-          </p>
+          <p className="card-desc">发一条消息即可创建或管理任务。</p>
         </div>
       </div>
       <div className="settings-extra-body">

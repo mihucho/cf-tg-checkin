@@ -118,7 +118,7 @@ export function SettingsView() {
 
   return (
     <Tabs value={activeTab} onValueChange={activate} className="page-settings">
-      <PageHead eyebrow="系统" title="设置" description="执行时间、消息指令与登录安全。保存后立即生效。" />
+      <PageHead eyebrow="系统" title="设置" />
       <SlidingTabs
         className="st-tabs"
         indicatorClassName="st-tab-indicator"

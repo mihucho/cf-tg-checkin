@@ -1238,6 +1238,7 @@ input[type="radio"] {
 .btn-xs.btn-icon {
   width: 28px;
   height: 28px;
+  padding: 0;
   border-radius: 8px;
 }
 
@@ -2590,6 +2591,165 @@ input[type="radio"] {
 
 .step-fields:empty {
   display: none;
+}
+
+/* 数据提取规则：识别 / 统计 / 提取后通知 三段 */
+
+.extract-rule {
+  gap: 12px;
+}
+
+.extract-part {
+  display: grid;
+  gap: 8px;
+}
+
+.extract-part + .extract-part {
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+
+.extract-part-title {
+  color: var(--text-2);
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+
+.segments.extract-method-group {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  padding: 0;
+  background: transparent;
+}
+
+.extract-method-group .extract-method-card {
+  position: relative;
+  display: grid;
+  flex: initial;
+  gap: 3px;
+  min-width: 0;
+  padding: 10px 12px 10px 34px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--field-bg);
+  color: var(--text-2);
+  text-align: left;
+  transition: border-color var(--dur) ease, background var(--dur) ease, color var(--dur) ease;
+}
+
+.extract-method-group .extract-method-card::before {
+  content: "";
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  width: 14px;
+  height: 14px;
+  border: 1.5px solid var(--line-strong);
+  border-radius: 50%;
+  background: transparent;
+}
+
+.extract-method-group .extract-method-card:hover {
+  border-color: var(--line-strong);
+  color: var(--text);
+}
+
+.extract-method-group .extract-method-card[data-state="checked"] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--text);
+}
+
+.extract-method-group .extract-method-card[data-state="checked"]::before {
+  border-color: var(--accent);
+  background: radial-gradient(circle, var(--accent) 0 4px, transparent 4px);
+}
+
+.extract-method-group .extract-method-card:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.extract-method-group .extract-method-card span {
+  display: block;
+  min-height: 0;
+  padding: 0;
+  text-align: left;
+}
+
+.extract-method-group .extract-method-card[data-state="checked"] span {
+  background: transparent;
+  box-shadow: none;
+}
+
+.extract-method-group .extract-method-card:focus-visible span {
+  outline: none;
+}
+
+.extract-method-group .extract-method-card .extract-method-name {
+  color: inherit;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.extract-method-group .extract-method-card .extract-method-example {
+  color: var(--text-3);
+  font-size: 0.75rem;
+  line-height: 1.45;
+}
+
+.extract-notify-trigger {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 9px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  font-size: 0.8125rem;
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--dur) ease, color var(--dur) ease;
+}
+
+.extract-notify-trigger::before {
+  content: "+";
+  flex: none;
+  width: 12px;
+  color: var(--text-3);
+  font-family: var(--mono);
+}
+
+.extract-notify-trigger[data-state="open"]::before {
+  content: "–";
+}
+
+.extract-notify-trigger:hover {
+  background: var(--fill-3);
+  color: var(--text);
+}
+
+.extract-notify-trigger:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.extract-notify-summary {
+  margin-left: auto;
+  color: var(--text-3);
+  font-size: 0.75rem;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+
+.extract-notify-body {
+  margin-top: 8px;
 }
 
 .steps-add {
@@ -5570,6 +5730,18 @@ input[type="radio"] {
 
 .task-metric-tab.is-active .metric-tab-dot {
   box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.task-metric-mode-tabs {
+  width: auto;
+  align-self: start;
+}
+
+.task-metric-aggregate {
+  color: var(--text-3);
+  font-size: 0.68rem;
+  font-weight: 500;
+  white-space: nowrap;
 }
 
 .metric-tab-dot {

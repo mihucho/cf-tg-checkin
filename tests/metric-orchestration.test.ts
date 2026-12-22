@@ -269,3 +269,200 @@ test("编排链路：预算跳过目标不产生提取失败日志", async () =>
     false,
   );
 });
+
+
+test("Store 指标聚合：超过 listMetrics 5000 点上限仍覆盖完整区间求和", () => {
+  const store = new Store(new MemorySqlStorage() as unknown as SqlStorage);
+  const total = 5005;
+  for (let i = 1; i <= total; i += 1) {
+    store.insertMetric({
+      taskId: 18,
+      targetKey: "group_a#",
+      ruleId: "r_sum",
+      ruleName: "积分",
+      valueNum: i,
+      valueText: null,
+      raw: null,
+      at: 1_000 + i,
+      logId: null,
+    });
+  }
+  store.insertMetric({
+    taskId: 18,
+    targetKey: "group_b#",
+    ruleId: "r_sum",
+    ruleName: "积分",
+    valueNum: 7,
+    valueText: null,
+    raw: null,
+    at: 2_000,
+    logId: null,
+  });
+  store.insertMetric({
+    taskId: 18,
+    targetKey: "group_b#",
+    ruleId: "r_sum",
+    ruleName: "积分",
+    valueNum: 8,
+    valueText: null,
+    raw: null,
+    at: 2_001,
+    logId: null,
+  });
+
+  assert.equal(store.countMetrics(0, 9_999_999), total + 2, "区间计数不受列表 limit 影响");
+  assert.equal(store.listMetrics({ since: 0, until: 9_999_999 }).length, 5000, "旧列表接口截断在 5000 点");
+
+  const groups = store.metricDigestGroups(0, 9_999_999);
+  assert.equal(groups.length, 2);
+  const groupA = groups.find((group) => group.latest.targetKey === "group_a#")!;
+  assert.equal(groupA.latest.valueNum, total, "最新值取区间内最后一条");
+  assert.equal(groupA.numericCount, total);
+  assert.equal(groupA.sum, (total * (total + 1)) / 2, "求和覆盖完整区间，不受 5000 点截断");
+  const groupB = groups.find((group) => group.latest.targetKey === "group_b#")!;
+  assert.equal(groupB.latest.valueNum, 8);
+  assert.equal(groupB.sum, 15);
+});
+
+
+test("阈值依据：当日累计跨多次提取与跨本地日分别判定，告警文案写清口径", async () => {
+  const store = new Store(new MemorySqlStorage() as unknown as SqlStorage);
+  const daySumRule: ExtractRule = {
+    id: "r_day_sum",
+    name: "积分",
+    kind: "number",
+    pattern: "积分[：:]\\s*(\\d+)",
+    aggregate: "sum",
+    thresholdBasis: "day",
+    unit: "分",
+    alert: { onChange: false, thresholdAbove: 100, thresholdBelow: null, deltaAtLeast: null },
+  };
+  const taskInput = { ...makeInput(), extractRules: [daySumRule] };
+  const task = store.createTask(normalizeTaskInput(taskInput), 1_000, null);
+  const notifications: Array<{ type: string; text: string }> = [];
+  const notify = async (
+    type: "metric_changed" | "metric_threshold",
+    payload: { text: string },
+  ) => {
+    notifications.push({ type, text: payload.text });
+    return true;
+  };
+  const runAt = async (text: string, at: number) =>
+    processTaskMetrics(
+      task,
+      [{ targetKey: "a_bot#", targetLabel: "@a_bot", replies: [{ stepIndex: 0, text, at }] }],
+      {
+        store,
+        subscriptions: { changed: true, threshold: true },
+        logId: null,
+        notify,
+        now: () => at,
+        timezone: 8,
+      },
+    );
+
+  // UTC+8 本地日 10/24：23:00 60 分（未超）、23:30 50 分（当日累计 110 > 100 触发）
+  const t1 = Date.UTC(2026, 9, 24, 15, 0);
+  const t2 = Date.UTC(2026, 9, 24, 15, 30);
+  const first = await runAt("积分：60", t1);
+  assert.equal(first.alerts.length, 0);
+  const second = await runAt("积分：50", t2);
+  assert.equal(second.alerts.length, 1);
+  assert.equal(second.alerts[0].type, "metric_threshold");
+  assert.match(notifications.at(-1)?.text ?? "", /当日累计：110 分（高于上限 100 分）/);
+
+  // 跨本地日：UTC 16:30 = 北京时间次日 00:30，累计从 20 重新开始，不应触发
+  const t3 = Date.UTC(2026, 9, 24, 16, 30);
+  const third = await runAt("积分：20", t3);
+  assert.equal(third.alerts.length, 0);
+  // 同一本地日再 +90，累计 110 再次触发
+  const t4 = Date.UTC(2026, 9, 24, 17, 0);
+  const fourth = await runAt("积分：90", t4);
+  assert.equal(fourth.alerts.length, 1);
+  assert.equal(fourth.alerts[0].type, "metric_threshold");
+  assert.match(notifications.at(-1)?.text ?? "", /当日累计：110 分（高于上限 100 分）/);
+});
+
+test("阈值依据：单次提取值默认行为不变，变化告警不受 thresholdBasis 影响", async () => {
+  const store = new Store(new MemorySqlStorage() as unknown as SqlStorage);
+  const singleRule: ExtractRule = {
+    id: "r_single",
+    name: "积分",
+    kind: "number",
+    pattern: "积分[：:]\\s*(\\d+)",
+    aggregate: "sum",
+    unit: "分",
+    alert: { onChange: false, thresholdAbove: 100, thresholdBelow: null, deltaAtLeast: null },
+  };
+  const task = store.createTask(
+    normalizeTaskInput({ ...makeInput(), extractRules: [singleRule] }),
+    1_000,
+    null,
+  );
+  const notifications: Array<{ type: string; text: string }> = [];
+  const notify = async (type: "metric_changed" | "metric_threshold", payload: { text: string }) => {
+    notifications.push({ type, text: payload.text });
+    return true;
+  };
+  const runAt = async (text: string, at: number) =>
+    processTaskMetrics(
+      task,
+      [{ targetKey: "a_bot#", targetLabel: "@a_bot", replies: [{ stepIndex: 0, text, at }] }],
+      {
+        store,
+        subscriptions: { changed: true, threshold: true },
+        logId: null,
+        notify,
+        now: () => at,
+        timezone: 8,
+      },
+    );
+  const base = Date.UTC(2026, 9, 24, 2, 0);
+  assert.equal((await runAt("积分：60", base)).alerts.length, 0);
+  assert.equal((await runAt("积分：50", base + 1000)).alerts.length, 0, "单次 50 未超限，不按累计 110 判");
+  const hit = await runAt("积分：120", base + 2000);
+  assert.equal(hit.alerts.length, 1);
+  assert.match(notifications.at(-1)?.text ?? "", /本次提取：120 分（高于上限 100 分）/);
+
+  // 变化告警：当日累计规则也按单次值变化判定
+  const changeStore = new Store(new MemorySqlStorage() as unknown as SqlStorage);
+  const changeRule: ExtractRule = {
+    id: "r_change",
+    name: "积分",
+    kind: "number",
+    pattern: "积分[：:]\\s*(\\d+)",
+    aggregate: "sum",
+    thresholdBasis: "day",
+    unit: "分",
+    alert: { onChange: true, thresholdAbove: 1000, thresholdBelow: null, deltaAtLeast: 0 },
+  };
+  const changeTask = changeStore.createTask(
+    normalizeTaskInput({ ...makeInput(), extractRules: [changeRule] }),
+    1_000,
+    null,
+  );
+  const changeMessages: Array<{ type: string; text: string }> = [];
+  const changeNotify = async (type: "metric_changed" | "metric_threshold", payload: { text: string }) => {
+    changeMessages.push({ type, text: payload.text });
+    return true;
+  };
+  const runChange = async (text: string, at: number) =>
+    processTaskMetrics(
+      changeTask,
+      [{ targetKey: "a_bot#", targetLabel: "@a_bot", replies: [{ stepIndex: 0, text, at }] }],
+      {
+        store: changeStore,
+        subscriptions: { changed: true, threshold: true },
+        logId: null,
+        notify: changeNotify,
+        now: () => at,
+        timezone: 8,
+      },
+    );
+  await runChange("积分：10", base);
+  const changed = await runChange("积分：20", base + 1000);
+  assert.equal(changed.alerts.length, 1);
+  assert.equal(changed.alerts[0].type, "metric_changed");
+  assert.match(changeMessages.at(-1)?.text ?? "", /当前值 20 分（上次 10 分，变化 \+10 分）/);
+  assert.doesNotMatch(changeMessages.at(-1)?.text ?? "", /当日累计/);
+});

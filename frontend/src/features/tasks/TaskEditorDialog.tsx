@@ -412,6 +412,24 @@ function suggestNameFrom(model: EditorModel, defaultTarget: string): string {
   return name.length > 40 ? name.slice(0, 40) : name;
 }
 
+/** 提取后通知的折叠摘要：不开面板也能看到已配置的告警项 */
+function extractNotifySummary(rule: ExtractRuleModel): string {
+  const parts: string[] = [];
+  if (rule.alert.onChange) parts.push("值变化时通知");
+  if (rule.kind === "number") {
+    const above = rule.alert.thresholdAbove.trim();
+    const below = rule.alert.thresholdBelow.trim();
+    const delta = rule.alert.deltaAtLeast.trim();
+    if (above) parts.push(`高于 ${above}`);
+    if (below) parts.push(`低于 ${below}`);
+    if (delta) parts.push(`变化幅度 ≥ ${delta}`);
+    if ((above || below) && rule.aggregate === "sum" && rule.thresholdBasis === "day") {
+      parts.push("阈值按当日累计");
+    }
+  }
+  return parts.length ? parts.join(" · ") : "未开启";
+}
+
 function Field({
   id,
   label,
@@ -602,6 +620,7 @@ function TaskEditorDialog({
   const [commandHint, setCommandHint] = useState("");
   const [extractTests, setExtractTests] = useState<Record<string, { ok: boolean; text: string }>>({});
   const [extractTesting, setExtractTesting] = useState<string>("");
+  const [extractNotifyOpen, setExtractNotifyOpen] = useState<Record<string, boolean>>({});
 
   const targetInputRef = useRef<HTMLInputElement>(null);
   const groupNewRef = useRef<HTMLInputElement>(null);
@@ -882,7 +901,7 @@ function TaskEditorDialog({
         <p className="field-hint">
           {defaultTarget
             ? `留空时使用设置里的默认目标：${defaultTarget}`
-            : "填 @username 或数字 ID；点「解析」可以确认解析到的会话。"}
+            : "填好后点「解析」确认会话。"}
         </p>
       );
     }
@@ -912,7 +931,7 @@ function TaskEditorDialog({
           </div>
         ) : null}
         <p className={targetMessage ? "field-hint is-error" : "field-hint"}>
-          {targetMessage || "未解析。保存时会按原值写入目标，服务端发送时再解析。"}
+          {targetMessage || "未解析，保存后执行时再解析。"}
         </p>
       </>
     );
@@ -955,7 +974,7 @@ function TaskEditorDialog({
               control={timeInput("time", s.time)}
             />
             {s.kind === "once" ? (
-              <p className="field-hint">只执行一次，执行后任务会自动停用（若服务端支持）。</p>
+              <p className="field-hint">只执行一次，执行后自动停用。</p>
             ) : null}
           </FieldRow>
         ) : s.kind === "window" ? (
@@ -964,7 +983,7 @@ function TaskEditorDialog({
               <Field id={fieldId("time")} label="窗口开始" control={timeInput("time", s.time)} />
               <Field id={fieldId("windowEnd")} label="窗口结束" control={timeInput("windowEnd", s.windowEnd)} />
             </FieldRow>
-            <p className="field-hint">在起止时间之间随机挑一个时间点执行一次。</p>
+            <p className="field-hint">在起止时间内随机选一个时间点。</p>
           </>
         ) : s.kind === "interval" ? (
           <>
@@ -975,7 +994,7 @@ function TaskEditorDialog({
                 control={numberInput("intervalMinutes", s.intervalMinutes, { min: 1, max: 10080, step: 1 })}
               />
             </FieldRow>
-            <p className="field-hint">例如 120 表示每 2 小时执行一次。</p>
+            <p className="field-hint">例如 120 表示每 2 小时一次。</p>
           </>
         ) : null}
         <FieldRow>
@@ -983,7 +1002,7 @@ function TaskEditorDialog({
             id={fieldId("jitterSeconds")}
             label="随机延迟（秒）"
             control={numberInput("jitterSeconds", s.jitterSeconds, { min: 0, max: 3600, step: 1 })}
-            hint="每次执行前随机等 0–N 秒，避免每次都踩在同一秒。"
+            hint="执行前随机等待 0–N 秒。"
           />
         </FieldRow>
       </>
@@ -1046,7 +1065,7 @@ function TaskEditorDialog({
               }
             />
           }
-          hint="每次执行随机挑一条发送。"
+          
         />
       );
     }
@@ -1116,7 +1135,7 @@ function TaskEditorDialog({
                   onChange={(event) => updateStep(index, { text: event.target.value })}
                 />
               }
-              hint="按按钮文字定位：优先完全一致，其次包含匹配。"
+              hint="优先完全匹配按钮文字，其次包含匹配。"
             />
           )}
         </>
@@ -1136,7 +1155,7 @@ function TaskEditorDialog({
               onChange={(event) => updateStep(index, { value: event.target.value })}
             />
           }
-          hint="有些机器人用数字键盘交互，直接发数字即可。"
+          
         />
       );
     }
@@ -1156,7 +1175,7 @@ function TaskEditorDialog({
               onChange={(seconds) => updateStep(index, { seconds })}
             />
           }
-          hint="用于等机器人回复或翻牌动画。"
+          
         />
       );
     }
@@ -1289,7 +1308,7 @@ function TaskEditorDialog({
                       onChange={(event) => updateStep(index, { then: { ...then, text: event.target.value } })}
                     />
                   }
-                  hint="按按钮文字定位：优先完全一致，其次包含匹配；像「0,1」这样的文本会自动加引号。"
+                  hint="优先完全匹配按钮文字，其次包含匹配。"
                 />
               )}
             </>
@@ -1309,7 +1328,7 @@ function TaskEditorDialog({
             />
           ) : null}
           <p className="field-hint">
-            条件看「上一步回复 + 当前按钮」；没有上一步回复按不命中处理并记日志。单任务最多 {MAX_BRANCH_STEPS} 个条件，不能嵌套。
+            {"看「上一步回复 + 当前按钮」；最多 "}{MAX_BRANCH_STEPS} 个条件，不能嵌套。
           </p>
         </>
       );
@@ -1324,8 +1343,9 @@ function TaskEditorDialog({
         preset.name === rule.name.trim() && preset.kind === rule.kind && preset.pattern === rule.pattern,
     );
     const testState = extractTests[rule.id];
+    const notifyOpen = extractNotifyOpen[rule.id] === true;
     return (
-      <div key={rule.id} className="step" data-index={String(index)}>
+      <div key={rule.id} className="step extract-rule" data-index={String(index)}>
         <div className="step-head">
           <span className="step-index">{String(index + 1)}</span>
           <span className="tag">{`规则 ${index + 1}`}</span>
@@ -1343,197 +1363,278 @@ function TaskEditorDialog({
             </Button>
           </div>
         </div>
-        <div className="step-fields">
-          <FieldRow>
-            <Field
-              id={fieldId(`${prefix}-name`)}
-              label="规则名称"
-              control={
-                <Input
-                  id={fieldId(`${prefix}-name`)}
-                  value={rule.name}
-                  maxLength={40}
-                  placeholder="积分"
-                  onChange={(event) => updateExtractRule(index, { name: event.target.value })}
-                />
-              }
-            />
-            <Field
-              id={fieldId(`${prefix}-preset`)}
-              label="预设"
-              control={
-                <Select
-                  value={matchedPreset ? matchedPreset.name : "__custom"}
-                  onValueChange={(value) => {
-                    if (value !== "__custom") applyExtractPreset(index, value);
-                  }}
-                >
-                  <SelectTrigger id={fieldId(`${prefix}-preset`)}>
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="__custom">自定义</SelectItem>
-                    {EXTRACT_PRESETS.map((preset) => (
-                      <SelectItem key={preset.name} value={preset.name}>
-                        {preset.name}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              }
-            />
-          </FieldRow>
-          <FieldRow>
-            <Field
-              id={fieldId(`${prefix}-kind`)}
-              label="类型"
-              control={
-                <Select
-                  value={rule.kind}
-                  onValueChange={(kind) =>
-                    updateExtractRule(index, { kind: kind === "text" ? "text" : "number" })
-                  }
-                >
-                  <SelectTrigger id={fieldId(`${prefix}-kind`)}>
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="number">数字</SelectItem>
-                    <SelectItem value="text">文本</SelectItem>
-                  </SelectContent>
-                </Select>
-              }
-            />
-            <Field
-              id={fieldId(`${prefix}-unit`)}
-              label="单位（可选）"
-              control={
-                <Input
-                  id={fieldId(`${prefix}-unit`)}
-                  value={rule.unit}
-                  maxLength={10}
-                  placeholder="分"
-                  onChange={(event) => updateExtractRule(index, { unit: event.target.value })}
-                />
-              }
-            />
-          </FieldRow>
-          <Field
-            id={fieldId(`${prefix}-pattern`)}
-            label="正则表达式（捕获组 1 为值）"
-            control={
-              <Input
-                id={fieldId(`${prefix}-pattern`)}
-                className="code-input"
-                value={rule.pattern}
-                maxLength={200}
-                placeholder="当前积分[：:]\\s*([\\d,]+)"
-                spellCheck={false}
-                onChange={(event) => updateExtractRule(index, { pattern: event.target.value })}
-              />
-            }
-            hint={matchedPreset?.hint || "最多 200 字符；输入最多截断 4000 字符；不允许反向引用与嵌套量词。"}
-          />
-          <Field
-            id={fieldId(`${prefix}-sample`)}
-            label="样本试算"
-            control={
-              <Textarea
-                id={fieldId(`${prefix}-sample`)}
-                rows={2}
-                value={rule.sample}
-                placeholder="粘贴机器人回复原文，或使用最近一条回复"
-                onChange={(event) =>
-                  updateExtractRule(index, { sample: event.target.value, sampleAuto: false })
+        <div className="extract-part">
+          <div className="extract-part-title">识别</div>
+          <div className="step-fields">
+            <FieldRow>
+              <Field
+                id={fieldId(`${prefix}-name`)}
+                label="规则名称"
+                control={
+                  <Input
+                    id={fieldId(`${prefix}-name`)}
+                    value={rule.name}
+                    maxLength={40}
+                    placeholder="积分"
+                    onChange={(event) => updateExtractRule(index, { name: event.target.value })}
+                  />
                 }
               />
-            }
-            hint={
-              rule.sampleAuto && rule.sample
-                ? "已自动填入最近一次回复，仅作预览；修改样本或点击试算后才会参与保存校验。"
-                : undefined
-            }
-          />
-          <div className="input-row">
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              loading={extractTesting === rule.id}
-              onClick={() => void runExtractTest(rule)}
-            >
-              <Icon name="play" size={14} />
-              <span>试算</span>
-            </Button>
-            {testState ? (
-              <span className={testState.ok ? "field-hint" : "field-hint is-error"}>
-                {testState.text}
-              </span>
-            ) : (
-              <span className="field-hint">修改或显式试算过的样本会在保存前重新试算，不通过不能保存。</span>
-            )}
-          </div>
-          <div className="stack-sm">
-            <div className="check-row">
-              <Checkbox
-                id={fieldId(`${prefix}-onchange`)}
-                checked={rule.alert.onChange}
-                onCheckedChange={(checked) => updateExtractAlert(index, { onChange: checked === true })}
+              <Field
+                id={fieldId(`${prefix}-preset`)}
+                label="预设"
+                control={
+                  <Select
+                    value={matchedPreset ? matchedPreset.name : "__custom"}
+                    onValueChange={(value) => {
+                      if (value !== "__custom") applyExtractPreset(index, value);
+                    }}
+                  >
+                    <SelectTrigger id={fieldId(`${prefix}-preset`)}>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="__custom">自定义</SelectItem>
+                      {EXTRACT_PRESETS.map((preset) => (
+                        <SelectItem key={preset.name} value={preset.name}>
+                          {preset.name}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                }
               />
-              <Label htmlFor={fieldId(`${prefix}-onchange`)}>
-                值变化时通知（同一规则 1 小时最多一条）
-              </Label>
-            </div>
-            {rule.kind === "number" ? (
-              <>
-                <FieldRow>
-                  <Field
-                    id={fieldId(`${prefix}-above`)}
-                    label="高于（告警）"
-                    control={
-                      <Input
-                        id={fieldId(`${prefix}-above`)}
-                        type="number"
-                        inputMode="decimal"
-                        value={rule.alert.thresholdAbove}
-                        placeholder="不限"
-                        onChange={(event) => updateExtractAlert(index, { thresholdAbove: event.target.value })}
-                      />
+            </FieldRow>
+            <FieldRow>
+              <Field
+                id={fieldId(`${prefix}-kind`)}
+                label="类型"
+                control={
+                  <Select
+                    value={rule.kind}
+                    onValueChange={(kind) =>
+                      updateExtractRule(index, { kind: kind === "text" ? "text" : "number" })
                     }
-                  />
-                  <Field
-                    id={fieldId(`${prefix}-below`)}
-                    label="低于（告警）"
-                    control={
-                      <Input
-                        id={fieldId(`${prefix}-below`)}
-                        type="number"
-                        inputMode="decimal"
-                        value={rule.alert.thresholdBelow}
-                        placeholder="不限"
-                        onChange={(event) => updateExtractAlert(index, { thresholdBelow: event.target.value })}
-                      />
-                    }
-                  />
-                </FieldRow>
+                  >
+                    <SelectTrigger id={fieldId(`${prefix}-kind`)}>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="number">数字</SelectItem>
+                      <SelectItem value="text">文本</SelectItem>
+                    </SelectContent>
+                  </Select>
+                }
+              />
+              {rule.kind === "text" ? (
                 <Field
-                  id={fieldId(`${prefix}-delta`)}
-                  label="最小变化幅度"
+                  id={fieldId(`${prefix}-unit`)}
+                  label="单位（可选）"
                   control={
                     <Input
-                      id={fieldId(`${prefix}-delta`)}
-                      type="number"
-                      inputMode="decimal"
-                      min="0"
-                      value={rule.alert.deltaAtLeast}
-                      placeholder="任意变化"
-                      onChange={(event) => updateExtractAlert(index, { deltaAtLeast: event.target.value })}
+                      id={fieldId(`${prefix}-unit`)}
+                      value={rule.unit}
+                      maxLength={10}
+                      placeholder="分"
+                      onChange={(event) => updateExtractRule(index, { unit: event.target.value })}
                     />
                   }
                 />
-              </>
-            ) : null}
+              ) : null}
+            </FieldRow>
+            <Field
+              id={fieldId(`${prefix}-pattern`)}
+              label="正则表达式（捕获组 1 为值）"
+              control={
+                <Input
+                  id={fieldId(`${prefix}-pattern`)}
+                  className="code-input"
+                  value={rule.pattern}
+                  maxLength={200}
+                  placeholder="当前积分[：:]\\s*([\\d,]+)"
+                  spellCheck={false}
+                  onChange={(event) => updateExtractRule(index, { pattern: event.target.value })}
+                />
+              }
+              hint={matchedPreset?.hint}
+            />
+            <Field
+              id={fieldId(`${prefix}-sample`)}
+              label="样本试算"
+              control={
+                <Textarea
+                  id={fieldId(`${prefix}-sample`)}
+                  rows={2}
+                  value={rule.sample}
+                  placeholder="粘贴机器人回复原文，或使用最近一条回复"
+                  onChange={(event) =>
+                    updateExtractRule(index, { sample: event.target.value, sampleAuto: false })
+                  }
+                />
+              }
+            />
+            <div className="input-row">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                loading={extractTesting === rule.id}
+                onClick={() => void runExtractTest(rule)}
+              >
+                <Icon name="play" size={14} />
+                <span>试算</span>
+              </Button>
+              {testState ? (
+                <span className={testState.ok ? "field-hint" : "field-hint is-error"}>
+                  {testState.text}
+                </span>
+              ) : null}
+            </div>
           </div>
+        </div>
+        {rule.kind === "number" ? (
+          <div className="extract-part">
+            <div className="extract-part-title">统计</div>
+            <div className="step-fields">
+              <div className="field">
+                <span className="field-label" id={fieldId(`${prefix}-aggregate-label`)}>
+                  统计方式
+                </span>
+                <RadioGroup
+                  aria-labelledby={fieldId(`${prefix}-aggregate-label`)}
+                  className="extract-method-group"
+                  value={rule.aggregate}
+                  onValueChange={(value) =>
+                    updateExtractRule(index, { aggregate: value === "sum" ? "sum" : "total" })
+                  }
+                >
+                  <RadioGroupItem value="total" className="extract-method-card">
+                    <span className="extract-method-name">取最新值</span>
+                    <span className="extract-method-example">剩余 1 次机会</span>
+                  </RadioGroupItem>
+                  <RadioGroupItem value="sum" className="extract-method-card">
+                    <span className="extract-method-name">累计求和</span>
+                    <span className="extract-method-example">签到成功 +1 积分</span>
+                  </RadioGroupItem>
+                </RadioGroup>
+                <p className="field-hint">累计求和按日报、周报区间累加。</p>
+              </div>
+              <Field
+                id={fieldId(`${prefix}-unit`)}
+                label="单位（可选）"
+                control={
+                  <Input
+                    id={fieldId(`${prefix}-unit`)}
+                    value={rule.unit}
+                    maxLength={10}
+                    placeholder="分"
+                    onChange={(event) => updateExtractRule(index, { unit: event.target.value })}
+                  />
+                }
+              />
+            </div>
+          </div>
+        ) : null}
+        <div className="extract-part">
+          <Collapsible
+            open={notifyOpen}
+            onOpenChange={(open) =>
+              setExtractNotifyOpen((previous) => ({ ...previous, [rule.id]: open }))
+            }
+          >
+            <CollapsibleTrigger type="button" className="extract-notify-trigger">
+              <span>提取后通知（可选）</span>
+              <span className="extract-notify-summary">{extractNotifySummary(rule)}</span>
+            </CollapsibleTrigger>
+            <CollapsibleContent className="extract-notify-body">
+              <div className="step-fields">
+                <div className="stack-sm">
+                  <div className="check-row">
+                    <Checkbox
+                      id={fieldId(`${prefix}-onchange`)}
+                      checked={rule.alert.onChange}
+                      onCheckedChange={(checked) => updateExtractAlert(index, { onChange: checked === true })}
+                    />
+                    <Label htmlFor={fieldId(`${prefix}-onchange`)}>值变化时通知</Label>
+                  </div>
+                  {rule.kind === "number" ? (
+                    <>
+                      {rule.aggregate === "sum" ? (
+                        <Field
+                          id={fieldId(`${prefix}-threshold-basis`)}
+                          label="阈值依据"
+                          control={
+                            <Select
+                              value={rule.thresholdBasis}
+                              onValueChange={(value) =>
+                                updateExtractRule(index, {
+                                  thresholdBasis: value === "day" ? "day" : "single",
+                                })
+                              }
+                            >
+                              <SelectTrigger id={fieldId(`${prefix}-threshold-basis`)}>
+                                <SelectValue />
+                              </SelectTrigger>
+                              <SelectContent>
+                                <SelectItem value="single">单次提取值</SelectItem>
+                                <SelectItem value="day">当日累计</SelectItem>
+                              </SelectContent>
+                            </Select>
+                          }
+                          hint="当日累计按当前统计日累加；值变化告警按单次值。"
+                        />
+                      ) : null}
+                      <FieldRow>
+                        <Field
+                          id={fieldId(`${prefix}-above`)}
+                          label="高于（告警）"
+                          control={
+                            <Input
+                              id={fieldId(`${prefix}-above`)}
+                              type="number"
+                              inputMode="decimal"
+                              value={rule.alert.thresholdAbove}
+                              placeholder="不限"
+                              onChange={(event) => updateExtractAlert(index, { thresholdAbove: event.target.value })}
+                            />
+                          }
+                        />
+                        <Field
+                          id={fieldId(`${prefix}-below`)}
+                          label="低于（告警）"
+                          control={
+                            <Input
+                              id={fieldId(`${prefix}-below`)}
+                              type="number"
+                              inputMode="decimal"
+                              value={rule.alert.thresholdBelow}
+                              placeholder="不限"
+                              onChange={(event) => updateExtractAlert(index, { thresholdBelow: event.target.value })}
+                            />
+                          }
+                        />
+                      </FieldRow>
+                      <Field
+                        id={fieldId(`${prefix}-delta`)}
+                        label="最小变化幅度"
+                        control={
+                          <Input
+                            id={fieldId(`${prefix}-delta`)}
+                            type="number"
+                            inputMode="decimal"
+                            min="0"
+                            value={rule.alert.deltaAtLeast}
+                            placeholder="任意变化"
+                            onChange={(event) => updateExtractAlert(index, { deltaAtLeast: event.target.value })}
+                          />
+                        }
+                      />
+                    </>
+                  ) : null}
+                </div>
+              </div>
+            </CollapsibleContent>
+          </Collapsible>
         </div>
       </div>
     );
@@ -1688,7 +1789,7 @@ function TaskEditorDialog({
           <Field
             id={fieldId("group")}
             label="分组"
-            hint="选「未分组」表示不归类；列表左侧的分组栏可以按分组筛选和重命名。"
+            
             control={
               <div className="stack-xs">
                 <Select
@@ -1766,7 +1867,7 @@ function TaskEditorDialog({
             </div>
             <div className="target-state">{renderTargetState()}</div>
             <p className="field-hint">
-              要发到群话题时写成 <code>@群组#12</code>；模板带入的话题会显示为「话题 N」，保存时保留。
+              发到群话题写成 <code>@群组#12</code>。
             </p>
             <Field
               id={fieldId("extraTargets")}
@@ -1781,7 +1882,7 @@ function TaskEditorDialog({
                   onChange={(event) => setField("extraTargets", event.target.value)}
                 />
               }
-              hint="多个目标用 | 分隔，会依次执行同一组动作。最多 8 个，目标越多单次执行越慢。"
+              hint="多个目标用 | 分隔，最多 8 个。"
             />
           </div>
         </section>
@@ -1802,7 +1903,7 @@ function TaskEditorDialog({
         </section>
         <section className="editor-section">
           <h3 className="editor-section-title">动作</h3>
-          <p className="editor-section-desc">按顺序执行。需要等机器人回复时，中间加一步「等待」即可。</p>
+          <p className="editor-section-desc">按顺序执行；等回复时中间加一步「等待」。</p>
           <div className="steps-list">
             {model.steps.length === 0 ? (
               <p className="steps-empty">还没有动作。签到任务通常需要至少一步，例如发送「签到」或点击「立即签到」。</p>
@@ -1835,15 +1936,10 @@ function TaskEditorDialog({
               );
             })}
           </div>
-          <p className="field-hint">
-            {`条件步骤最多 ${MAX_BRANCH_STEPS} 个，展示为「如果回复包含 [已签到]，就 [判成功并停止]」；分支不嵌套。`}
-          </p>
         </section>
         <section className="editor-section">
           <h3 className="editor-section-title">数据提取</h3>
-          <p className="editor-section-desc">
-            从机器人回复里提取数字或文本指标，按目标记录趋势；提取失败只记警告日志，不影响任务成败。
-          </p>
+          <p className="editor-section-desc">从机器人回复提取数字或文本指标。</p>
           {model.extractRules.length === 0 ? (
             <p className="steps-empty">还没有提取规则。可选一个预设快速开始，或添加自定义规则。</p>
           ) : null}
@@ -1875,9 +1971,7 @@ function TaskEditorDialog({
               <span>自定义规则</span>
             </Button>
           </div>
-          <p className="field-hint">
-            {`最多 8 条规则（当前 ${model.extractRules.length} / 8）；单位与告警属于附属配置，不写入指令，请用导出获取完整配置。`}
-          </p>
+          <p className="field-hint">最多 8 条规则；附属配置不写入指令。</p>
         </section>
         <Collapsible className="editor-advanced">
           <CollapsibleTrigger className="editor-advanced-trigger">高级选项</CollapsibleTrigger>
@@ -1893,7 +1987,7 @@ function TaskEditorDialog({
                   onChange={(event) => setField("successKeywords", event.target.value)}
                 />
               }
-              hint="用逗号分隔。机器人回复里出现任意一个词就算成功；留空则只要没报错就算成功。"
+              hint="逗号分隔；命中任一即算成功，留空则无报错即成功。"
             />
             <FieldRow>
               <Field
@@ -1925,7 +2019,7 @@ function TaskEditorDialog({
                     onChange={(deleteAfterSeconds) => setField("deleteAfterSeconds", deleteAfterSeconds)}
                   />
                 }
-                hint="0 表示不删除。非 0 时在发送后该秒数删除自己发出的消息。"
+                hint="0 表示不删除。"
               />
             </FieldRow>
             <Field
@@ -1942,7 +2036,7 @@ function TaskEditorDialog({
                   onChange={(stepDelaySeconds) => setField("stepDelaySeconds", stepDelaySeconds)}
                 />
               }
-              hint="每执行完一步的停顿时间，默认 3 秒。机器人响应慢可调大。"
+              hint="默认 3 秒，响应慢可调大。"
             />
             <div className="check-row">
               <Checkbox
@@ -1981,7 +2075,7 @@ function TaskEditorDialog({
                         onChange={(retryMaxAttempts) => setField("retryMaxAttempts", retryMaxAttempts)}
                       />
                     }
-                    hint="1 = 不重试；3 = 首次失败后再重试 2 次。"
+                    
                   />
                   <Field
                     id={fieldId("retry-backoff")}
@@ -1995,7 +2089,7 @@ function TaskEditorDialog({
                         onChange={(event) => setField("retryBackoff", event.target.value)}
                       />
                     }
-                    hint="列表不足时沿用最后一项；0 = 本轮调度内立即再跑（仍受时间预算约束）。"
+                    hint="不足时沿用最后一项；0 表示立即重试。"
                   />
                 </FieldRow>
                 <Field
@@ -2029,7 +2123,7 @@ function TaskEditorDialog({
                       })}
                     </div>
                   }
-                  hint="只有勾选的失败分类才会自动重试；「任意失败」覆盖全部分类（旧版自动重试会显示为 2 次、退避 0、any、允许副作用重复）。"
+                  hint="选中「任意失败」会覆盖其他分类。"
                 />
                 <div className="check-row">
                   <Checkbox
@@ -2043,9 +2137,7 @@ function TaskEditorDialog({
                     允许已产生副作用的失败也自动重试（可能重复发送消息或重复点击按钮）
                   </Label>
                 </div>
-                <p className="field-hint">
-                  默认关闭：已成功发出文本或尝试点击按钮的失败不自动重试，除非任务含「条件 → 判成功并停止」或配置了成功关键词作为幂等兜底。开启后存在重复副作用风险，仅在任务本身幂等时使用（旧版 autoRetry 迁移默认开启）。
-                </p>
+                <p className="field-hint">开启后可能重复发送消息或点击按钮。</p>
               </div>
             ) : null}
           </CollapsibleContent>

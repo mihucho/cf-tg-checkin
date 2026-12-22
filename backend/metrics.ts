@@ -8,6 +8,7 @@
  * 已知的回溯炸弹结构；输入统一截断到 4000 字符，pattern 上限 200 字符。
  */
 import type { ExtractAlert, ExtractKind, ExtractRule, LogEntry, MetricPoint, Task } from "./types";
+import { localDayStart } from "./schedule/time";
 import type { DigestCard } from "./notify/digest";
 import { buildMetricAlertContent } from "./notify/content";
 
@@ -25,8 +26,8 @@ export const METRIC_PRUNE_BATCH = 200;
 export const METRIC_ALERT_THROTTLE_MS = 3600_000;
 /** 清理单轮最多循环批数（防御性上限，正常由预算控制） */
 export const METRIC_PRUNE_MAX_BATCHES_PER_RUN = 10_000;
-/** 含单位/告警等附属配置时，复制指令旁的提示 */
-export const EXTRACT_AUXILIARY_HINT = "含单位/告警等附属配置，请用导出获取完整配置";
+/** 含统计方式/单位/告警等附属配置时，复制指令旁的提示 */
+export const EXTRACT_AUXILIARY_HINT = "含统计方式/单位/告警等附属配置，请用导出获取完整配置";
 
 export interface ExtractPreset {
   name: string;
@@ -699,6 +700,11 @@ export function normalizeExtractRules(value: unknown): ExtractRule[] | undefined
     }
     const unitRaw = record.unit === null || record.unit === undefined ? "" : String(record.unit).trim();
     const unit = unitRaw ? unitRaw.slice(0, MAX_EXTRACT_UNIT) : undefined;
+    // 文本规则忽略 aggregate；数字规则只有显式 sum 才保留（total/非法值按默认 total 省略）
+    const aggregate = kindRaw === "number" && record.aggregate === "sum" ? "sum" : undefined;
+    // 阈值依据仅累计求和数字规则允许 day；其余情况默认 single（省略）
+    const thresholdBasis =
+      kindRaw === "number" && aggregate === "sum" && record.thresholdBasis === "day" ? "day" : undefined;
     const alert = normalizeAlert(record.alert);
     if (
       alert &&
@@ -717,6 +723,8 @@ export function normalizeExtractRules(value: unknown): ExtractRule[] | undefined
       name,
       kind: kindRaw,
       pattern: validated.pattern,
+      ...(aggregate ? { aggregate } : {}),
+      ...(thresholdBasis ? { thresholdBasis } : {}),
       ...(unit ? { unit } : {}),
       ...(alert ? { alert } : {}),
     });
@@ -724,11 +732,13 @@ export function normalizeExtractRules(value: unknown): ExtractRule[] | undefined
   return rules.length ? rules : undefined;
 }
 
-/** 是否带有不写入 DSL 的附属配置（unit / alert） */
+/** 是否带有不写入 DSL 的附属配置（aggregate / thresholdBasis / unit / alert） */
 export function extractRulesHaveAuxiliary(rules: ExtractRule[] | undefined | null): boolean {
   return Boolean(
     rules?.some(
       (rule) =>
+        Boolean(rule.aggregate) ||
+        Boolean(rule.thresholdBasis) ||
         Boolean(rule.unit) ||
         Boolean(rule.alert && (rule.alert.onChange || rule.alert.thresholdAbove !== null || rule.alert.thresholdBelow !== null)),
     ),
@@ -801,10 +811,16 @@ export function metricChangeAgainst(
  * - changed：onChange 开启且与上一次值不同（数字受 deltaAtLeast 限制）
  * - threshold：数字越过高/低阈值
  */
+export interface MetricAlertOptions {
+  /** 阈值比较使用的数值（当日累计口径时传入）；不传则用本次提取值 */
+  thresholdValue?: number | null;
+}
+
 export function evaluateMetricAlert(
   rule: ExtractRule,
   previous: MetricValueLike | null,
   current: MetricValueLike,
+  options: MetricAlertOptions = {},
 ): MetricAlertResult {
   const alert = rule.alert;
   const result: MetricAlertResult = { changed: false, delta: null, threshold: null };
@@ -825,10 +841,11 @@ export function evaluateMetricAlert(
     }
   }
 
-  if (rule.kind === "number" && current.valueNum !== null) {
-    if (alert.thresholdAbove !== null && current.valueNum > alert.thresholdAbove) {
+  const thresholdValue = options.thresholdValue !== undefined ? options.thresholdValue : current.valueNum;
+  if (rule.kind === "number" && thresholdValue !== null) {
+    if (alert.thresholdAbove !== null && thresholdValue > alert.thresholdAbove) {
       result.threshold = "above";
-    } else if (alert.thresholdBelow !== null && current.valueNum < alert.thresholdBelow) {
+    } else if (alert.thresholdBelow !== null && thresholdValue < alert.thresholdBelow) {
       result.threshold = "below";
     }
   }
@@ -986,6 +1003,7 @@ export interface MetricOrchestrationStore {
   getTask(taskId: number): Task | null;
   lastMetric(taskId: number, targetKey: string, ruleId: string): MetricPoint | null;
   insertMetric(entry: Omit<MetricPoint, "id">): MetricPoint;
+  sumMetricValues(taskId: number, targetKey: string, ruleId: string, since: number, until: number): number;
   addLog(entry: Omit<LogEntry, "id">): unknown;
 }
 
@@ -1000,6 +1018,8 @@ export interface MetricOrchestrationDeps {
   logId: number | null;
   deadline?: number;
   now?: () => number;
+  /** 任务时区偏移（当日累计阈值依据按它划分本地日，默认 8） */
+  timezone?: number;
 }
 
 export interface MetricOrchestrationSummary {
@@ -1061,10 +1081,34 @@ export async function processTaskMetrics(
       summary.matched += 1;
       if (!rule.alert) continue;
 
+      const thresholdBasis =
+        rule.kind === "number" && rule.aggregate === "sum" && rule.thresholdBasis === "day"
+          ? ("day" as const)
+          : ("single" as const);
+      let dayThresholdValue: number | null = null;
+      if (thresholdBasis === "day" && value.valueNum !== null) {
+        const timezone = deps.timezone ?? 8;
+        const currentNow = now();
+        const dayStart = localDayStart(currentNow, timezone);
+        const dayEnd = dayStart + 86_400_000;
+        const summed = deps.store.sumMetricValues(
+          task.id,
+          item.targetKey,
+          rule.id,
+          dayStart,
+          dayEnd - 1,
+        );
+        // 本次点按 at 落库；若回复时间戳不在当前本地日，仍显式把本次值计入判定
+        dayThresholdValue =
+          at >= dayStart && at < dayEnd ? roundMetric(summed) : roundMetric(summed + value.valueNum);
+      }
       const decision = evaluateMetricAlert(
         rule,
         previous ? { valueNum: previous.valueNum, valueText: previous.valueText } : null,
         { valueNum: value.valueNum, valueText: value.valueText },
+        thresholdBasis === "day" && dayThresholdValue !== null
+          ? { thresholdValue: dayThresholdValue }
+          : {},
       );
       const kind = selectMetricAlert(decision, deps.subscriptions);
       if (!kind) continue;
@@ -1074,6 +1118,10 @@ export async function processTaskMetrics(
         ...(deps.deadline !== undefined ? { deadline: deps.deadline } : {}),
       };
       const currentText = formatMetricValue(rule, point);
+      const thresholdActualText =
+        thresholdBasis === "day" && dayThresholdValue !== null
+          ? formatMetricValue(rule, { valueNum: dayThresholdValue, valueText: null })
+          : currentText;
       const unitSuffix = rule.unit ? ` ${rule.unit}` : "";
       const previousText = previous ? formatMetricValue(rule, previous) : "—";
       const deltaText =
@@ -1096,6 +1144,8 @@ export async function processTaskMetrics(
             threshold && limit !== undefined && limit !== null
               ? { side: threshold, limitText: `${limit}${unitSuffix}` }
               : null,
+          thresholdBasis: alertKind === "threshold" ? thresholdBasis : undefined,
+          thresholdActualText: alertKind === "threshold" ? thresholdActualText : undefined,
         });
       };
 

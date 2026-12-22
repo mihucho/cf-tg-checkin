@@ -607,3 +607,98 @@ test("正则安全校验：可空分组内部的无限量词传播到父序列",
     assert.equal(result.ok, true, `应放行：${pattern}（${result.ok ? "" : result.error}）`);
   }
 });
+
+
+test("normalizeExtractRules：aggregate 仅数字规则保留 sum，非法值/文本规则按默认 total", () => {
+  const sum = normalizeExtractRules([
+    { name: "加数", kind: "number", pattern: "(\\d+)", aggregate: "sum" },
+  ]);
+  assert.equal(sum?.[0].aggregate, "sum");
+
+  const explicitTotal = normalizeExtractRules([
+    { name: "总数", kind: "number", pattern: "(\\d+)", aggregate: "total" },
+  ]);
+  assert.equal(explicitTotal?.[0].aggregate, undefined, "total 为默认值，不落字段");
+
+  const invalid = normalizeExtractRules([
+    { name: "非法", kind: "number", pattern: "(\\d+)", aggregate: "avg" },
+  ]);
+  assert.equal(invalid?.[0].aggregate, undefined, "非法值按默认 total");
+
+  const textRule = normalizeExtractRules([
+    { name: "文本", kind: "text", pattern: "(\\S+)", aggregate: "sum" },
+  ]);
+  assert.equal(textRule?.[0].aggregate, undefined, "文本规则忽略 aggregate");
+
+  const legacy = normalizeExtractRules([{ name: "老数据", kind: "number", pattern: "(\\d+)" }]);
+  assert.equal(legacy?.[0].aggregate, undefined, "老数据无 aggregate 等同 total");
+
+  assert.equal(extractRulesHaveAuxiliary([rule({ aggregate: "sum" })]), true);
+  assert.equal(extractRulesHaveAuxiliary([rule()]), false);
+});
+
+test("字段闭环：aggregate 随规则导入导出保留，不参与指纹", () => {
+  const rules: ExtractRule[] = [rule({ aggregate: "sum", unit: "分" })];
+  const normalized = normalizeTaskInput(taskInput({ extractRules: rules }));
+  assert.equal(normalized.extractRules?.[0].aggregate, "sum");
+  const task = { ...normalized, id: 7 } as Task;
+  const exported = taskToExport(task);
+  assert.equal(exported.extractRules?.[0].aggregate, "sum");
+  const other = taskInput({ extractRules: [rule({ aggregate: "sum", unit: "分", pattern: "积分[：:]\\s*(\\d+)" })] });
+  assert.equal(taskFingerprint(taskInput({ extractRules: rules })), taskFingerprint(other));
+});
+
+
+test("normalizeExtractRules：thresholdBasis 仅累计求和数字规则保留 day，其余默认 single", () => {
+  const day = normalizeExtractRules([
+    { name: "积分", kind: "number", pattern: "(\\d+)", aggregate: "sum", thresholdBasis: "day" },
+  ]);
+  assert.equal(day?.[0].thresholdBasis, "day");
+  assert.equal(extractRulesHaveAuxiliary(day), true);
+
+  const total = normalizeExtractRules([
+    { name: "剩余", kind: "number", pattern: "(\\d+)", thresholdBasis: "day" },
+  ]);
+  assert.equal(total?.[0].thresholdBasis, undefined, "取最新值规则不允许当日累计");
+
+  const explicitSingle = normalizeExtractRules([
+    { name: "积分", kind: "number", pattern: "(\\d+)", aggregate: "sum", thresholdBasis: "single" },
+  ]);
+  assert.equal(explicitSingle?.[0].thresholdBasis, undefined, "single 为默认值省略");
+
+  const invalid = normalizeExtractRules([
+    { name: "积分", kind: "number", pattern: "(\\d+)", aggregate: "sum", thresholdBasis: "week" },
+  ]);
+  assert.equal(invalid?.[0].thresholdBasis, undefined, "非法值按默认 single");
+
+  const textRule = normalizeExtractRules([
+    { name: "等级", kind: "text", pattern: "(\\S+)", aggregate: "sum", thresholdBasis: "day" },
+  ]);
+  assert.equal(textRule?.[0].thresholdBasis, undefined, "文本规则忽略 thresholdBasis");
+
+  const legacy = normalizeExtractRules([
+    { name: "老数据", kind: "number", pattern: "(\\d+)", aggregate: "sum" },
+  ]);
+  assert.equal(legacy?.[0].thresholdBasis, undefined, "老数据默认 single");
+});
+
+test("evaluateMetricAlert：阈值可按传入的当日累计值判定，变化仍按单次值", () => {
+  const dayRule = rule({
+    aggregate: "sum",
+    thresholdBasis: "day",
+    alert: { onChange: true, thresholdAbove: 100, thresholdBelow: null, deltaAtLeast: 0 },
+  });
+  const single = evaluateMetricAlert(dayRule, { valueNum: 40, valueText: null }, { valueNum: 50, valueText: null });
+  assert.equal(single.threshold, null, "单次 50 未超过 100");
+  assert.equal(single.changed, true, "变化告警仍按单次值 50 - 40 判定");
+
+  const day = evaluateMetricAlert(
+    dayRule,
+    { valueNum: 40, valueText: null },
+    { valueNum: 50, valueText: null },
+    { thresholdValue: 110 },
+  );
+  assert.equal(day.threshold, "above", "当日累计 110 超过 100");
+  assert.equal(day.delta, 10, "变化幅度仍为单次差值");
+  assert.equal(day.changed, true);
+});

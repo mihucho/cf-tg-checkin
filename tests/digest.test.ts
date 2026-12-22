@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "./harness.ts";
 import {
   buildDigest,
+  buildDigestMetricItems,
   buildWeeklyDigest,
   countTasks,
   digestFailureMessage,
@@ -20,7 +21,7 @@ import {
   isThrottledEvent,
   normalizeNotifyEvents,
 } from "../backend/notify/events.ts";
-import type { LogEntry, Task } from "../backend/types.ts";
+import type { ExtractRule, LogEntry, MetricPoint, Task } from "../backend/types.ts";
 
 const TZ = 8;
 /** 2026-10-24 20:00（UTC+8） */
@@ -457,4 +458,227 @@ test("周报指标：同名规则按任务 + 目标各自对比，跨任务同�
   assert.match(content.text, /每日签到（#1）· 积分（@group_a）：1500 分（上周 1200 分，\+300 分）/);
   assert.match(content.text, /每日签到（#1）· 积分（@group_b）：800 分（上周 900 分，-100 分）/);
   assert.match(content.text, /群签到（#2）· 积分：50 分（上周 40 分，\+10 分）/);
+});
+
+
+/* ------------------------------------------------ 统计方式 aggregate（取最新值 / 累计求和） */
+
+function metricTask(id: number, name: string, rules: ExtractRule[], multiTarget = false): Task {
+  return {
+    id,
+    name,
+    target: { kind: "user", id: "group_a", username: "group_a" },
+    targets: multiTarget
+      ? [
+          { kind: "user", id: "group_a", username: "group_a" },
+          { kind: "user", id: "group_b", username: "group_b" },
+        ]
+      : undefined,
+    extractRules: rules,
+  } as unknown as Task;
+}
+
+function metricPoint(input: {
+  taskId: number;
+  targetKey?: string;
+  ruleId?: string;
+  ruleName?: string;
+  valueNum?: number | null;
+  valueText?: string | null;
+  at: number;
+}): MetricPoint {
+  return {
+    id: 0,
+    taskId: input.taskId,
+    targetKey: input.targetKey ?? "group_a#",
+    ruleId: input.ruleId ?? "r_add",
+    ruleName: input.ruleName ?? "积分",
+    valueNum: input.valueNum ?? null,
+    valueText: input.valueText ?? null,
+    raw: null,
+    at: input.at,
+    logId: null,
+  };
+}
+
+const sumRule: ExtractRule = {
+  id: "r_add",
+  name: "积分",
+  kind: "number",
+  pattern: "(\\d+)",
+  aggregate: "sum",
+  unit: "分",
+};
+
+const totalRule: ExtractRule = {
+  id: "r_total",
+  name: "总积分",
+  kind: "number",
+  pattern: "(\\d+)",
+  unit: "分",
+};
+
+test("累计求和规则：日报按区间求和并显示「今日累计」", () => {
+  const task = metricTask(18, "每日签到", [sumRule]);
+  const points = [
+    metricPoint({ taskId: 18, valueNum: 10, at: NOW - 3000 }),
+    metricPoint({ taskId: 18, valueNum: 20, at: NOW - 2000 }),
+    metricPoint({ taskId: 18, valueNum: 15, at: NOW - 1000 }),
+  ];
+  const items = buildDigestMetricItems({ current: points, tasks: [task] });
+  assert.equal(items.length, 1);
+  assert.equal(items[0].aggregate, "sum");
+  assert.equal(items[0].value, "45 分");
+  const content = buildDigest(
+    {
+      ok: 3,
+      fail: 0,
+      failedTasks: [],
+      totalTasks: 1,
+      enabledTasks: 1,
+      nextRunAt: null,
+      metrics: { count: 3, items },
+    },
+    { timezone: TZ, now: NOW },
+  );
+  assert.match(content.text, /每日签到（#18）· 积分：今日累计 45 分/);
+  assert.match(content.text, /指标：提取 3 条/);
+});
+
+test("累计求和规则：周报本周求和并与上周求和对比，无上周数据时不凑对比", () => {
+  const task = metricTask(18, "每日签到", [sumRule]);
+  const current = [
+    metricPoint({ taskId: 18, valueNum: 40, at: NOW - 2000 }),
+    metricPoint({ taskId: 18, valueNum: 80, at: NOW - 1000 }),
+  ];
+  const previous = [
+    metricPoint({ taskId: 18, valueNum: 30, at: NOW - 8 * 86_400_000 }),
+    metricPoint({ taskId: 18, valueNum: 60, at: NOW - 7 * 86_400_000 }),
+  ];
+  const items = buildDigestMetricItems({
+    current,
+    previous,
+    tasks: [task],
+    includePrevious: true,
+  });
+  assert.equal(items[0].value, "120 分");
+  assert.equal(items[0].previous, "90 分");
+  assert.equal(items[0].change, "+30 分");
+  const content = buildWeeklyDigest(
+    {
+      ok: 2,
+      fail: 0,
+      prevOk: 2,
+      prevFail: 0,
+      topFailed: [],
+      totalTasks: 1,
+      enabledTasks: 1,
+      nextRunAt: null,
+      metrics: { count: 2, items },
+    },
+    { timezone: TZ, now: NOW },
+  );
+  assert.match(content.text, /每日签到（#18）· 积分：本周累计 120 分（上周 90 分，\+30 分）/);
+
+  const noPrev = buildDigestMetricItems({
+    current,
+    previous: [],
+    tasks: [task],
+    includePrevious: true,
+  });
+  assert.equal(noPrev[0].previous, undefined);
+  assert.equal(noPrev[0].change, undefined);
+  const noPrevContent = buildWeeklyDigest(
+    {
+      ok: 2,
+      fail: 0,
+      prevOk: 0,
+      prevFail: 0,
+      topFailed: [],
+      totalTasks: 1,
+      enabledTasks: 1,
+      nextRunAt: null,
+      metrics: { count: 2, items: noPrev },
+    },
+    { timezone: TZ, now: NOW },
+  );
+  assert.match(noPrevContent.text, /每日签到（#18）· 积分：本周累计 120 分$/m);
+  assert.doesNotMatch(noPrevContent.text, /本周累计 120 分（上周/);
+});
+
+test("累计求和规则：同任务多目标分别求和，不混在一起", () => {
+  const task = metricTask(18, "每日签到", [sumRule], true);
+  const points = [
+    metricPoint({ taskId: 18, targetKey: "group_a#", valueNum: 10, at: NOW - 2000 }),
+    metricPoint({ taskId: 18, targetKey: "group_a#", valueNum: 20, at: NOW - 1000 }),
+    metricPoint({ taskId: 18, targetKey: "group_b#", valueNum: 5, at: NOW - 2000 }),
+    metricPoint({ taskId: 18, targetKey: "group_b#", valueNum: 7, at: NOW - 1000 }),
+  ];
+  const items = buildDigestMetricItems({
+    current: points,
+    tasks: [task],
+    targetLabel: (_task, key) => (key.startsWith("group_a") ? "@group_a" : "@group_b"),
+  });
+  assert.equal(items.length, 2);
+  const byTarget = Object.fromEntries(items.map((item) => [item.targetLabel, item.value]));
+  assert.equal(byTarget["@group_a"], "30 分");
+  assert.equal(byTarget["@group_b"], "12 分");
+});
+
+test("累计求和规则：不同任务的同名规则分别求和并带各自任务 ID", () => {
+  const taskA = metricTask(11, "每日签到", [sumRule]);
+  const taskB = metricTask(22, "每日签到", [sumRule]);
+  const items = buildDigestMetricItems({
+    current: [
+      metricPoint({ taskId: 11, valueNum: 10, at: NOW - 2000 }),
+      metricPoint({ taskId: 11, valueNum: 5, at: NOW - 1000 }),
+      metricPoint({ taskId: 22, valueNum: 100, at: NOW - 1000 }),
+    ],
+    tasks: [taskA, taskB],
+  });
+  assert.equal(items.length, 2);
+  const content = buildDigest(
+    {
+      ok: 3,
+      fail: 0,
+      failedTasks: [],
+      totalTasks: 2,
+      enabledTasks: 2,
+      nextRunAt: null,
+      metrics: { count: 3, items },
+    },
+    { timezone: TZ, now: NOW },
+  );
+  assert.match(content.text, /每日签到（#11）· 积分：今日累计 15 分/);
+  assert.match(content.text, /每日签到（#22）· 积分：今日累计 100 分/);
+});
+
+test("总数规则保持取最新值，文本规则忽略 aggregate", () => {
+  const task = metricTask(18, "每日签到", [
+    totalRule,
+    { id: "r_text", name: "等级", kind: "text", pattern: "(\\S+)", aggregate: "sum" },
+  ]);
+  const current = [
+    metricPoint({ taskId: 18, ruleId: "r_total", ruleName: "总积分", valueNum: 10, at: NOW - 2000 }),
+    metricPoint({ taskId: 18, ruleId: "r_total", ruleName: "总积分", valueNum: 30, at: NOW - 1000 }),
+    metricPoint({ taskId: 18, ruleId: "r_text", ruleName: "等级", valueText: "Lv.5", at: NOW - 2000 }),
+    metricPoint({ taskId: 18, ruleId: "r_text", ruleName: "等级", valueText: "Lv.6", at: NOW - 1000 }),
+  ];
+  const previous = [
+    metricPoint({ taskId: 18, ruleId: "r_total", ruleName: "总积分", valueNum: 25, at: NOW - 8 * 86_400_000 }),
+  ];
+  const items = buildDigestMetricItems({
+    current,
+    previous,
+    tasks: [task],
+    includePrevious: true,
+  });
+  const total = items.find((item) => item.ruleId === "r_total")!;
+  assert.equal(total.aggregate, undefined);
+  assert.equal(total.value, "30 分", "总数取最新值而不是求和");
+  assert.equal(total.previous, "25 分");
+  assert.equal(total.change, "+5 分");
+  const text = items.find((item) => item.ruleId === "r_text")!;
+  assert.equal(text.aggregate, undefined, "文本规则忽略 aggregate");
+  assert.equal(text.value, "Lv.6");
 });

@@ -2,7 +2,13 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { test } from "./harness.ts";
-import { buildTaskMetricSeries } from "../frontend/src/features/metrics/taskSeries.ts";
+import {
+  applyMetricSeriesMode,
+  buildTaskMetricSeries,
+  cumulativeMetricPoints,
+  metricAggregateLabel,
+  metricSeriesModeLabel,
+} from "../frontend/src/features/metrics/taskSeries.ts";
 import type { MetricGroup } from "../frontend/src/app/types.ts";
 
 function group(over: Partial<MetricGroup>): MetricGroup {
@@ -116,4 +122,66 @@ test("任务详情指标图：纯文本指标不显示图表，详情用统一 S
   assert.match(styles, /\.task-text-metrics/);
   assert.match(styles, /\.metric-tab-dot/);
   assert.match(styles, /\.metric-chart-tooltip-bg/);
+});
+
+
+test("任务详情指标图：累计求和规则口径切换（单次值 / 累计值）与标签", () => {
+  const sumSeries = buildTaskMetricSeries(
+    [
+      group({
+        aggregate: "sum",
+        series: [
+          { at: 100, valueNum: 10, valueText: null },
+          { at: 200, valueNum: 20, valueText: null },
+          { at: 300, valueNum: 15, valueText: null },
+        ],
+      }),
+    ],
+    false,
+  )[0];
+  assert.equal(sumSeries.aggregate, "sum");
+  assert.deepEqual(
+    cumulativeMetricPoints(sumSeries.points),
+    [
+      { at: 100, valueNum: 10 },
+      { at: 200, valueNum: 30 },
+      { at: 300, valueNum: 45 },
+    ],
+  );
+  assert.equal(applyMetricSeriesMode(sumSeries, "raw").latestLabel, "15 分");
+  const cumulative = applyMetricSeriesMode(sumSeries, "cumulative");
+  assert.deepEqual(
+    cumulative.points,
+    [
+      { at: 100, valueNum: 10 },
+      { at: 200, valueNum: 30 },
+      { at: 300, valueNum: 45 },
+    ],
+  );
+  assert.equal(cumulative.latestLabel, "45 分");
+  assert.equal(sumSeries.latestLabel, "15 分", "单次值系列不被修改");
+
+  const totalSeries = buildTaskMetricSeries(
+    [
+      group({
+        series: [
+          { at: 100, valueNum: 10, valueText: null },
+          { at: 200, valueNum: 20, valueText: null },
+        ],
+      }),
+    ],
+    false,
+  )[0];
+  assert.equal(totalSeries.aggregate, "total");
+  assert.deepEqual(
+    applyMetricSeriesMode(totalSeries, "cumulative").points,
+    totalSeries.points,
+    "取最新值规则不提供累计口径",
+  );
+
+  assert.equal(metricAggregateLabel("sum"), "累计求和");
+  assert.equal(metricAggregateLabel("total"), "取最新值");
+  assert.equal(metricAggregateLabel(undefined), "取最新值");
+  assert.equal(metricSeriesModeLabel("raw"), "单次值");
+  assert.equal(metricSeriesModeLabel("cumulative"), "累计值");
 });

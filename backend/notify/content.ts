@@ -425,6 +425,10 @@ export interface MetricAlertContentInput {
   deltaText?: string | null;
   /** 阈值类型与阈值文本（含单位）；仅 metric_threshold 有 */
   threshold?: { side: "above" | "below"; limitText: string } | null;
+  /** 阈值依据：single=本次提取值（默认）；day=当日累计 */
+  thresholdBasis?: "single" | "day";
+  /** 阈值判定实际使用的数值文本（当日累计时与当前值不同） */
+  thresholdActualText?: string | null;
 }
 
 export function buildMetricAlertContent(input: MetricAlertContentInput): NotifyContent {
@@ -439,10 +443,18 @@ export function buildMetricAlertContent(input: MetricAlertContentInput): NotifyC
   ];
   if (delta) rows.push({ label: "变化", value: delta });
   const bullets = [`目标：${input.targetLabel}`];
+  const thresholdBasis = input.thresholdBasis === "day" ? "day" : "single";
+  const thresholdActual =
+    thresholdBasis === "day" ? input.thresholdActualText ?? input.currentText : input.currentText;
   if (input.kind === "metric_threshold" && input.threshold) {
     const limitLabel = input.threshold.side === "above" ? "上限" : "下限";
     rows.push({ label: "阈值", value: `${limitLabel} ${input.threshold.limitText}` });
+    rows.push({
+      label: thresholdBasis === "day" ? "当日累计" : "本次提取",
+      value: thresholdActual,
+    });
     bullets.push(`阈值：${limitLabel} ${input.threshold.limitText}`);
+    bullets.push(`判定依据：${thresholdBasis === "day" ? "当日累计" : "本次提取值"}`);
   }
   bullets.push(`当前值：${input.currentText}`);
   bullets.push(`上次值：${previous}`);
@@ -452,7 +464,7 @@ export function buildMetricAlertContent(input: MetricAlertContentInput): NotifyC
   const isThreshold = input.kind === "metric_threshold" && input.threshold;
   const summary = isThreshold &&
     input.threshold
-    ? `当前值 ${input.currentText}，${input.threshold.side === "above" ? "高于上限" : "低于下限"} ${input.threshold.limitText}`
+    ? `${thresholdBasis === "day" ? "当日累计" : "本次提取"}：${thresholdActual}（${input.threshold.side === "above" ? "高于上限" : "低于下限"} ${input.threshold.limitText}）`
     : `当前值 ${input.currentText}（上次 ${previous}${delta ? `，变化 ${delta}` : ""}）`;
   return draftToContent({
     title:

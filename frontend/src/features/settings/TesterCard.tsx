@@ -23,7 +23,7 @@ function Kv({ label, value }: { label: string; value: ReactNode }) {
 function ParseResult({ creating, onCreatingChange }: { creating: boolean; onCreatingChange: (value: boolean) => void }) {
   const result = useAppState((state) => state.parse);
   if (!result) {
-    return <p className="muted small">解析结果会显示在这里：时间、动作、目标和修饰符。</p>;
+    return <p className="muted small">解析结果会显示在这里。</p>;
   }
   if (result.ok === false) {
     return (
@@ -132,7 +132,6 @@ export function TesterCard() {
       <div className="settings-extra-head">
         <div className="settings-extra-title">
           <h3 className="settings-section-title">指令试算</h3>
-          <p className="card-desc">输入一条指令，预览会解析成什么任务。</p>
         </div>
         <Button
           variant="primary"

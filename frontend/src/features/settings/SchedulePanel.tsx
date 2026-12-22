@@ -14,7 +14,7 @@ export function SchedulePanel({ form, update }: PanelProps) {
         <SettingsField
           id="settings-timezone"
           label="时区（UTC 偏移）"
-          hint="按小时计的 UTC 偏移。北京时间填 8，支持小数（如 5.5）。"
+          hint="北京时间填 8，支持小数。"
         >
           <NumberControl
             name="timezone"
@@ -28,7 +28,7 @@ export function SchedulePanel({ form, update }: PanelProps) {
         <SettingsField
           id="settings-stepPollSeconds"
           label="按钮检测间隔（秒）"
-          hint="机器人回复后，按此间隔检查下一步按钮是否出现。"
+          hint="检查下一步按钮出现的间隔。"
         >
           <NumberControl
             name="stepPollSeconds"
@@ -59,7 +59,7 @@ export function SchedulePanel({ form, update }: PanelProps) {
         name="cleanupPrevious"
         checked={form.cleanupPrevious}
         text="执行前删除上一次自己发的消息"
-        hint="关闭后所有任务都不再删除上一次的消息；任务编辑里的开关仍可单独关闭。"
+        hint="关闭后所有任务都不再删除上一条消息。"
         onChange={(cleanupPrevious) => update({ cleanupPrevious })}
       />
     </>

@@ -233,7 +233,7 @@ export function SecurityPanel({ form, update, settings, catalog }: SecurityPanel
       <CheckRow
         id="settings-notifyOnFailure"
         name="notifyOnFailure"
-        label="同时在 Telegram 里给自己发一条（关掉就只走 Webhook）"
+        label="同时在 Telegram 私聊里提醒"
         checked={form.notifyOnFailure}
         onChange={(notifyOnFailure) => update({ notifyOnFailure })}
       />
@@ -261,14 +261,12 @@ export function SecurityPanel({ form, update, settings, catalog }: SecurityPanel
             );
           })}
         </div>
-        <p className="field-hint">
-          勾选的事件会推到上面的 Webhook；开了「同时在 Telegram 里提醒」也会发到你的私聊。
-        </p>
+        <p className="field-hint">勾选的事件会推送到上面的 Webhook。</p>
       </div>
       <SettingsField
         id="settings-notifyWebhookKind"
         label="Webhook 渠道"
-        hint="选了渠道地址就固定了，只需要填机器人的 Token；自建服务才填完整地址。"
+        hint="渠道地址已固定，只需填机器人 Token。"
       >
         <SelectControl
           name="notifyWebhookKind"
@@ -310,7 +308,7 @@ export function SecurityPanel({ form, update, settings, catalog }: SecurityPanel
           onChange={(event) => update({ notifyWebhook: event.target.value })}
         />
         <p className="field-hint">
-          {"自定义渠道：失败时向该地址发一份 JSON（含任务编号、任务名、结果、时间）。地址里带 token，所以回显是脱敏的。"}
+          {"自定义渠道：失败时向该地址发 JSON；地址含 token，回显会脱敏。"}
         </p>
       </div>
       <div className="field" hidden={kind !== "dingtalk"}>
@@ -329,9 +327,7 @@ export function SecurityPanel({ form, update, settings, catalog }: SecurityPanel
           value={form.notifyWebhookSecret}
           onChange={(event) => update({ notifyWebhookSecret: event.target.value })}
         />
-        <p className="field-hint">
-          只有钉钉需要：机器人在安全设置里开启「加签」时填这里。只存在服务端，不会回传。
-        </p>
+        <p className="field-hint">钉钉机器人开启「加签」时填写，只存在服务端。</p>
       </div>
       <CheckRow
         id="settings-clearNotifyWebhookSecret"
@@ -360,9 +356,7 @@ export function SecurityPanel({ form, update, settings, catalog }: SecurityPanel
           <Icon name="bolt" size={15} />
           <span>发送测试通知</span>
         </Button>
-        <span className="field-hint">
-          直接用表单里当前填的值发一条（不用先保存），能立刻看出地址/加签/关键词对不对。
-        </span>
+        <span className="field-hint">用当前填写值发送，无需先保存。</span>
       </div>
       <div className="notify-test-result" hidden={!testResult}>
         {testResult?.status === "sending" ? (
@@ -384,7 +378,7 @@ export function SecurityPanel({ form, update, settings, catalog }: SecurityPanel
       <SettingsField
         id="settings-turnstileSiteKey"
         label="Turnstile 站点密钥（Site Key）"
-        hint="Cloudflare 控制台 → Turnstile → Add site 里获取。填了才会在登录页出现验证框。"
+        hint="Cloudflare 控制台 → Turnstile 获取；填后登录页出现验证框。"
       >
         <TextControl
           name="turnstileSiteKey"
@@ -396,7 +390,7 @@ export function SecurityPanel({ form, update, settings, catalog }: SecurityPanel
       <SettingsField
         id="settings-turnstileSecret"
         label="Turnstile 私钥（Secret Key）"
-        hint="只存在服务端，接口不会回传。留空保存 = 保持不变。"
+        hint="只存在服务端；留空保存表示不修改。"
       >
         <Input
           id="settings-turnstileSecret"

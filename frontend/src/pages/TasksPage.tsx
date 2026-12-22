@@ -229,65 +229,43 @@ export function TasksPage() {
     return haystack.includes(query);
   };
 
+  const moreMenu = (
+    <DropdownMenu key="more">
+      <DropdownMenuTrigger asChild>
+        <Button ref={moreBtnRef} type="button" aria-label="更多操作">
+          <Icon name="more" size={16} strokeWidth={2.2} />
+          <span>更多</span>
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent aria-label="任务导入与导出">
+        <DropdownMenuItem onSelect={() => openImportDialog()}>
+          <Icon name="download" size={15} />
+          <span className="menu-item-label">导入任务</span>
+        </DropdownMenuItem>
+        <DropdownMenuItem onSelect={() => openTemplateImport()}>
+          <Icon name="upload" size={15} />
+          <span className="menu-item-label">导入模板</span>
+        </DropdownMenuItem>
+        {tasks.length ? (
+          <DropdownMenuItem
+            onSelect={() => {
+              void withLoading(moreBtnRef.current, () => exportTasks(activeKey, activeLabel));
+            }}
+          >
+            <Icon name="upload" size={15} />
+            <span className="menu-item-label">{activeKey ? `导出「${activeLabel}」` : "导出全部"}</span>
+          </DropdownMenuItem>
+        ) : null}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+
   const header = (
     <PageHead
       eyebrow="自动化"
       title="任务"
       description="管理定时执行的签到与自动化任务。"
       actions={[
-        ...(tasks.length
-          ? [
-              <Button
-                key="run-all"
-                type="button"
-                onClick={(event) => void runAll(event.currentTarget, activeKey, activeLabel)}
-              >
-                <Icon name="bolt" size={15} />
-                <span>{activeKey ? `执行「${activeLabel}」` : "执行全部"}</span>
-              </Button>,
-              <Button
-                key="select"
-                type="button"
-                onClick={() =>
-                  setState((current) => ({
-                    taskSelectMode: !current.taskSelectMode,
-                    taskSelection: current.taskSelectMode ? new Set<number>() : current.taskSelection,
-                  }))
-                }
-              >
-                <Icon name={selectMode ? "x" : "list"} size={15} />
-                <span>{selectMode ? "退出选择" : "批量操作"}</span>
-              </Button>,
-            ]
-          : []),
-        <DropdownMenu key="more">
-          <DropdownMenuTrigger asChild>
-            <Button ref={moreBtnRef} type="button" aria-label="更多操作">
-              <Icon name="more" size={16} strokeWidth={2.2} />
-              <span>更多</span>
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent aria-label="任务导入与导出">
-            <DropdownMenuItem onSelect={() => openImportDialog()}>
-              <Icon name="download" size={15} />
-              <span className="menu-item-label">导入任务</span>
-            </DropdownMenuItem>
-            <DropdownMenuItem onSelect={() => openTemplateImport()}>
-              <Icon name="upload" size={15} />
-              <span className="menu-item-label">导入模板</span>
-            </DropdownMenuItem>
-            {tasks.length ? (
-              <DropdownMenuItem
-                onSelect={() => {
-                  void withLoading(moreBtnRef.current, () => exportTasks(activeKey, activeLabel));
-                }}
-              >
-                <Icon name="upload" size={15} />
-                <span className="menu-item-label">{activeKey ? `导出「${activeLabel}」` : "导出全部"}</span>
-              </DropdownMenuItem>
-            ) : null}
-          </DropdownMenuContent>
-        </DropdownMenu>,
         <Button key="new" variant="primary" type="button" onClick={() => openEditor(null)}>
           <Icon name="plus" size={15} />
           <span>新建任务</span>
@@ -314,6 +292,7 @@ export function TasksPage() {
               <span>看看指令怎么写</span>
             </a>
           </Button>,
+          moreMenu,
         ]}
       />
       <TemplateChips />
@@ -338,6 +317,30 @@ export function TasksPage() {
           }}
           onRename={(item) => openGroupRename(item)}
         />
+        <div className="tk-toolbar-actions">
+          <Button
+            key="run-all"
+            type="button"
+            onClick={(event) => void runAll(event.currentTarget, activeKey, activeLabel)}
+          >
+            <Icon name="bolt" size={15} />
+            <span>{activeKey ? `执行「${activeLabel}」` : "执行全部"}</span>
+          </Button>
+          <Button
+            key="select"
+            type="button"
+            onClick={() =>
+              setState((current) => ({
+                taskSelectMode: !current.taskSelectMode,
+                taskSelection: current.taskSelectMode ? new Set<number>() : current.taskSelection,
+              }))
+            }
+          >
+            <Icon name={selectMode ? "x" : "list"} size={15} />
+            <span>{selectMode ? "退出选择" : "批量操作"}</span>
+          </Button>
+          {moreMenu}
+        </div>
         <Input
           icon={<Icon name="search" size={15} />}
           wrapClassName="tk-search"

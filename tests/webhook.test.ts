@@ -13,11 +13,15 @@ import {
 
 const message = { title: "⚠️ 任务「每日签到」执行失败", text: "未匹配到关键词", at: 1761000000000 };
 
-test("detectWebhookKind：只用于老配置兜底", () => {
+test("detectWebhookKind：只用于老配置兜底（含新增渠道域名）", () => {
   assert.equal(detectWebhookKind("https://oapi.dingtalk.com/robot/send?access_token=x"), "dingtalk");
   assert.equal(detectWebhookKind("https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=x"), "wecom");
   assert.equal(detectWebhookKind("https://open.feishu.cn/open-apis/bot/v2/hook/x"), "feishu");
   assert.equal(detectWebhookKind("https://open.larksuite.com/open-apis/bot/v2/hook/x"), "feishu");
+  assert.equal(detectWebhookKind("https://sctapi.ftqq.com/SCTx.send"), "serverchan");
+  assert.equal(detectWebhookKind("https://123.push.ft07.com/send/x.send"), "serverchan");
+  assert.equal(detectWebhookKind("https://www.pushplus.plus/send?token=x"), "pushplus");
+  assert.equal(detectWebhookKind("https://api.day.app/push?device_key=x"), "bark");
   assert.equal(detectWebhookKind("https://example.com/hook"), "generic");
   assert.equal(detectWebhookKind("不是 URL"), "generic");
 });
@@ -194,18 +198,37 @@ test("卡片：没有执行记录时也给一句人话（不留空白）", () =>
   assert.doesNotMatch(body.markdown.text, /\n\n\n/, "不该出现连续空行");
 });
 
-test("卡片：通用 JSON 不用卡片，仍发扁平字段", () => {
+test("卡片：通用 JSON 不用卡片，仍发扁平字段且 ok 跟随通知类型", () => {
   const body = JSON.parse(buildWebhookBody("generic", { ...message, card: digestCard }));
   assert.equal(body.ok, true);
   assert.equal(body.text, `${message.title}\n${message.text}`);
   assert.equal(body.msgtype, undefined);
+
+  const failure = JSON.parse(buildWebhookBody("generic", { title: "失败", text: "x", at: 1, ok: false }));
+  assert.equal(failure.ok, false);
+  const digest = JSON.parse(buildWebhookBody("generic", { title: "日报", text: "x", at: 1 }));
+  assert.equal(digest.ok, true);
+
+  // 结构化事件内容：保留旧字段并新增 event / tone / card（含 quote / rows）
+  const richBody = JSON.parse(buildWebhookBody("generic", channelMessage));
+  assert.equal(richBody.taskId, 7);
+  assert.equal(richBody.taskName, "每日签到");
+  assert.equal(richBody.ok, false);
+  assert.equal(richBody.event, "run_failed");
+  assert.equal(richBody.tone, "danger");
+  assert.equal(richBody.message, channelContent.text);
+  assert.equal(richBody.text, `${channelContent.title}\n${channelContent.text}`);
+  assert.equal(richBody.at, channelMessage.at);
+  assert.equal(richBody.card.title, channelContent.title);
+  assert.equal(richBody.card.quote, channelContent.card.quote);
+  assert.equal(richBody.card.rows[0].label, "任务");
 });
 
 /* ------------------------------------------------ 地址补全 */
 
 import { normalizeWebhookUrl } from "../backend/notify/webhook.ts";
 
-test("normalizeWebhookUrl：裸 token 按渠道补成完整地址", () => {
+test("normalizeWebhookUrl：裸 token 按渠道补全，完整地址不动，缺协议头补 https", () => {
   const token = "example-token-0123456789abcdef0123456789abcdef";
   assert.equal(
     normalizeWebhookUrl(token, "dingtalk"),
@@ -221,9 +244,7 @@ test("normalizeWebhookUrl：裸 token 按渠道补成完整地址", () => {
   );
   // 通用渠道不认识 token，原样保留（让用户自己写全）
   assert.equal(normalizeWebhookUrl(token, "generic"), token);
-});
 
-test("normalizeWebhookUrl：完整地址不动，缺协议头补 https", () => {
   const full = "https://oapi.dingtalk.com/robot/send?access_token=x";
   assert.equal(normalizeWebhookUrl(full, "dingtalk"), full);
   assert.equal(
@@ -289,7 +310,7 @@ test("模板元数据：token 输入框的标签与说明齐全", () => {
 
 import { maskWebhookUrl } from "../backend/notify/webhook.ts";
 
-test("maskWebhookUrl：保留域名，token 只露首尾", () => {
+test("maskWebhookUrl：域名保留，token / SendKey / device_key 一律打码", () => {
   assert.equal(
     maskWebhookUrl("https://oapi.dingtalk.com/robot/send?access_token=example-token-abcdef123456"),
     "https://oapi.dingtalk.com/robot/send?access_token=exam****3456",
@@ -298,22 +319,30 @@ test("maskWebhookUrl：保留域名，token 只露首尾", () => {
     maskWebhookUrl("https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=abcdefghijkl"),
     "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=abcd****ijkl",
   );
-});
-
-test("maskWebhookUrl：填的不是地址时别套 https://", () => {
+  // 填的不是地址时别套 https://
   assert.equal(maskWebhookUrl("example-token-123456"), "exampl****");
   assert.equal(maskWebhookUrl(""), "");
-});
-
-test("buildWebhookBody：通用 JSON 的 ok 跟随通知类型（失败提醒为 false）", () => {
-  const failure = JSON.parse(
-    buildWebhookBody("generic", { title: "失败", text: "x", at: 1, ok: false }),
+  // 短值与短路径段也一律打码
+  assert.equal(maskWebhookUrl("https://example.com/hook?token=abc12345"), "https://example.com/hook?token=****");
+  assert.equal(
+    maskWebhookUrl("https://open.feishu.cn/open-apis/bot/v2/hook/abcdefgh"),
+    "https://open.feishu.cn/open-apis/bot/v2/hook/****",
   );
-  assert.equal(failure.ok, false);
-  const digest = JSON.parse(
-    buildWebhookBody("generic", { title: "日报", text: "x", at: 1 }),
+  // 新增渠道：路径里的 SendKey、query 里的 token / device_key 都要打码
+  assert.equal(
+    maskWebhookUrl("https://sctapi.ftqq.com/SCT123456example.send"),
+    "https://sctapi.ftqq.com/****.send",
   );
-  assert.equal(digest.ok, true);
+  assert.equal(
+    maskWebhookUrl("https://12345.push.ft07.com/send/sctp12345tABCDEF.send"),
+    "https://12345.push.ft07.com/send/****.send",
+  );
+  const pushplus = maskWebhookUrl("https://www.pushplus.plus/send?token=pp-token-123456");
+  assert.equal(pushplus, "https://www.pushplus.plus/send?token=pp-t****3456");
+  assert.ok(!pushplus.includes("pp-token-123456"));
+  const bark = maskWebhookUrl("https://api.day.app/push?device_key=device-key-123456");
+  assert.match(bark, /device_key=devi\*\*\*\*3456/);
+  assert.ok(!bark.includes("device-key-123456"));
 });
 
 test("usableWebhookToken：空值与 **** 脱敏值都表示「不修改」", () => {
@@ -324,21 +353,11 @@ test("usableWebhookToken：空值与 **** 脱敏值都表示「不修改」", ()
   assert.equal(usableWebhookToken("https://oapi.dingtalk.com/robot/send?access_token=real-1"), "https://oapi.dingtalk.com/robot/send?access_token=real-1");
 });
 
-test("maskWebhookUrl：短值与短路径段也一律打码", () => {
-  assert.equal(maskWebhookUrl("https://example.com/hook?token=abc12345"), "https://example.com/hook?token=****");
-  assert.equal(
-    maskWebhookUrl("https://open.feishu.cn/open-apis/bot/v2/hook/abcdefgh"),
-    "https://open.feishu.cn/open-apis/bot/v2/hook/****",
-  );
-});
-
 /* ------------------------------------------------ 新增渠道：Bark / Server酱 / PushPlus */
 
 import {
-  buildWebhookBody as buildChannelBody,
   buildWebhookPayload as buildChannelPayload,
   cardToMarkdownBody,
-  maskWebhookUrl as maskChannelUrl,
   normalizeWebhookUrl as normalizeChannelUrl,
   parseWebhookResult as parseChannelResult,
   webhookTokenFromUrl as tokenFromChannelUrl,
@@ -433,19 +452,6 @@ test("新渠道：PushPlus 地址固定到 send?token=", () => {
   );
 });
 
-test("新渠道：maskWebhookUrl 对 token / SendKey / device_key 全部打码", () => {
-  const serverchan = maskChannelUrl("https://sctapi.ftqq.com/SCT123456example.send");
-  assert.equal(serverchan, "https://sctapi.ftqq.com/****.send");
-  const sc3 = maskChannelUrl("https://12345.push.ft07.com/send/sctp12345tABCDEF.send");
-  assert.equal(sc3, "https://12345.push.ft07.com/send/****.send");
-  const pushplus = maskChannelUrl("https://www.pushplus.plus/send?token=pp-token-123456");
-  assert.equal(pushplus, "https://www.pushplus.plus/send?token=pp-t****3456");
-  assert.ok(!pushplus.includes("pp-token-123456"));
-  const bark = maskChannelUrl("https://api.day.app/push?device_key=device-key-123456");
-  assert.match(bark, /device_key=devi\*\*\*\*3456/);
-  assert.ok(!bark.includes("device-key-123456"));
-});
-
 test("新渠道：Bark 包体为 POST /push JSON，带 device_key / title / body / markdown / level", async () => {
   const payload = await buildChannelPayload(
     "https://api.day.app/push?device_key=device-key-1",
@@ -531,9 +537,3 @@ test("新渠道：响应判定（Bark code 200 / Server酱 code 0 / PushPlus cod
   assert.equal(parseChannelResult("pushplus", 200, '{"code":200}').ok, true);
 });
 
-test("新渠道：detectWebhookKind 兜底识别域名", () => {
-  assert.equal(detectWebhookKind("https://sctapi.ftqq.com/SCTx.send"), "serverchan");
-  assert.equal(detectWebhookKind("https://123.push.ft07.com/send/x.send"), "serverchan");
-  assert.equal(detectWebhookKind("https://www.pushplus.plus/send?token=x"), "pushplus");
-  assert.equal(detectWebhookKind("https://api.day.app/push?device_key=x"), "bark");
-});

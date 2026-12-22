@@ -143,7 +143,7 @@ const STEP_KEYS = ["type", "text", "options", "row", "column", "value", "seconds
 const WHEN_KEYS = ["contains", "notContains", "regex", "buttonExists"];
 const THEN_KEYS = ["action", "text", "row", "column"];
 const RETRY_KEYS = ["maxAttempts", "backoffMinutes", "retryOn", "allowSideEffectRetry"];
-const EXTRACT_KEYS = ["id", "name", "kind", "pattern", "unit", "alert"];
+const EXTRACT_KEYS = ["id", "name", "kind", "pattern", "aggregate", "thresholdBasis", "unit", "alert"];
 const ALERT_KEYS = ["onChange", "thresholdAbove", "thresholdBelow", "deltaAtLeast"];
 const VARIABLE_KEYS = ["key", "label", "default", "description"];
 const STEP_TYPES = ["text", "random", "click", "number", "wait", "branch"];
@@ -700,6 +700,22 @@ function validateExtractRulesStrict(raw: unknown): string | null {
     }
     if (typeof item.pattern !== "string") return `${where}的 pattern 必须是文本`;
     if (item.id !== undefined && typeof item.id !== "string") return `${where}的 id 必须是文本`;
+    if (
+      item.aggregate !== undefined &&
+      item.aggregate !== null &&
+      item.aggregate !== "total" &&
+      item.aggregate !== "sum"
+    ) {
+      return `${where}的 aggregate 必须是 total 或 sum`;
+    }
+    if (
+      item.thresholdBasis !== undefined &&
+      item.thresholdBasis !== null &&
+      item.thresholdBasis !== "single" &&
+      item.thresholdBasis !== "day"
+    ) {
+      return `${where}的 thresholdBasis 必须是 single 或 day`;
+    }
     if (item.unit !== undefined && item.unit !== null && typeof item.unit !== "string") {
       return `${where}的 unit 必须是文本`;
     }

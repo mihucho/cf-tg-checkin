@@ -226,7 +226,7 @@ export function TemplatesView() {
       {library.error ? (
         <Banner kind="warn">
           <strong>{library.error}</strong>
-          <p>检查网络后重试；只影响模板列表，不影响任务执行。</p>
+          <p>检查网络后重试，不影响任务执行。</p>
         </Banner>
       ) : null}
 

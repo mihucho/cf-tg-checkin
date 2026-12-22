@@ -14,7 +14,7 @@ function AccountHelpCard() {
       <header className="card-head">
         <div>
           <h2 className="card-title">登录前准备</h2>
-          <p className="card-desc">只需要一个 Telegram 账号和 my.telegram.org 应用。</p>
+          
         </div>
       </header>
       <div className="card-body">
@@ -50,7 +50,7 @@ function AccountHelpCard() {
           </a>
         </Button>
         <p className="account-help-note">
-          应用信息只保存在服务端，网页不会再次显示应用密钥。
+          应用信息只保存在服务端。
         </p>
       </div>
     </aside>
@@ -64,7 +64,7 @@ function ConnectionCard({ account }: { account: AccountInfo }) {
       <header className="card-head">
         <div>
           <h2 className="card-title">连接信息</h2>
-          <p className="card-desc">Telegram 连接按需建立。</p>
+          
         </div>
       </header>
       <dl className="ac-kv-list">
@@ -103,11 +103,7 @@ export function AccountPage() {
     <PageHead
       eyebrow="Telegram"
       title="账号"
-      description={
-        signedIn
-          ? "查看当前登录的 Telegram 账号与连接状态。"
-          : "使用 my.telegram.org 的应用信息登录 Telegram。"
-      }
+      description={signedIn ? undefined : "用 my.telegram.org 的应用信息登录。"}
     />
   );
   const lastErrorBanner = account.lastError ? (

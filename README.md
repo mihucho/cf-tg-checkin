@@ -208,9 +208,12 @@ After a task runs, configure rules under **Task editor → 数据提取** to ext
 - Built-in presets (积分 / 余额 / 排名 / 连续天数 / 金币) or custom rules with a name, kind (`number` / `text`) and regex (capture group 1 is the value).
 - Numbers support thousands separators, decimals and negative values; extraction scans all replies of the run from newest to oldest, and a failed extraction only logs a warning without failing the task.
 - Multi-target tasks record metrics per target key, never mixing different targets' latest values.
+- Numeric rules have a **统计方式** (`aggregate`): `取最新值` (`total`, default, e.g. remaining chances) compares the latest value; `累计求和` (`sum`, e.g. +1 point per check-in) sums values per task/target/rule for daily/weekly digests (今日累计 / 本周累计, compared with last week's sum).
+- Threshold alerts can use `thresholdBasis: "day"` (only for `sum` numeric rules) to compare the current local-day cumulative value (by `Settings.timezone`, including the current extraction); `single` (default) compares the current extraction. Change alerts always compare single extraction values, and alert text states which basis triggered.
+- Daily/weekly aggregation is computed by SQL over the complete range (no point-count truncation); intermediate auto-retries do not write metrics, so one execution is only recorded once at its final result.
 - The overview shows metric cards (current value, change vs yesterday, sparkline); click one for a 30 / 90-day chart. Task details show the latest metrics.
 - Paste a sample in the editor to test a rule (`POST /api/extract/test`); saving re-tests rules with a sample and rejects unsafe regex patterns.
-- Commands use `#extract:积分` or `#extract:"等级":text="/等级[：:]\\s*(\\S+)/"`; rule names must be unique per task; `unit` and alert settings are auxiliary and only live in JSON export/import (copying a command shows a hint).
+- Commands use `#extract:积分` or `#extract:"等级":text="/等级[：:]\\s*(\\S+)/"`; rule names must be unique per task; 统计方式 (`aggregate`), `unit` and alert settings are auxiliary and only live in JSON export/import (copying a command shows a hint).
 
 ---
 

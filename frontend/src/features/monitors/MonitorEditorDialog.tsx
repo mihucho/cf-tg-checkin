@@ -260,9 +260,7 @@ function MonitorEditorDialog({ monitor, controller, onSaved }: MonitorEditorProp
 
   return (
     <div className="stack-sm">
-      <p className="field-hint">
-        首次启用或停用后重新启用都会以当前最新消息为基线，不回放历史消息；轮询有间隔延迟，不是实时监听。
-      </p>
+      <p className="field-hint">从当前最新消息开始监听，不回放历史；轮询有延迟。</p>
       {isEdit && monitor && monitor.enabled === false && form.enabled ? (
         <Banner kind="warn">
           <strong>即将重新启用监控</strong>
@@ -299,7 +297,7 @@ function MonitorEditorDialog({ monitor, controller, onSaved }: MonitorEditorProp
           </Button>
         </div>
         <p className="field-hint">
-          {sourceLabel ? `已解析：${sourceLabel}` : "只支持频道或群组；不支持私聊、收藏夹、控制会话与转发去向本身。"}
+          {sourceLabel ? `已解析：${sourceLabel}` : "只支持频道或群组。"}
         </p>
       </div>
 
@@ -315,8 +313,8 @@ function MonitorEditorDialog({ monitor, controller, onSaved }: MonitorEditorProp
           />
           <p className="field-hint">
             {form.useRegex
-              ? "正则模式每行一条，不按逗号拆分；直接填写正则内容，不支持 /pattern/flags 写法（不建模 flags），最多 20 条。"
-              : "多个关键词用逗号或换行分隔，最多 20 个；普通关键词按 Unicode 规范化匹配。"}
+              ? "每行一条正则，最多 20 条。"
+              : "逗号或换行分隔，最多 20 个。"}
           </p>
         </div>
         <div className="field">
@@ -330,8 +328,8 @@ function MonitorEditorDialog({ monitor, controller, onSaved }: MonitorEditorProp
           />
           <p className="field-hint">
             {form.useRegex
-              ? "正则模式每行一条，不按逗号拆分；直接填写正则内容，不支持 /pattern/flags 写法，最多 20 条。"
-              : "命中任一排除词就不转发，最多 20 个。"}
+              ? "每行一条正则，最多 20 条。"
+              : "命中任一即不转发，最多 20 个。"}
           </p>
         </div>
       </div>
@@ -418,11 +416,11 @@ function MonitorEditorDialog({ monitor, controller, onSaved }: MonitorEditorProp
               </Button>
             </div>
             <p className="field-hint">
-              {forwardLabel ? `已解析：${forwardLabel}` : "转发目标不能与来源是同一个会话，也不能是控制会话。"}
+              {forwardLabel ? `已解析：${forwardLabel}` : "不能与来源相同，也不能是控制会话。"}
             </p>
           </>
         ) : (
-          <p className="field-hint">转发到收藏夹；如果收藏夹同时是控制会话，转发记录会自动登记为自身消息避免回环。</p>
+          <p className="field-hint">转发到收藏夹。</p>
         )}
       </div>
 
@@ -500,7 +498,7 @@ function MonitorEditorDialog({ monitor, controller, onSaved }: MonitorEditorProp
         <div className="notify-test">
           <div className="stack-xs">
             <strong>试运行</strong>
-            <p className="field-hint">取来源最近 50 条消息按当前规则试匹配，只预览，不会转发或写入命中记录。</p>
+            <p className="field-hint">取最近 50 条消息试匹配，只预览不转发。</p>
           </div>
           <Button type="button" loading={previewing} onClick={() => void runPreview()}>
             <Icon name="play" size={14} />

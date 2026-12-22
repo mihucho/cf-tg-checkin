@@ -1684,6 +1684,43 @@ export class Store {
     ).map(rowToMetric);
   }
 
+  /** 区间内全部指标点（按时间升序），供趋势图使用，不受 listMetrics 的 5000 点上限影响 */
+  listAllMetrics(filter: {
+    taskId?: number | null;
+    targetKey?: string | null;
+    ruleId?: string | null;
+    since?: number | null;
+    until?: number | null;
+  } = {}): MetricPoint[] {
+    const where: string[] = [];
+    const bindings: SqlStorageValue[] = [];
+    if (filter.taskId) {
+      where.push("task_id = ?");
+      bindings.push(filter.taskId);
+    }
+    if (filter.targetKey) {
+      where.push("target_key = ?");
+      bindings.push(filter.targetKey.slice(0, 200));
+    }
+    if (filter.ruleId) {
+      where.push("rule_id = ?");
+      bindings.push(filter.ruleId.slice(0, 40));
+    }
+    if (filter.since) {
+      where.push("at >= ?");
+      bindings.push(filter.since);
+    }
+    if (filter.until) {
+      where.push("at <= ?");
+      bindings.push(filter.until);
+    }
+    const clause = where.length ? `WHERE ${where.join(" AND ")}` : "";
+    return this.rows<MetricRow>(
+      `SELECT * FROM metrics ${clause} ORDER BY at ASC, id ASC`,
+      ...bindings,
+    ).map(rowToMetric);
+  }
+
   lastMetric(taskId: number, targetKey: string, ruleId: string): MetricPoint | null {
     const rows = this.rows<MetricRow>(
       `SELECT * FROM metrics WHERE task_id = ? AND target_key = ? AND rule_id = ?
@@ -1815,6 +1852,91 @@ export class Store {
       });
     }
     return [...groups.values()];
+  }
+
+  /** 区间内原始指标点数（不受 listMetrics limit 影响） */
+  countMetrics(since: number, until: number): number {
+    const rows = this.rows<{ total: number | null }>(
+      "SELECT COUNT(*) AS total FROM metrics WHERE at >= ? AND at <= ?",
+      since,
+      until,
+    );
+    return rows.length ? Number(rows[0].total ?? 0) : 0;
+  }
+
+  /** 区间内某任务+目标+规则的数值点求和（阈值告警「当日累计」依据用） */
+  sumMetricValues(
+    taskId: number,
+    targetKey: string,
+    ruleId: string,
+    since: number,
+    until: number,
+  ): number {
+    const rows = this.rows<{ total: number | null }>(
+      `SELECT COALESCE(SUM(value_num), 0) AS total FROM metrics
+       WHERE task_id = ? AND target_key = ? AND rule_id = ? AND value_num IS NOT NULL
+         AND at >= ? AND at <= ?`,
+      taskId,
+      targetKey,
+      ruleId,
+      since,
+      until,
+    );
+    return rows.length ? Number(rows[0].total ?? 0) : 0;
+  }
+
+  /**
+   * 日报/周报区间指标聚合（SQL 分组，覆盖完整区间，避免 listMetrics 5000 点截断）：
+   * 每个「任务 + 目标 + 规则」返回最新一条点、数值总和与数值点数。
+   */
+  metricDigestGroups(
+    since: number,
+    until: number,
+  ): Array<{ latest: MetricPoint; sum: number; numericCount: number }> {
+    const latestRows = this.rows<MetricRow>(
+      `SELECT id, task_id, target_key, rule_id, rule_name, value_num, value_text, raw, at, log_id
+       FROM (
+         SELECT m.*, ROW_NUMBER() OVER (
+           PARTITION BY m.task_id, m.target_key, m.rule_id
+           ORDER BY m.at DESC, m.id DESC
+         ) AS rn
+         FROM metrics m
+         WHERE m.at >= ? AND m.at <= ?
+       )
+       WHERE rn = 1
+       ORDER BY task_id ASC, rule_id ASC, target_key ASC`,
+      since,
+      until,
+    );
+    if (!latestRows.length) return [];
+    const sums = new Map<string, { sum: number; numericCount: number }>();
+    const sumRows = this.rows<{
+      task_id: number;
+      target_key: string;
+      rule_id: string;
+      sum_num: number | null;
+      numeric_count: number | null;
+    }>(
+      `SELECT task_id, target_key, rule_id,
+         SUM(CASE WHEN value_num IS NOT NULL THEN value_num ELSE 0 END) AS sum_num,
+         SUM(CASE WHEN value_num IS NOT NULL THEN 1 ELSE 0 END) AS numeric_count
+       FROM metrics
+       WHERE at >= ? AND at <= ?
+       GROUP BY task_id, target_key, rule_id`,
+      since,
+      until,
+    );
+    for (const row of sumRows) {
+      sums.set(metricGroupKey(row.task_id, row.target_key, row.rule_id), {
+        sum: row.sum_num === null || row.sum_num === undefined ? 0 : Number(row.sum_num),
+        numericCount: row.numeric_count === null || row.numeric_count === undefined ? 0 : Number(row.numeric_count),
+      });
+    }
+    return latestRows.map((row) => {
+      const latest = rowToMetric(row);
+      const agg = sums.get(metricGroupKey(latest.taskId, latest.targetKey, latest.ruleId));
+      return { latest, sum: agg?.sum ?? 0, numericCount: agg?.numericCount ?? 0 };
+    });
   }
 
   /** 最早一条指标的时间（用于安排下一次 400 天保留期清理） */

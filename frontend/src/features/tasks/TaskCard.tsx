@@ -28,6 +28,7 @@ function metricChipLabel(card: MetricOverviewCard, showTarget: boolean): string 
       : "";
   return [
     showTarget ? card.targetLabel || "" : "",
+    card.aggregate === "sum" ? "累计求和" : "",
     card.ruleName || "指标",
     formatMetricValue(card, card.latest),
     change,
@@ -264,6 +265,11 @@ export function TaskCard({
                     <span className="tk-metric-target">{targetLabelText}</span>
                     <span className="tk-metric-sep" aria-hidden="true">·</span>
                   </>
+                ) : null}
+                {card.aggregate === "sum" ? (
+                  <span className="tk-metric-aggregate" title="累计求和">
+                    累计
+                  </span>
                 ) : null}
                 <span className="tk-metric-name">{card.ruleName || "指标"}</span>
                 <span className="tk-metric-value num">{formatMetricValue(card, card.latest)}</span>

@@ -58,7 +58,7 @@ export function MonitorView() {
       const confirmed = await confirmDialog({
         title: "重新启用监控",
         message:
-          "重新启用后将忽略停用期间的新消息，从当前最新消息开始监听，不会补发停用期间的命中。",
+          "重新启用后会忽略停用期间的消息，不补发命中。",
         confirmLabel: "重新启用",
       });
       if (!confirmed) return;
@@ -167,7 +167,7 @@ export function MonitorView() {
       {loadError ? (
         <Banner kind="warn">
           <strong>{loadError}</strong>
-          <p>检查网络后重试；只影响监控列表，不影响任务执行。</p>
+          <p>检查网络后重试，不影响任务执行。</p>
         </Banner>
       ) : null}
 
@@ -180,7 +180,7 @@ export function MonitorView() {
           <EmptyState
             iconName="target"
             title="还没有监控"
-            text="新建一个监控：选择频道或群组作为来源，填写关键词，命中后会自动转发并通知。"
+            text="选择频道或群组，填写关键词，命中后自动转发并通知。"
             actions={[
               <Button key="new" variant="primary" type="button" onClick={openCreate}>
                 <Icon name="plus" size={15} />

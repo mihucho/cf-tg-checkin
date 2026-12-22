@@ -142,7 +142,7 @@ function DeliveryList({
   timezone: number;
 }) {
   if (!deliveries.length) {
-    return <p className="field-hint">还没有投递记录。外部系统调用入站地址后，结果会显示在这里。</p>;
+    return <p className="field-hint">还没有投递记录，调用入站地址后会显示在这里。</p>;
   }
   return (
     <div className="stack-xs">
@@ -352,9 +352,7 @@ export function HookPanel() {
       <div className="settings-extra-head">
         <div className="settings-extra-title">
           <h3 className="settings-section-title">入站 Webhook</h3>
-          <p className="card-desc">
-            外部系统通过通道地址投递消息，由当前 Telegram 账号发送到预设目标。每个通道绑定目标、模板与限额。
-          </p>
+          <p className="card-desc">外部系统调用通道地址，由当前 Telegram 账号发到目标会话。</p>
         </div>
         <div className="card-actions">
           <Button type="button" onClick={() => void loadChannels()} loading={loading}>
@@ -378,15 +376,8 @@ export function HookPanel() {
       <div className="settings-extra-body">
         <Banner kind="warn">
           <p>
-            <strong>部署前提</strong>
-          </p>
-          <p>
-            域名如果挂了 Cloudflare Access，外部系统会被拦在登录页，无法调用入站接口。推荐在 Access 里为
-            /api/hook/* 路径添加 Bypass 策略：管理界面继续受 Access 保护，接口安全边界由通道令牌承担。
-          </p>
-          <p>
-            备选：外部系统改用 *.workers.dev 地址调用，并把该主机名加入 ALLOWED_HOSTS。走 workers.dev
-            时只放行精确匹配的 /api/hook/&lt;channelId&gt;，其余路径（包括管理界面与静态资源）一律 403，不要只把主机名加进白名单就以为安全。
+            <strong>部署前提</strong>：域名挂了 Cloudflare Access 时，为 /api/hook/* 添加 Bypass
+            策略，接口安全由通道令牌承担。
           </p>
         </Banner>
 
@@ -399,7 +390,7 @@ export function HookPanel() {
             inline
             iconName="send"
             title="还没有 Webhook 通道"
-            text="点「新建通道」绑定一个目标，创建后会一次性显示入站地址与访问令牌。"
+            text="新建通道后会一次性显示入站地址与访问令牌。"
           />
         ) : (
           <div className="stack-sm">
@@ -484,7 +475,7 @@ export function HookPanel() {
           <CredentialsBlock channel={createdInfo.channel} token={createdInfo.token} />
         ) : (
           <div className="stack-sm">
-            <SettingsField id="hook-create-name" label="通道名称" hint="只用于管理界面展示与投递记录。">
+            <SettingsField id="hook-create-name" label="通道名称" >
               <Input
                 id="hook-create-name"
                 value={form.name}
@@ -499,7 +490,7 @@ export function HookPanel() {
               hint={
                 form.resolved
                   ? `已解析：${targetLabel(form.resolved)}`
-                  : "先填写目标并点解析确认，投递时只会发到这个目标。"
+                  : "先解析确认，投递只发到这个目标。"
               }
             >
               <div className="input-row">
@@ -530,7 +521,7 @@ export function HookPanel() {
             <SettingsField
               id="hook-create-template"
               label="消息模板（可选）"
-              hint={`支持 {{title}}、{{body}}、{{url}} 三个占位符；留空表示直接发送正文。`}
+              hint="可用 {{title}}、{{body}}、{{url}}，留空发送正文。"
             >
               <Textarea
                 id="hook-create-template"
@@ -565,7 +556,7 @@ export function HookPanel() {
             <SettingsField
               id="hook-create-hmac"
               label="签名密钥（可选）"
-              hint="只存在服务端，不会回传；填写后要求请求带 X-Hook-Timestamp、Idempotency-Key 与 X-Hook-Signature 签名。"
+              hint="填写后请求需带时间戳与签名头，只存在服务端。"
             >
               <Input
                 id="hook-create-hmac"

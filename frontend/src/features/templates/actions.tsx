@@ -132,7 +132,7 @@ function VariableForm({
 
   return (
     <div className="stack-sm">
-      <p className="hint">{template.description || "填写模板变量后进入任务编辑器，确认目标和时间再保存。"}</p>
+      <p className="hint">{template.description || "填好后进入任务编辑器确认并保存。"}</p>
       {variables.map((variable) => {
         const id = `tpl-var-${variable.key}`;
         return (
@@ -282,8 +282,8 @@ function JsonPreviewBody({
       ) : null}
       <p className="hint">
         {editable
-          ? "下面是最终导出的 JSON，可以直接修改；保存时会重新校验。"
-          : "下面是最终导出的 JSON，已剥离会话哈希、数字目标与运行信息。"}
+          ? "可直接修改，保存时会重新校验。"
+          : "已剥离会话哈希、数字目标与运行信息。"}
       </p>
       <Textarea
         className="code-input"
@@ -488,7 +488,7 @@ function TaskPickForm({
   };
   return (
     <div className="stack-sm">
-      <p className="hint">选择一个任务，生成可分享的模板 JSON；会话哈希、数字目标和运行信息会自动剥离。</p>
+      <p className="hint">生成可分享的模板 JSON，自动剥离账号与运行信息。</p>
       <div className="field">
         <Label htmlFor="tpl-pick-task">任务</Label>
         <Select value={toSelectValue(taskId)} onValueChange={(next) => setTaskId(fromSelectValue(next))}>
@@ -573,7 +573,7 @@ function ImportForm({ initialText, controller }: { initialText: string; controll
   };
   return (
     <div className="stack-sm">
-      <p className="hint">支持粘贴 JSON 或选择 .json 文件（压缩后不超过 64 KB、最多 50 个模板）；导入前会先预览校验结果。</p>
+      <p className="hint">粘贴 JSON 或选择 .json 文件，最多 50 个、64 KB；导入前先预览。</p>
       <div className="input-row">
         <Button size="sm" type="button" onClick={() => fileInputRef.current?.click()}>
           <Icon name="upload" size={15} />
@@ -656,7 +656,7 @@ function openTemplateImportPreview(text: string, preview: TemplateImportPreview)
   const body = (
     <div className="stack-sm">
       <p className="hint">
-        {`共 ${items.length} 个：可导入 ${valid.length} 个${invalidCount ? `，无效 ${invalidCount} 个` : ""}。确认后写入「我的模板」，重复或超限的条目会跳过。`}
+        {`共 ${items.length} 个：可导入 ${valid.length} 个${invalidCount ? `，无效 ${invalidCount} 个` : ""}。重复或超限的条目会跳过。`}
       </p>
       <div className="stack-xs tpl-import-list">
         {items.map((item) => (

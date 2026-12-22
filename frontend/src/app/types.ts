@@ -61,6 +61,8 @@ export interface ExtractRule {
   name?: string;
   kind?: "number" | "text" | string;
   pattern?: string;
+  aggregate?: "total" | "sum" | string | null;
+  thresholdBasis?: "single" | "day" | string | null;
   unit?: string | null;
   alert?: ExtractAlert | null;
   [key: string]: unknown;
@@ -321,6 +323,7 @@ export interface MetricOverviewCard {
   ruleId: string;
   ruleName?: string;
   kind?: "number" | "text" | string;
+  aggregate?: "total" | "sum";
   unit?: string | null;
   latest?: MetricLatestValue | null;
   dayChange?: number | null;
@@ -340,6 +343,7 @@ export interface MetricGroup {
   ruleId?: string;
   ruleName?: string;
   kind?: "number" | "text" | string;
+  aggregate?: "total" | "sum";
   unit?: string | null;
   series?: MetricPoint[];
   latest?: MetricPoint | null;

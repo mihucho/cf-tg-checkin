@@ -166,6 +166,7 @@ test("指标概览：多任务/多规则/多目标批量查询结果与逐组查
       ruleId: string;
       ruleName: string;
       kind: string;
+      aggregate: "total" | "sum";
       unit?: string;
       latest: { valueNum: number | null; valueText: string | null; raw: string | null; at: number };
       dayChange: number | null;
@@ -191,6 +192,7 @@ test("指标概览：多任务/多规则/多目标批量查询结果与逐组查
         ruleId: rule.id,
         ruleName: rule.name,
         kind: rule.kind,
+        aggregate: rule.kind === "number" && rule.aggregate === "sum" ? "sum" : "total",
         unit: rule.unit,
         latest: {
           valueNum: group.latest.valueNum,
@@ -216,6 +218,7 @@ test("指标概览：多任务/多规则/多目标批量查询结果与逐组查
       ruleId: card.ruleId,
       ruleName: card.ruleName,
       kind: card.kind,
+      aggregate: card.aggregate,
       unit: card.unit,
       latest: card.latest,
       dayChange: card.dayChange,
@@ -239,4 +242,90 @@ test("指标概览：多任务/多规则/多目标批量查询结果与逐组查
       .map((query) => query.replace(/\s+/g, " ").slice(0, 80))
       .join(" | ")}`,
   );
+});
+
+
+test("指标 API：metrics 与 metrics/overview 返回统计方式 aggregate（老数据/文本默认 total）", async () => {
+  const storage = new CountingSqlStorage();
+  const store = new Store(storage as never);
+  const now = Date.now();
+  const totalRule: ExtractRule = {
+    id: "r_total",
+    name: "剩余次数",
+    kind: "number",
+    pattern: "(\\d+)",
+    unit: "次",
+  };
+  const sumRule: ExtractRule = {
+    id: "r_sum",
+    name: "积分",
+    kind: "number",
+    pattern: "(\\d+)",
+    aggregate: "sum",
+    unit: "分",
+  };
+  const textRule: ExtractRule = {
+    id: "r_level",
+    name: "等级",
+    kind: "text",
+    pattern: "(\\S+)",
+    aggregate: "sum",
+  };
+  const task = store.createTask(
+    normalizeTaskInput(makeTaskInput("口径任务", [totalRule, sumRule, textRule])),
+    now,
+    now - DAY,
+  );
+  for (const [rule, valueNum, valueText] of [
+    [totalRule, 3, null],
+    [totalRule, 1, null],
+    [sumRule, 10, null],
+    [sumRule, 20, null],
+    [textRule, null, "Lv.1"],
+  ] as const) {
+    store.insertMetric({
+      taskId: task.id,
+      targetKey: "a_bot#",
+      ruleId: rule.id,
+      ruleName: rule.name,
+      valueNum,
+      valueText,
+      raw: "",
+      at: now - 1000 + store.listMetrics({ taskId: task.id }).length,
+      logId: null,
+    });
+  }
+  const ctx = {
+    storage: {
+      sql: storage,
+      getAlarm: async () => null,
+      setAlarm: async () => undefined,
+      deleteAlarm: async () => undefined,
+    },
+  };
+  const agent = new TgAgent(ctx as never, {} as never);
+
+  const metricsRes = await agent.fetch(new Request(`http://do/metrics?taskId=${task.id}&days=30`));
+  assert.equal(metricsRes.status, 200);
+  const metricsBody = (await metricsRes.json()) as {
+    groups: Array<{ ruleId: string; aggregate: "total" | "sum" }>;
+  };
+  const byRule = Object.fromEntries(metricsBody.groups.map((group) => [group.ruleId, group.aggregate]));
+  assert.equal(byRule.r_total, "total");
+  assert.equal(byRule.r_sum, "sum");
+  assert.equal(byRule.r_level, "total", "文本规则默认 total");
+
+  const overviewRes = await agent.fetch(new Request("http://do/metrics/overview"));
+  assert.equal(overviewRes.status, 200);
+  const overviewBody = (await overviewRes.json()) as {
+    cards: Array<{ ruleId: string; aggregate: "total" | "sum" }>;
+  };
+  const cardByRule = Object.fromEntries(
+    overviewBody.cards
+      .filter((card) => card.ruleId.startsWith("r_"))
+      .map((card) => [card.ruleId, card.aggregate]),
+  );
+  assert.equal(cardByRule.r_total, "total");
+  assert.equal(cardByRule.r_sum, "sum");
+  assert.equal(cardByRule.r_level, "total");
 });

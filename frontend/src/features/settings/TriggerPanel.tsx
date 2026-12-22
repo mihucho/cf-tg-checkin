@@ -35,7 +35,7 @@ export function TriggerPanel({ form, update, account, settings }: TriggerPanelPr
         <SettingsField
           id="settings-controlChat"
           label="指令来源"
-          hint="默认读收藏夹。也可以填群组用户名或数字 ID。"
+          hint="默认读收藏夹，也可填群组用户名或数字 ID。"
         >
           <TextControl
             name="controlChat"
@@ -63,7 +63,7 @@ export function TriggerPanel({ form, update, account, settings }: TriggerPanelPr
         <SettingsField
           id="settings-triggerPrefix"
           label="指令前缀"
-          hint="仅以该前缀开头的消息会被解析为指令。留空表示解析全部消息。"
+          hint="仅解析以该前缀开头的消息，留空解析全部。"
         >
           <TextControl
             name="triggerPrefix"
@@ -75,7 +75,7 @@ export function TriggerPanel({ form, update, account, settings }: TriggerPanelPr
         <SettingsField
           id="settings-adminUserId"
           label="管理员 ID"
-          hint="仅该账号发出的消息指令有效。值只显示首尾，留空表示不修改；要清空请勾下面的「清除管理员 ID」。"
+          hint="仅该账号的指令有效；留空不修改，清空请勾选下方项。"
         >
           <Input
             id="settings-adminUserId"
@@ -92,7 +92,7 @@ export function TriggerPanel({ form, update, account, settings }: TriggerPanelPr
       <SettingsField
         id="settings-defaultTarget"
         label="默认目标"
-        hint="指令中未能识别目标时使用，例如 @example_bot。"
+        hint="指令未写目标时使用。"
       >
         <TextControl
           name="defaultTarget"

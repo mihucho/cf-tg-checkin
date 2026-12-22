@@ -3,10 +3,11 @@
  *
  * 只统计「本地日」的数据，时区跟设置一致。
  */
-import type { LogEntry, Task } from "../types";
+import type { ExtractRule, LogEntry, MetricPoint, Task } from "../types";
 import { localDayStart, localParts } from "../schedule/time";
 import { finalizeNotifyContent } from "./content";
 import { notifyEventTone, type NotifyTone } from "./events";
+import { formatMetricValue, roundMetric } from "../metrics";
 
 export interface DigestMetricItem {
   taskId?: number | null;
@@ -14,6 +15,8 @@ export interface DigestMetricItem {
   ruleId?: string | null;
   ruleName: string;
   targetLabel?: string | null;
+  /** sum=区间累计（累计求和规则）；缺省 total=取最新值 */
+  aggregate?: "total" | "sum";
   /** 最新值（已格式化，含单位） */
   value: string;
   /** 上周最新值（周报对比用，能算就算） */
@@ -28,6 +31,139 @@ export interface DigestMetricsSummary {
   /** 指标告警触发次数（日报用） */
   alerts?: number;
   items: DigestMetricItem[];
+}
+
+export interface DigestMetricPointsInput {
+  current: MetricPoint[];
+  previous?: MetricPoint[];
+  tasks: Task[];
+  includePrevious?: boolean;
+  /** 多目标时给目标标签；不传则只按任务/规则展示 */
+  targetLabel?: (task: Task, targetKey: string) => string | null;
+}
+
+export interface DigestMetricGroup {
+  latest: MetricPoint;
+  sum: number;
+  numericCount: number;
+}
+
+export interface DigestMetricGroupsInput {
+  current: DigestMetricGroup[];
+  previous?: DigestMetricGroup[];
+  tasks: Task[];
+  includePrevious?: boolean;
+  /** 多目标时给目标标签；不传则只按任务/规则展示 */
+  targetLabel?: (task: Task, targetKey: string) => string | null;
+}
+
+/** 把区间内原始点按「任务 + 目标 + 规则」聚合成最新值 + 数值总和（供纯函数测试与内存调用） */
+export function groupDigestMetricPoints(points: MetricPoint[]): DigestMetricGroup[] {
+  const groups = new Map<string, DigestMetricGroup>();
+  for (const point of points) {
+    const key = `${point.taskId}:${point.targetKey}:${point.ruleId}`;
+    const existing = groups.get(key);
+    if (!existing) {
+      groups.set(key, {
+        latest: point,
+        sum: point.valueNum ?? 0,
+        numericCount: point.valueNum !== null ? 1 : 0,
+      });
+    } else {
+      existing.latest = point;
+      if (point.valueNum !== null) {
+        existing.sum += point.valueNum;
+        existing.numericCount += 1;
+      }
+    }
+  }
+  return [...groups.values()];
+}
+
+/**
+ * 指标点 → 摘要条目（纯函数）：
+ * - total 规则取区间内最新值；sum 规则对区间内数值点求和
+ * - 周报对比按「任务 + 目标 + 规则」各自取值，互不串值
+ * - 同一任务同一规则多个目标仍各占一条，但周报规则数按 taskId + ruleId 去重
+ */
+export function buildDigestMetricItems(input: DigestMetricPointsInput): DigestMetricItem[] {
+  return buildDigestMetricItemsFromGroups({
+    ...input,
+    current: groupDigestMetricPoints(input.current),
+    previous: groupDigestMetricPoints(input.previous ?? []),
+  });
+}
+
+/** 直接使用 Store 的 SQL 聚合分组（不受 raw 点列表 limit 限制） */
+export function buildDigestMetricItemsFromGroups(input: DigestMetricGroupsInput): DigestMetricItem[] {
+  const taskMap = new Map(input.tasks.map((task) => [task.id, task]));
+  const keyOf = (group: DigestMetricGroup) =>
+    `${group.latest.taskId}:${group.latest.targetKey}:${group.latest.ruleId}`;
+  const groupMap = (groups: DigestMetricGroup[]) => new Map(groups.map((group) => [keyOf(group), group]));
+  const currentGroups = groupMap(input.current);
+  const previousGroups = groupMap(input.previous ?? []);
+  const formatValue = (point: MetricPoint, task: Task | undefined): string => {
+    const rule = task?.extractRules?.find((item) => item.id === point.ruleId);
+    if (rule) return formatMetricValue(rule, point);
+    if (point.valueNum !== null) return String(roundMetric(point.valueNum));
+    return point.valueText ?? "—";
+  };
+  const formatSum = (sum: number, rule: ExtractRule | undefined): string => {
+    if (rule) return formatMetricValue(rule, { valueNum: roundMetric(sum), valueText: null });
+    return String(roundMetric(sum));
+  };
+
+  const entries = [...currentGroups.entries()].map(([key, group]) => {
+    const latest = group.latest;
+    const task = taskMap.get(latest.taskId);
+    const rule = task?.extractRules?.find((item) => item.id === latest.ruleId);
+    const isSum = rule?.kind === "number" && rule.aggregate === "sum";
+    const unitSuffix = rule?.unit ? ` ${rule.unit}` : "";
+    let previousText: string | null = null;
+    let changeText: string | null = null;
+    if (input.includePrevious) {
+      const prev = previousGroups.get(key);
+      if (prev) {
+        if (isSum) {
+          if (prev.numericCount > 0) {
+            previousText = formatSum(prev.sum, rule);
+            if (group.numericCount > 0) {
+              const delta = roundMetric(group.sum - prev.sum);
+              changeText = `${delta > 0 ? "+" : ""}${delta}${unitSuffix}`;
+            }
+          }
+        } else {
+          const prevTask = taskMap.get(prev.latest.taskId);
+          previousText = formatValue(prev.latest, prevTask);
+          if (latest.valueNum !== null && prev.latest.valueNum !== null) {
+            const delta = roundMetric(latest.valueNum - prev.latest.valueNum);
+            changeText = `${delta > 0 ? "+" : ""}${delta}${unitSuffix}`;
+          }
+        }
+      }
+    }
+    const targetLabel =
+      task && task.targets && task.targets.length > 1
+        ? input.targetLabel?.(task, latest.targetKey) ?? null
+        : null;
+    const value =
+      isSum && group.numericCount > 0 ? formatSum(group.sum, rule) : formatValue(latest, task);
+    return {
+      at: latest.at,
+      item: {
+        taskId: latest.taskId,
+        taskName: task?.name ?? `任务 #${latest.taskId}`,
+        ruleId: latest.ruleId,
+        ruleName: rule?.name ?? latest.ruleName,
+        ...(targetLabel ? { targetLabel } : {}),
+        ...(isSum ? { aggregate: "sum" as const } : {}),
+        value,
+        ...(previousText ? { previous: previousText } : {}),
+        ...(changeText ? { change: changeText } : {}),
+      } satisfies DigestMetricItem,
+    };
+  });
+  return entries.sort((a, b) => b.at - a.at).map((entry) => entry.item);
 }
 
 /** 指标行前缀：任务名带 ID 避免重名，多目标才带目标标签 */
@@ -193,7 +329,10 @@ export function buildDigest(stats: DigestStats, options: { timezone: number; now
     if (alerts > 0) rows.push({ label: "指标告警", value: `${alerts} 次` });
     const shown = metrics.items.slice(0, 5);
     for (const item of shown) {
-      const line = `${metricPrefix(item)}${item.value}`;
+      const line =
+        item.aggregate === "sum"
+          ? `${metricPrefix(item)}今日累计 ${item.value}`
+          : `${metricPrefix(item)}${item.value}`;
       lines.push(line);
       bullets.push(line);
     }
@@ -463,7 +602,10 @@ export function buildWeeklyDigest(stats: WeeklyStats, options: { timezone: numbe
     rows.push({ label: "本周指标", value: `${weeklyMetrics.count} 条` });
     const shown = weeklyMetrics.items.slice(0, 5);
     for (const item of shown) {
-      let line = `${metricPrefix(item)}${item.value}`;
+      let line =
+        item.aggregate === "sum"
+          ? `${metricPrefix(item)}本周累计 ${item.value}`
+          : `${metricPrefix(item)}${item.value}`;
       if (item.previous) {
         line += `（上周 ${item.previous}${item.change ? `，${item.change}` : ""}）`;
       }

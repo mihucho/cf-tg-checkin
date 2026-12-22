@@ -108,7 +108,7 @@ function MonitorHitsDialog({ monitor, onChanged }: MonitorHitsProps) {
     <div className="stack-sm">
       <div className="notify-test">
         <p className="field-hint">
-          最近 50 条命中记录，保留 30 天；发送中断的记录会标记为待核对，不会自动重转。
+          最近 50 条，保留 30 天；待核对记录不会自动重转。
         </p>
         <Button type="button" size="sm" loading={loading} onClick={() => void load()}>
           <Icon name="refresh" size={14} />

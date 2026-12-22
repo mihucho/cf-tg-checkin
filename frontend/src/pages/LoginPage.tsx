@@ -65,7 +65,6 @@ export function LoginPage() {
       <div className="login-card">
         <Brand asLink={false} />
         <h1 className="login-title" id="login-title">管理员登录</h1>
-        <p className="login-desc">输入管理密码，进入签到控制台。</p>
 
         <form id="login-form" className="login-form" noValidate onSubmit={(event) => void handleSubmit(event)}>
           <div className="field">

@@ -1,7 +1,13 @@
 import { useEffect, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { formatDateTime } from "@/app/format";
 import { formatMetricNumber } from "./format";
-import type { TaskMetricSeries } from "./taskSeries";
+import {
+  applyMetricSeriesMode,
+  metricAggregateLabel,
+  metricSeriesModeLabel,
+  type TaskMetricSeries,
+  type TaskMetricSeriesMode,
+} from "./taskSeries";
 
 const CHART_WIDTH = 640;
 const CHART_HEIGHT = 232;
@@ -34,29 +40,32 @@ function estimateTextWidth(text: string, fontSize: number): number {
 export function TaskMetricsChart({
   series,
   timezone,
+  mode = "raw",
 }: {
   series: TaskMetricSeries;
   timezone: number;
+  mode?: TaskMetricSeriesMode;
 }) {
   const [hoverIndex, setHoverIndex] = useState<number | null>(null);
   useEffect(() => {
     setHoverIndex(null);
-  }, [series.key]);
-  if (!series.points.length) return null;
+  }, [series.key, mode]);
+  const view = applyMetricSeriesMode(series, mode);
+  if (!view.points.length) return null;
 
-  const values = series.points.map((point) => point.valueNum);
+  const values = view.points.map((point) => point.valueNum);
   const min = Math.min(...values);
   const max = Math.max(...values);
   const span = max - min;
-  const minAt = series.points[0].at;
-  const maxAt = series.points[series.points.length - 1].at;
+  const minAt = view.points[0].at;
+  const maxAt = view.points[view.points.length - 1].at;
   const xOf = (at: number) =>
     minAt === maxAt ? PAD_LEFT + PLOT_W / 2 : PAD_LEFT + ((at - minAt) / (maxAt - minAt)) * PLOT_W;
   const yOf = (value: number) => {
     const ratio = span === 0 ? 0.5 : (value - min) / span;
     return PAD_TOP + (1 - ratio) * PLOT_H;
   };
-  const unitSuffix = series.unit ? ` ${series.unit}` : "";
+  const unitSuffix = view.unit ? ` ${view.unit}` : "";
   const ticks =
     min === max
       ? [{ ratio: 0.5, label: `${formatMetricNumber(min)}${unitSuffix}` }]
@@ -72,7 +81,7 @@ export function TaskMetricsChart({
           { x: PAD_LEFT + PLOT_W / 2, anchor: "middle" as const, at: minAt + (maxAt - minAt) / 2 },
           { x: PAD_LEFT + PLOT_W, anchor: "end" as const, at: maxAt },
         ];
-  const coords = series.points.map((point) => ({
+  const coords = view.points.map((point) => ({
     x: xOf(point.at),
     y: yOf(point.valueNum),
     at: point.at,
@@ -97,7 +106,9 @@ export function TaskMetricsChart({
   const tooltipY = hoverCoord ? (tooltipAbove ? hoverCoord.y - TOOLTIP_H - 10 : hoverCoord.y + 12) : 0;
   const tooltipDotX = tooltipX + TOOLTIP_PAD_X + dateWidth + TOOLTIP_DATE_GAP;
   const tooltipValueX = tooltipDotX + 3 + TOOLTIP_VALUE_GAP;
-  const ariaLabel = `指标趋势图：${series.name}，最新 ${series.latestLabel}`;
+  const modeLabel =
+    view.aggregate === "sum" ? metricSeriesModeLabel(mode) : metricAggregateLabel(view.aggregate);
+  const ariaLabel = `指标趋势图：${view.name}，${modeLabel}，最新 ${view.latestLabel}`;
 
   const handlePointerMove = (event: ReactPointerEvent<SVGSVGElement>) => {
     const rect = event.currentTarget.getBoundingClientRect();
@@ -163,7 +174,7 @@ export function TaskMetricsChart({
               className="metric-chart-line"
               fill="none"
               vectorEffect="non-scaling-stroke"
-              style={{ color: series.color }}
+              style={{ color: view.color }}
             />
           ) : null}
           {dots.map((coord, dotIndex) => {
@@ -171,12 +182,12 @@ export function TaskMetricsChart({
             const isHovered = coord === hoverCoord;
             return (
               <circle
-                key={`${series.key}-${dotIndex}-${coord.at}`}
+                key={`${view.key}-${dotIndex}-${coord.at}`}
                 cx={coord.x.toFixed(1)}
                 cy={coord.y.toFixed(1)}
                 r={isLatest || isHovered ? 4 : 2.4}
                 className="metric-chart-dot"
-                style={{ color: series.color }}
+                style={{ color: view.color }}
               />
             );
           })}
@@ -192,7 +203,7 @@ export function TaskMetricsChart({
           ) : null}
           {coords.map((coord, index) => (
             <circle
-              key={`hit-${series.key}-${index}-${coord.at}`}
+              key={`hit-${view.key}-${index}-${coord.at}`}
               cx={coord.x.toFixed(1)}
               cy={coord.y.toFixed(1)}
               r={HIT_RADIUS}

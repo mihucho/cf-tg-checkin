@@ -992,3 +992,57 @@ test("重试编排：branch retry-task 复用重试机制（跳过 retryOn 与�
     env.dispose();
   }
 });
+
+
+test("重试编排：自动重试只在最终结果提取指标，不重复累计", async () => {
+  const runScenario = async (secondReply: string) => {
+    let call = 0;
+    const env = setup({
+      onSend: () => {
+        call += 1;
+        return { replies: [call === 1 ? "当前积分：10" : secondReply] };
+      },
+    });
+    try {
+      const now = Date.now();
+      const task = env.store.createTask(
+        baseInput({
+          steps: [{ type: "text", text: "签到" }],
+          successKeywords: ["签到成功"],
+          retryPolicy: { maxAttempts: 2, backoffMinutes: [0], retryOn: ["any"], allowSideEffectRetry: true },
+          extractRules: [
+            {
+              id: "r_score",
+              name: "积分",
+              kind: "number",
+              pattern: "当前积分[：:]\\s*([\\d,]+)",
+              unit: "分",
+            },
+          ],
+        }),
+        now,
+        now - 1000,
+      );
+      await post(env.agent, "/tick");
+      assert.equal(env.client.sends.length, 2, "退避 0 应同轮重试一次");
+      return { store: env.store, task, sends: env.client.sends.length };
+    } finally {
+      env.dispose();
+    }
+  };
+
+  const successEnv = await (async () => {
+    const scenario = await runScenario("签到成功\n当前积分：20");
+    return scenario;
+  })();
+  const successMetrics = successEnv.store.listMetrics({ taskId: successEnv.task.id });
+  assert.equal(successEnv.store.getTask(successEnv.task.id)?.lastResult, "ok");
+  assert.equal(successMetrics.length, 1, "中间失败不落指标，最终成功只落一条");
+  assert.equal(successMetrics[0].valueNum, 20);
+
+  const failEnv = await runScenario("当前积分：20");
+  const failMetrics = failEnv.store.listMetrics({ taskId: failEnv.task.id });
+  assert.equal(failEnv.store.getTask(failEnv.task.id)?.lastResult, "fail");
+  assert.equal(failMetrics.length, 1, "最终失败仍只按最终结果提取一次");
+  assert.equal(failMetrics[0].valueNum, 20);
+});
