@@ -1112,6 +1112,37 @@ export async function processTaskMetrics(
       );
       const kind = selectMetricAlert(decision, deps.subscriptions);
       if (!kind) continue;
+      let totalText: string | null = null;
+      let todayText: string | null = null;
+      if (rule.kind === "number" && rule.aggregate === "sum" && value.valueNum !== null) {
+        const timezone = deps.timezone ?? 8;
+        let todaySum: number;
+        if (thresholdBasis === "day" && dayThresholdValue !== null) {
+          todaySum = dayThresholdValue;
+        } else {
+          const currentNow = now();
+          const dayStart = localDayStart(currentNow, timezone);
+          const dayEnd = dayStart + 86_400_000;
+          const summed = deps.store.sumMetricValues(
+            task.id,
+            item.targetKey,
+            rule.id,
+            dayStart,
+            dayEnd - 1,
+          );
+          todaySum =
+            at >= dayStart && at < dayEnd ? roundMetric(summed) : roundMetric(summed + value.valueNum);
+        }
+        const lifetimeSum = deps.store.sumMetricValues(
+          task.id,
+          item.targetKey,
+          rule.id,
+          0,
+          Number.MAX_SAFE_INTEGER,
+        );
+        totalText = formatMetricValue(rule, { valueNum: roundMetric(lifetimeSum), valueText: null });
+        todayText = formatMetricValue(rule, { valueNum: todaySum, valueText: null });
+      }
       const throttleKey = metricAlertThrottleKey(task.id, rule.id);
       const options = {
         throttleKey,
@@ -1146,6 +1177,8 @@ export async function processTaskMetrics(
               : null,
           thresholdBasis: alertKind === "threshold" ? thresholdBasis : undefined,
           thresholdActualText: alertKind === "threshold" ? thresholdActualText : undefined,
+          totalText,
+          todayText,
         });
       };
 

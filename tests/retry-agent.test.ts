@@ -1046,3 +1046,126 @@ test("重试编排：自动重试只在最终结果提取指标，不重复累�
   assert.equal(failMetrics.length, 1, "最终失败仍只按最终结果提取一次");
   assert.equal(failMetrics[0].valueNum, 20);
 });
+
+
+test("连接异常预警：重连探测成功不发预警并记恢复日志；仍失败用最终原因预警；会话过期立即预警", async () => {
+  const env = setup();
+  try {
+    const calls: Array<{ type: string; payload: { text: string } }> = [];
+    const agentAny = env.agent as unknown as {
+      notifyEvent: (client: unknown, type: string, payload: { text: string }) => Promise<boolean>;
+      runWithFreshClient: () => Promise<void>;
+      notifyConnectionProblem: (
+        client: unknown,
+        reason: string,
+        deadline?: number,
+        scope?: { affectedCount?: number },
+      ) => Promise<void>;
+    };
+    agentAny.notifyEvent = async (_client, type, payload) => {
+      calls.push({ type, payload });
+      return true;
+    };
+
+    // 重连探测成功：只写恢复日志，不发送连接异常预警
+    agentAny.runWithFreshClient = async () => undefined;
+    await agentAny.notifyConnectionProblem(null, "ETIMEDOUT initial", Date.now() + 10_000);
+    assert.equal(calls.length, 0);
+    assert.ok(
+      env.store.listLogs({ limit: 20 }).some((log) => log.message.includes("连接已恢复")),
+      "重连成功应记录恢复日志",
+    );
+
+    // 重连探测仍失败：发送预警，原因写最终失败原因
+    agentAny.runWithFreshClient = async () => {
+      throw new Error("ETIMEDOUT final");
+    };
+    await agentAny.notifyConnectionProblem(null, "ETIMEDOUT initial", Date.now() + 10_000);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].type, "connection_error");
+    assert.match(calls[0].payload.text, /ETIMEDOUT final/);
+    assert.doesNotMatch(calls[0].payload.text, /ETIMEDOUT initial/);
+
+    // 会话/鉴权错误不重连探测，立即预警
+    let probed = 0;
+    agentAny.runWithFreshClient = async () => {
+      probed += 1;
+    };
+    await agentAny.notifyConnectionProblem(null, "AUTH_KEY_UNREGISTERED", Date.now() + 10_000);
+    assert.equal(probed, 0, "会话过期不应重试探测");
+    assert.equal(calls.length, 2);
+    assert.equal(calls[1].type, "session_expired");
+  } finally {
+    env.dispose();
+  }
+});
+
+test("停用任务通知：成功率告警跳过停用/删除任务，notifyEvent 兜底跳过普通通知但保留 auto_paused", async () => {
+  const env = setup();
+  try {
+    const now = Date.now();
+    const disabled = env.store.createTask(
+      baseInput({ name: "停用任务", enabled: false, target: { kind: "user", id: "bot_off", username: "bot_off", peerKind: "bot" } }),
+      now,
+      null,
+    );
+    const enabled = env.store.createTask(
+      baseInput({ name: "启用任务", enabled: true, target: { kind: "user", id: "bot_on", username: "bot_on", peerKind: "bot" } }),
+      now,
+      null,
+    );
+    for (const task of [disabled, enabled]) {
+      for (let i = 0; i < 3; i += 1) {
+        env.store.addLog({
+          taskId: task.id,
+          taskName: task.name,
+          at: now - 1000 + i,
+          ok: false,
+          level: "warn",
+          message: "执行失败",
+          detail: null,
+          source: "auto",
+        });
+      }
+    }
+    env.store.saveSettings({
+      notifyEvents: ["success_rate_low", "run_failed", "auto_paused"],
+      notifyOnFailure: false,
+      notifyWebhook: "https://example.com/hook",
+      successRateThreshold: 80,
+    });
+    const calls: Array<{ type: string; taskId: number | null }> = [];
+    const agentAny = env.agent as unknown as {
+      notifyEvent: (client: unknown, type: string, payload: { title: string; text: string; task?: { id: number } | null }) => Promise<boolean>;
+      sendWebhook: (settings: unknown, message: { title: string; text: string; taskId?: number | null }) => Promise<{ ok: boolean; kind: string }>;
+      maybeCheckSuccessRate: (now: number, deadline: number) => Promise<void>;
+    };
+    agentAny.notifyEvent = async (_client, type, payload) => {
+      calls.push({ type, taskId: payload.task?.id ?? null });
+      return true;
+    };
+    await agentAny.maybeCheckSuccessRate(now, now + 60_000);
+    assert.deepEqual(calls, [{ type: "success_rate_low", taskId: enabled.id }], "停用任务不应触发成功率告警");
+
+    // notifyEvent 兜底：停用任务普通通知跳过，auto_paused 保留
+    const webhooks: Array<{ title: string; taskId?: number | null }> = [];
+    agentAny.sendWebhook = async (_settings, message) => {
+      webhooks.push({ title: message.title, taskId: message.taskId });
+      return { ok: true, kind: "generic" };
+    };
+    const stored = env.store.getTask(disabled.id)!;
+    // 删除 stub，改走真实的 notifyEvent 兜底逻辑
+    delete (agentAny as { notifyEvent?: unknown }).notifyEvent;
+    const realAgent = env.agent as unknown as {
+      notifyEvent: (client: unknown, type: string, payload: { title: string; text: string; task?: unknown }) => Promise<boolean>;
+    };
+    const skipped = await realAgent.notifyEvent(null, "run_failed", { title: "失败", text: "x", task: stored });
+    assert.equal(skipped, false);
+    assert.equal(webhooks.length, 0, "停用任务普通通知不应发送");
+    const paused = await realAgent.notifyEvent(null, "auto_paused", { title: "暂停", text: "y", task: stored });
+    assert.equal(paused, true);
+    assert.equal(webhooks.length, 1, "auto_paused 必须保留");
+  } finally {
+    env.dispose();
+  }
+});

@@ -5,7 +5,7 @@
  */
 import type { ExtractRule, LogEntry, MetricPoint, Task } from "../types";
 import { localDayStart, localParts } from "../schedule/time";
-import { finalizeNotifyContent } from "./content";
+import { finalizeNotifyContent, inlineCode, stripInlineCodeMarkup } from "./content";
 import { notifyEventTone, type NotifyTone } from "./events";
 import { formatMetricValue, roundMetric } from "../metrics";
 
@@ -17,8 +17,14 @@ export interface DigestMetricItem {
   targetLabel?: string | null;
   /** sum=区间累计（累计求和规则）；缺省 total=取最新值 */
   aggregate?: "total" | "sum";
-  /** 最新值（已格式化，含单位） */
+  /** 最新值 / 区间新增（已格式化，含单位） */
   value: string;
+  /** sum 规则：全部保留点累计总数（含单位） */
+  total?: string | null;
+  /** sum 规则：当前本地日新增（含单位） */
+  today?: string | null;
+  /** sum 规则：今日新增紧凑写法（带正负号、不带单位，如 +15 / -5 / +0） */
+  todayDelta?: string | null;
   /** 上周最新值（周报对比用，能算就算） */
   previous?: string | null;
   /** 变化（周报对比用） */
@@ -46,6 +52,10 @@ export interface DigestMetricGroup {
   latest: MetricPoint;
   sum: number;
   numericCount: number;
+  /** sum 规则：全部保留点累计总数 */
+  lifetimeSum?: number;
+  /** sum 规则：当前本地日新增 */
+  todaySum?: number;
 }
 
 export interface DigestMetricGroupsInput {
@@ -112,6 +122,10 @@ export function buildDigestMetricItemsFromGroups(input: DigestMetricGroupsInput)
     if (rule) return formatMetricValue(rule, { valueNum: roundMetric(sum), valueText: null });
     return String(roundMetric(sum));
   };
+  const formatSignedNumber = (sum: number): string => {
+    const rounded = roundMetric(sum);
+    return rounded < 0 ? String(rounded) : `+${rounded === 0 ? 0 : rounded}`;
+  };
 
   const entries = [...currentGroups.entries()].map(([key, group]) => {
     const latest = group.latest;
@@ -148,6 +162,10 @@ export function buildDigestMetricItemsFromGroups(input: DigestMetricGroupsInput)
         : null;
     const value =
       isSum && group.numericCount > 0 ? formatSum(group.sum, rule) : formatValue(latest, task);
+    const total = isSum ? formatSum(group.lifetimeSum ?? group.sum, rule) : null;
+    const todaySum = group.todaySum ?? group.sum;
+    const today = isSum ? formatSum(todaySum, rule) : null;
+    const todayDelta = isSum ? formatSignedNumber(todaySum) : null;
     return {
       at: latest.at,
       item: {
@@ -156,7 +174,7 @@ export function buildDigestMetricItemsFromGroups(input: DigestMetricGroupsInput)
         ruleId: latest.ruleId,
         ruleName: rule?.name ?? latest.ruleName,
         ...(targetLabel ? { targetLabel } : {}),
-        ...(isSum ? { aggregate: "sum" as const } : {}),
+        ...(isSum ? { aggregate: "sum" as const, total, today, todayDelta } : {}),
         value,
         ...(previousText ? { previous: previousText } : {}),
         ...(changeText ? { change: changeText } : {}),
@@ -331,9 +349,9 @@ export function buildDigest(stats: DigestStats, options: { timezone: number; now
     for (const item of shown) {
       const line =
         item.aggregate === "sum"
-          ? `${metricPrefix(item)}今日累计 ${item.value}`
+          ? `${metricPrefix(item)} ${item.total ?? item.value} ${inlineCode(item.todayDelta ?? "+0")}`
           : `${metricPrefix(item)}${item.value}`;
-      lines.push(line);
+      lines.push(stripInlineCodeMarkup(line));
       bullets.push(line);
     }
     if (metrics.items.length > shown.length) {
@@ -602,14 +620,15 @@ export function buildWeeklyDigest(stats: WeeklyStats, options: { timezone: numbe
     rows.push({ label: "本周指标", value: `${weeklyMetrics.count} 条` });
     const shown = weeklyMetrics.items.slice(0, 5);
     for (const item of shown) {
+      const weekDelta = item.value.startsWith("-") ? item.value : `+${item.value}`;
       let line =
         item.aggregate === "sum"
-          ? `${metricPrefix(item)}本周累计 ${item.value}`
+          ? `${metricPrefix(item)} ${item.total ?? item.value} 本周 ${weekDelta} 今日 ${inlineCode(item.todayDelta ?? "+0")}`
           : `${metricPrefix(item)}${item.value}`;
       if (item.previous) {
         line += `（上周 ${item.previous}${item.change ? `，${item.change}` : ""}）`;
       }
-      lines.push(line);
+      lines.push(stripInlineCodeMarkup(line));
       bullets.push(line);
     }
     if (weeklyMetrics.items.length > shown.length) {

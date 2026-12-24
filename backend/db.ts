@@ -1910,7 +1910,42 @@ export class Store {
     );
     if (!latestRows.length) return [];
     const sums = new Map<string, { sum: number; numericCount: number }>();
-    const sumRows = this.rows<{
+    for (const row of this.metricGroupSums({ since, until })) {
+      sums.set(metricGroupKey(row.taskId, row.targetKey, row.ruleId), {
+        sum: row.sum,
+        numericCount: row.numericCount,
+      });
+    }
+    return latestRows.map((row) => {
+      const latest = rowToMetric(row);
+      const agg = sums.get(metricGroupKey(latest.taskId, latest.targetKey, latest.ruleId));
+      return { latest, sum: agg?.sum ?? 0, numericCount: agg?.numericCount ?? 0 };
+    });
+  }
+
+  /**
+   * 按「任务 + 目标 + 规则」分组的数值点求和（可选时间区间；不传区间为全部保留点）。
+   * 供日报/周报累计总数、今日新增等展示口径批量查询，避免 N 次单组查询。
+   */
+  metricGroupSums(filter: { since?: number | null; until?: number | null } = {}): Array<{
+    taskId: number;
+    targetKey: string;
+    ruleId: string;
+    sum: number;
+    numericCount: number;
+  }> {
+    const where: string[] = [];
+    const bindings: SqlStorageValue[] = [];
+    if (filter.since !== null && filter.since !== undefined) {
+      where.push("at >= ?");
+      bindings.push(filter.since);
+    }
+    if (filter.until !== null && filter.until !== undefined) {
+      where.push("at <= ?");
+      bindings.push(filter.until);
+    }
+    const clause = where.length ? `WHERE ${where.join(" AND ")}` : "";
+    const rows = this.rows<{
       task_id: number;
       target_key: string;
       rule_id: string;
@@ -1920,23 +1955,18 @@ export class Store {
       `SELECT task_id, target_key, rule_id,
          SUM(CASE WHEN value_num IS NOT NULL THEN value_num ELSE 0 END) AS sum_num,
          SUM(CASE WHEN value_num IS NOT NULL THEN 1 ELSE 0 END) AS numeric_count
-       FROM metrics
-       WHERE at >= ? AND at <= ?
+       FROM metrics ${clause}
        GROUP BY task_id, target_key, rule_id`,
-      since,
-      until,
+      ...bindings,
     );
-    for (const row of sumRows) {
-      sums.set(metricGroupKey(row.task_id, row.target_key, row.rule_id), {
-        sum: row.sum_num === null || row.sum_num === undefined ? 0 : Number(row.sum_num),
-        numericCount: row.numeric_count === null || row.numeric_count === undefined ? 0 : Number(row.numeric_count),
-      });
-    }
-    return latestRows.map((row) => {
-      const latest = rowToMetric(row);
-      const agg = sums.get(metricGroupKey(latest.taskId, latest.targetKey, latest.ruleId));
-      return { latest, sum: agg?.sum ?? 0, numericCount: agg?.numericCount ?? 0 };
-    });
+    return rows.map((row) => ({
+      taskId: Number(row.task_id),
+      targetKey: row.target_key,
+      ruleId: row.rule_id,
+      sum: row.sum_num === null || row.sum_num === undefined ? 0 : Number(row.sum_num),
+      numericCount:
+        row.numeric_count === null || row.numeric_count === undefined ? 0 : Number(row.numeric_count),
+    }));
   }
 
   /** 最早一条指标的时间（用于安排下一次 400 天保留期清理） */

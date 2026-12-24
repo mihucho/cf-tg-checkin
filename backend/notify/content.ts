@@ -40,7 +40,10 @@ export function draftToContent(draft: NotifyContentDraft): NotifyContent {
   const lines = draft.text !== undefined
     ? [draft.text]
     : [draft.summary, ...bullets, quote, ...footnotes];
-  const text = lines.filter((line): line is string => Boolean(line && line.trim())).join("\n");
+  const text = lines
+    .map((line) => (line ? stripInlineCodeMarkup(line) : ""))
+    .filter((line) => Boolean(line && line.trim()))
+    .join("\n");
   return {
     title: draft.title,
     text,
@@ -87,6 +90,21 @@ export function finalizeNotifyContent(
   };
 }
 
+/** 行内代码标记（私有区字符，避免与用户来源文本里的反引号混淆） */
+export const INLINE_CODE_OPEN = "\uE000";
+export const INLINE_CODE_CLOSE = "\uE001";
+
+/** 生成一个结构化的行内代码片段；各渠道渲染时再决定用行内代码 / 加粗 / 纯文本 */
+export function inlineCode(text: string): string {
+  const clean = String(text ?? "").replace(/[\uE000\uE001]/g, "");
+  return `${INLINE_CODE_OPEN}${clean}${INLINE_CODE_CLOSE}`;
+}
+
+/** 去掉结构化标记，只留纯文本内容 */
+export function stripInlineCodeMarkup(text: string): string {
+  return String(text ?? "").replace(/\uE000([\s\S]*?)\uE001/g, "$1");
+}
+
 /** 兜底：只有 title + text 时生成一张最小卡片（所有渠道都能渲染） */
 export function simpleContent(title: string, text: string, tone: NotifyTone = "info"): NotifyContent {
   const lines = String(text ?? "")
@@ -103,13 +121,17 @@ export function simpleContent(title: string, text: string, tone: NotifyTone = "i
 export function renderTelegramText(content: NotifyContent): string {
   const lines: string[] = [content.title];
   const body: string[] = [];
-  if (content.card.summary) body.push(content.card.summary);
-  for (const bullet of content.card.bullets) body.push(`• ${bullet}`);
+  if (content.card.summary) body.push(stripInlineCodeMarkup(content.card.summary));
+  for (const bullet of content.card.bullets) body.push(`• ${stripInlineCodeMarkup(bullet)}`);
   if (content.card.quote) {
-    for (const line of content.card.quote.split("\n")) body.push(`┃ ${line}`);
+    for (const line of content.card.quote.split("\n")) body.push(`┃ ${stripInlineCodeMarkup(line)}`);
   }
-  const timeLines = content.card.footnotes.filter((line) => /^时间：/.test(line));
-  const extras = content.card.footnotes.filter((line) => !/^时间：/.test(line));
+  const timeLines = content.card.footnotes
+    .filter((line) => /^时间：/.test(line))
+    .map(stripInlineCodeMarkup);
+  const extras = content.card.footnotes
+    .filter((line) => !/^时间：/.test(line))
+    .map(stripInlineCodeMarkup);
   for (const line of extras) body.push(`• ${line}`);
   const sections = [content.title];
   if (body.length) sections.push(body.join("\n"));
@@ -429,6 +451,10 @@ export interface MetricAlertContentInput {
   thresholdBasis?: "single" | "day";
   /** 阈值判定实际使用的数值文本（当日累计时与当前值不同） */
   thresholdActualText?: string | null;
+  /** 累计求和规则：全部保留点累计总数（含单位） */
+  totalText?: string | null;
+  /** 累计求和规则：当前本地日新增（含单位） */
+  todayText?: string | null;
 }
 
 export function buildMetricAlertContent(input: MetricAlertContentInput): NotifyContent {
@@ -461,11 +487,30 @@ export function buildMetricAlertContent(input: MetricAlertContentInput): NotifyC
   if (delta) bullets.push(`变化：${delta}`);
   bullets.push(`定位：任务 #${input.taskId ?? "?"} / 规则「${input.ruleName}」`);
 
+  const totalText = input.totalText?.trim() || null;
+  const todayText = input.todayText?.trim() || null;
   const isThreshold = input.kind === "metric_threshold" && input.threshold;
-  const summary = isThreshold &&
+  // thresholdBasis=day 时「当日累计」与「今日新增」是同一数值，只保留一条，避免重复
+  const sameDayAndToday = Boolean(isThreshold && thresholdBasis === "day");
+  const showToday = !sameDayAndToday && Boolean(todayText);
+  if (totalText) {
+    rows.push({ label: "累计总数", value: totalText });
+    bullets.push(`累计总数：${totalText}`);
+  }
+  if (showToday && todayText) {
+    rows.push({ label: "今日新增", value: todayText });
+    bullets.push(`今日新增：${todayText}`);
+  }
+  let summary = isThreshold &&
     input.threshold
     ? `${thresholdBasis === "day" ? "当日累计" : "本次提取"}：${thresholdActual}（${input.threshold.side === "above" ? "高于上限" : "低于下限"} ${input.threshold.limitText}）`
     : `当前值 ${input.currentText}（上次 ${previous}${delta ? `，变化 ${delta}` : ""}）`;
+  if (totalText || showToday) {
+    const extras: string[] = [];
+    if (totalText) extras.push(`累计总数：${totalText}`);
+    if (showToday && todayText) extras.push(`今日新增：${todayText}`);
+    if (extras.length) summary += `，${extras.join("，")}`;
+  }
   return draftToContent({
     title:
       input.kind === "metric_threshold"

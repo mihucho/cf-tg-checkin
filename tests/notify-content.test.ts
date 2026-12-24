@@ -19,7 +19,7 @@ import {
   simpleContent,
 } from "../backend/notify/content.ts";
 import { buildWebhookBody } from "../backend/notify/webhook.ts";
-import { buildDigest } from "../backend/notify/digest.ts";
+import { buildDigest, buildWeeklyDigest } from "../backend/notify/digest.ts";
 import { buildTestMessage } from "../backend/notify/test.ts";
 import { DEFAULT_SETTINGS } from "../backend/types.ts";
 
@@ -472,10 +472,145 @@ test("指标阈值告警：当日累计口径在正文中写清", () => {
       threshold: { side: "above", limitText: "100 分" },
       thresholdBasis: "day",
       thresholdActualText: "150 分",
+      totalText: "320 分",
+      todayText: "150 分",
     }),
     { now: NOW, timezone: TZ },
   );
-  assert.match(content.text, /当日累计：150 分（高于上限 100 分）/);
+  assert.match(content.text, /当日累计：150 分（高于上限 100 分），累计总数：320 分/);
   assert.match(content.text, /判定依据：当日累计/);
   assert.match(content.text, /当前值：50 分/);
+  assert.match(content.text, /累计总数：320 分/);
+  assert.doesNotMatch(content.text, /今日新增/, "当日累计与今日新增同值时只保留一条");
+});
+
+test("指标变化告警：累计求和规则摘要与明细带累计总数和今日新增", () => {
+  const content = finalizeNotifyContent(
+    buildMetricAlertContent({
+      kind: "metric_changed",
+      taskName: "每日签到",
+      taskId: 7,
+      ruleName: "积分",
+      targetLabel: "@group_a",
+      currentText: "20 分",
+      previousText: "10 分",
+      deltaText: "+10 分",
+      totalText: "30 分",
+      todayText: "30 分",
+    }),
+    { now: NOW, timezone: TZ },
+  );
+  assert.match(content.text, /当前值 20 分（上次 10 分，变化 \+10 分），累计总数：30 分，今日新增：30 分/);
+  assert.match(content.text, /累计总数：30 分/);
+  assert.match(content.text, /今日新增：30 分/);
+});
+
+
+test("累计求和摘要：各渠道按自身能力渲染今日新增（加粗 / 行内代码 / 纯文本）", () => {
+  const item = {
+    taskId: 18,
+    taskName: "每日签到",
+    ruleId: "r_sum",
+    ruleName: "积分",
+    aggregate: "sum" as const,
+    value: "120 分",
+    total: "320 分",
+    today: "15 分",
+    todayDelta: "+15",
+  };
+  const content = buildDigest(
+    {
+      ok: 1,
+      fail: 0,
+      failedTasks: [],
+      totalTasks: 1,
+      enabledTasks: 1,
+      nextRunAt: null,
+      metrics: { count: 1, items: [item] },
+    },
+    { timezone: TZ, now: NOW },
+  );
+  assert.match(content.text, /每日签到（#18）· 积分： 320 分 \+15$/m);
+  assert.doesNotMatch(content.text, /`/);
+
+  const dingtalk = JSON.parse(buildWebhookBody("dingtalk", { ...content, at: NOW }));
+  assert.match(dingtalk.markdown.text, /积分： 320 分 \*\*\+15\*\*/);
+  assert.doesNotMatch(dingtalk.markdown.text, /`/);
+
+  const wecom = JSON.parse(buildWebhookBody("wecom", { ...content, at: NOW }));
+  assert.match(wecom.markdown.content, /积分： 320 分 `\+15`/);
+  assert.doesNotMatch(wecom.markdown.content, /\\`/);
+
+  const feishu = JSON.parse(buildWebhookBody("feishu", { ...content, at: NOW }));
+  assert.match(JSON.stringify(feishu.card), /积分： 320 分 `\+15`/);
+
+  const bark = JSON.parse(
+    buildWebhookBody(
+      "bark",
+      { ...content, at: NOW },
+      { url: "https://api.day.app/push?device_key=device-key-1" },
+    ),
+  );
+  assert.match(bark.markdown, /积分： 320 分 `\+15`/);
+
+  const serverchan = new URLSearchParams(
+    buildWebhookBody("serverchan", { ...content, at: NOW }),
+  );
+  assert.match(serverchan.get("desp") ?? "", /积分： 320 分 `\+15`/);
+
+  const pushplus = JSON.parse(
+    buildWebhookBody(
+      "pushplus",
+      { ...content, at: NOW },
+      { url: "https://www.pushplus.plus/send?token=pp-token" },
+    ),
+  );
+  assert.match(pushplus.content, /积分： 320 分 `\+15`/);
+
+  const telegram = renderTelegramText(content);
+  assert.match(telegram, /积分： 320 分 \+15/);
+  assert.doesNotMatch(telegram, /`/);
+
+  const generic = JSON.parse(
+    buildWebhookBody("generic", { ...content, event: "daily_digest", at: NOW }),
+  );
+  assert.match(generic.message, /积分： 320 分 \+15/);
+  assert.match(generic.text, /积分： 320 分 \+15/);
+  assert.doesNotMatch(generic.message, /`/);
+  assert.doesNotMatch(generic.text, /`/);
+  const genericCard = JSON.stringify(generic.card);
+  assert.doesNotMatch(genericCard, /[\uE000\uE001`]/, "通用 JSON 的 card 也不含标记或反引号");
+
+  const weekly = buildWeeklyDigest(
+    {
+      ok: 3,
+      fail: 0,
+      prevOk: 2,
+      prevFail: 0,
+      topFailed: [],
+      totalTasks: 1,
+      enabledTasks: 1,
+      nextRunAt: null,
+      metrics: {
+        count: 3,
+        items: [{ ...item, previous: "90 分", change: "+30 分" }],
+      },
+    },
+    { timezone: TZ, now: NOW },
+  );
+  assert.match(renderTelegramText(weekly), /积分： 320 分 本周 \+120 分 今日 \+15（上周 90 分，\+30 分）/);
+  const weeklyWecom = JSON.parse(buildWebhookBody("wecom", { ...weekly, at: NOW }));
+  assert.match(weeklyWecom.markdown.content, /本周 \+120 分 今日 `\+15`（上周 90 分，\+30 分）/);
+});
+
+test("Markdown 渠道：用户来源文本里的反引号按普通文本转义，不当行内代码", () => {
+  const content = finalizeNotifyContent(
+    draftToContent({ title: "事件", tone: "info", bullets: ["来源 `user` 文本"] }),
+    { now: NOW, timezone: TZ },
+  );
+  const dingtalk = JSON.parse(buildWebhookBody("dingtalk", { ...content, at: NOW }));
+  assert.match(dingtalk.markdown.text, /- 来源 \\`user\\` 文本/);
+  assert.doesNotMatch(dingtalk.markdown.text, /`user`/);
+  const wecom = JSON.parse(buildWebhookBody("wecom", { ...content, at: NOW }));
+  assert.match(wecom.markdown.content, /来源 \\`user\\` 文本/);
 });

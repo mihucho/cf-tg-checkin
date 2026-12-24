@@ -4,6 +4,7 @@ import { test } from "./harness.ts";
 import {
   buildDigest,
   buildDigestMetricItems,
+  buildDigestMetricItemsFromGroups,
   buildWeeklyDigest,
   countTasks,
   digestFailureMessage,
@@ -518,7 +519,7 @@ const totalRule: ExtractRule = {
   unit: "分",
 };
 
-test("累计求和规则：日报按区间求和并显示「今日累计」", () => {
+test("累计求和规则：日报按区间求和并显示累计总数与今日新增", () => {
   const task = metricTask(18, "每日签到", [sumRule]);
   const points = [
     metricPoint({ taskId: 18, valueNum: 10, at: NOW - 3000 }),
@@ -541,7 +542,7 @@ test("累计求和规则：日报按区间求和并显示「今日累计」", ()
     },
     { timezone: TZ, now: NOW },
   );
-  assert.match(content.text, /每日签到（#18）· 积分：今日累计 45 分/);
+  assert.match(content.text, /每日签到（#18）· 积分： 45 分 \+45/);
   assert.match(content.text, /指标：提取 3 条/);
 });
 
@@ -578,7 +579,7 @@ test("累计求和规则：周报本周求和并与上周求和对比，无上�
     },
     { timezone: TZ, now: NOW },
   );
-  assert.match(content.text, /每日签到（#18）· 积分：本周累计 120 分（上周 90 分，\+30 分）/);
+  assert.match(content.text, /每日签到（#18）· 积分： 120 分 本周 \+120 分 今日 \+120（上周 90 分，\+30 分）/);
 
   const noPrev = buildDigestMetricItems({
     current,
@@ -602,8 +603,8 @@ test("累计求和规则：周报本周求和并与上周求和对比，无上�
     },
     { timezone: TZ, now: NOW },
   );
-  assert.match(noPrevContent.text, /每日签到（#18）· 积分：本周累计 120 分$/m);
-  assert.doesNotMatch(noPrevContent.text, /本周累计 120 分（上周/);
+  assert.match(noPrevContent.text, /每日签到（#18）· 积分： 120 分 本周 \+120 分 今日 \+120$/m);
+  assert.doesNotMatch(noPrevContent.text, /今日 \+120（上周/);
 });
 
 test("累计求和规则：同任务多目标分别求和，不混在一起", () => {
@@ -649,8 +650,8 @@ test("累计求和规则：不同任务的同名规则分别求和并带各自�
     },
     { timezone: TZ, now: NOW },
   );
-  assert.match(content.text, /每日签到（#11）· 积分：今日累计 15 分/);
-  assert.match(content.text, /每日签到（#22）· 积分：今日累计 100 分/);
+  assert.match(content.text, /每日签到（#11）· 积分： 15 分 \+15/);
+  assert.match(content.text, /每日签到（#22）· 积分： 100 分 \+100/);
 });
 
 test("总数规则保持取最新值，文本规则忽略 aggregate", () => {
@@ -681,4 +682,114 @@ test("总数规则保持取最新值，文本规则忽略 aggregate", () => {
   const text = items.find((item) => item.ruleId === "r_text")!;
   assert.equal(text.aggregate, undefined, "文本规则忽略 aggregate");
   assert.equal(text.value, "Lv.6");
+});
+
+
+test("累计求和：累计总数、本周新增与今日新增分别展示（互不混用）", () => {
+  const task = metricTask(18, "每日签到", [sumRule]);
+  const latest = metricPoint({ taskId: 18, valueNum: 120, at: NOW - 1000 });
+  const currentGroups = [
+    { latest, sum: 120, numericCount: 3, lifetimeSum: 320, todaySum: 15 },
+  ];
+  const items = buildDigestMetricItemsFromGroups({ current: currentGroups, tasks: [task] });
+  assert.equal(items[0].total, "320 分");
+  assert.equal(items[0].value, "120 分");
+  assert.equal(items[0].today, "15 分");
+  const weeklyNoPrev = buildWeeklyDigest(
+    {
+      ok: 3,
+      fail: 0,
+      prevOk: 0,
+      prevFail: 0,
+      topFailed: [],
+      totalTasks: 1,
+      enabledTasks: 1,
+      nextRunAt: null,
+      metrics: { count: 3, items },
+    },
+    { timezone: TZ, now: NOW },
+  );
+  assert.match(weeklyNoPrev.text, /每日签到（#18）· 积分： 320 分 本周 \+120 分 今日 \+15$/m);
+
+  const prevLatest = metricPoint({ taskId: 18, valueNum: 90, at: NOW - 8 * 86_400_000 });
+  const withPrev = buildDigestMetricItemsFromGroups({
+    current: currentGroups,
+    previous: [{ latest: prevLatest, sum: 90, numericCount: 2, lifetimeSum: 230, todaySum: 10 }],
+    tasks: [task],
+    includePrevious: true,
+  });
+  assert.equal(withPrev[0].previous, "90 分");
+  assert.equal(withPrev[0].change, "+30 分");
+  const weeklyPrev = buildWeeklyDigest(
+    {
+      ok: 3,
+      fail: 0,
+      prevOk: 2,
+      prevFail: 0,
+      topFailed: [],
+      totalTasks: 1,
+      enabledTasks: 1,
+      nextRunAt: null,
+      metrics: { count: 3, items: withPrev },
+    },
+    { timezone: TZ, now: NOW },
+  );
+  assert.match(
+    weeklyPrev.text,
+    /每日签到（#18）· 积分： 320 分 本周 \+120 分 今日 \+15（上周 90 分，\+30 分）/,
+  );
+
+  const dailyItems = buildDigestMetricItemsFromGroups({
+    current: [{ latest: metricPoint({ taskId: 18, valueNum: 15, at: NOW - 1000 }), sum: 15, numericCount: 1, lifetimeSum: 320, todaySum: 15 }],
+    tasks: [task],
+  });
+  const daily = buildDigest(
+    {
+      ok: 1,
+      fail: 0,
+      failedTasks: [],
+      totalTasks: 1,
+      enabledTasks: 1,
+      nextRunAt: null,
+      metrics: { count: 1, items: dailyItems },
+    },
+    { timezone: TZ, now: NOW },
+  );
+  assert.match(daily.text, /每日签到（#18）· 积分： 320 分 \+15/);
+
+  const zeroItems = buildDigestMetricItemsFromGroups({
+    current: [{ latest, sum: 120, numericCount: 3, lifetimeSum: 320, todaySum: 0 }],
+    tasks: [task],
+  });
+  const zeroDaily = buildDigest(
+    {
+      ok: 1,
+      fail: 0,
+      failedTasks: [],
+      totalTasks: 1,
+      enabledTasks: 1,
+      nextRunAt: null,
+      metrics: { count: 1, items: zeroItems },
+    },
+    { timezone: TZ, now: NOW },
+  );
+  assert.match(zeroDaily.text, /每日签到（#18）· 积分： 320 分 \+0/);
+
+  const negativeItems = buildDigestMetricItemsFromGroups({
+    current: [{ latest, sum: -5, numericCount: 1, lifetimeSum: 315, todaySum: -5 }],
+    tasks: [task],
+  });
+  const negativeDaily = buildDigest(
+    {
+      ok: 1,
+      fail: 0,
+      failedTasks: [],
+      totalTasks: 1,
+      enabledTasks: 1,
+      nextRunAt: null,
+      metrics: { count: 1, items: negativeItems },
+    },
+    { timezone: TZ, now: NOW },
+  );
+  assert.match(negativeDaily.text, /每日签到（#18）· 积分： 315 分 -5/);
 });

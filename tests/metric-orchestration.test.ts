@@ -3,8 +3,11 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "./harness.ts";
 import { Store } from "../backend/db.ts";
+import { TgAgent } from "../backend/agent.ts";
 import { processTaskMetrics } from "../backend/metrics.ts";
 import { normalizeTaskInput } from "../backend/task.ts";
+import { localDayStart } from "../backend/schedule/time.ts";
+import { weekStart } from "../backend/notify/digest.ts";
 import { executeTask } from "../backend/telegram/executor.ts";
 import type { ExtractRule, Task, TaskInput } from "../backend/types.ts";
 
@@ -322,6 +325,11 @@ test("Store 指标聚合：超过 listMetrics 5000 点上限仍覆盖完整区�
   const groupB = groups.find((group) => group.latest.targetKey === "group_b#")!;
   assert.equal(groupB.latest.valueNum, 8);
   assert.equal(groupB.sum, 15);
+
+  const sums = store.metricGroupSums();
+  assert.equal(sums.find((row) => row.targetKey === "group_a#")?.sum, (total * (total + 1)) / 2);
+  const todaySums = store.metricGroupSums({ since: 2_000, until: 2_000 });
+  assert.equal(todaySums.find((row) => row.targetKey === "group_b#")?.sum, 7);
 });
 
 
@@ -369,7 +377,7 @@ test("阈值依据：当日累计跨多次提取与跨本地日分别判定，�
   const second = await runAt("积分：50", t2);
   assert.equal(second.alerts.length, 1);
   assert.equal(second.alerts[0].type, "metric_threshold");
-  assert.match(notifications.at(-1)?.text ?? "", /当日累计：110 分（高于上限 100 分）/);
+  assert.match(notifications.at(-1)?.text ?? "", /当日累计：110 分（高于上限 100 分），累计总数：110 分/);
 
   // 跨本地日：UTC 16:30 = 北京时间次日 00:30，累计从 20 重新开始，不应触发
   const t3 = Date.UTC(2026, 9, 24, 16, 30);
@@ -380,7 +388,8 @@ test("阈值依据：当日累计跨多次提取与跨本地日分别判定，�
   const fourth = await runAt("积分：90", t4);
   assert.equal(fourth.alerts.length, 1);
   assert.equal(fourth.alerts[0].type, "metric_threshold");
-  assert.match(notifications.at(-1)?.text ?? "", /当日累计：110 分（高于上限 100 分）/);
+  assert.match(notifications.at(-1)?.text ?? "", /当日累计：110 分（高于上限 100 分），累计总数：220 分/);
+  assert.doesNotMatch(notifications.at(-1)?.text ?? "", /今日新增/, "当日累计口径不重复列出今日新增");
 });
 
 test("阈值依据：单次提取值默认行为不变，变化告警不受 thresholdBasis 影响", async () => {
@@ -422,7 +431,10 @@ test("阈值依据：单次提取值默认行为不变，变化告警不受 thre
   assert.equal((await runAt("积分：50", base + 1000)).alerts.length, 0, "单次 50 未超限，不按累计 110 判");
   const hit = await runAt("积分：120", base + 2000);
   assert.equal(hit.alerts.length, 1);
-  assert.match(notifications.at(-1)?.text ?? "", /本次提取：120 分（高于上限 100 分）/);
+  assert.match(
+    notifications.at(-1)?.text ?? "",
+    /本次提取：120 分（高于上限 100 分），累计总数：230 分，今日新增：230 分/,
+  );
 
   // 变化告警：当日累计规则也按单次值变化判定
   const changeStore = new Store(new MemorySqlStorage() as unknown as SqlStorage);
@@ -463,6 +475,83 @@ test("阈值依据：单次提取值默认行为不变，变化告警不受 thre
   const changed = await runChange("积分：20", base + 1000);
   assert.equal(changed.alerts.length, 1);
   assert.equal(changed.alerts[0].type, "metric_changed");
-  assert.match(changeMessages.at(-1)?.text ?? "", /当前值 20 分（上次 10 分，变化 \+10 分）/);
+  assert.match(
+    changeMessages.at(-1)?.text ?? "",
+    /当前值 20 分（上次 10 分，变化 \+10 分），累计总数：30 分，今日新增：30 分/,
+  );
   assert.doesNotMatch(changeMessages.at(-1)?.text ?? "", /当日累计/);
+});
+
+
+test("Agent 摘要统计：sum 规则的累计总数、本周新增、今日新增来自 Store 全量聚合", async () => {
+  const storage = new MemorySqlStorage();
+  const store = new Store(storage as unknown as SqlStorage);
+  const now = Date.UTC(2026, 11, 23, 12, 0, 0); // UTC 周三中午
+  const sumRule: ExtractRule = {
+    id: "r_sum",
+    name: "积分",
+    kind: "number",
+    pattern: "积分[：:]\\s*(\\d+)",
+    aggregate: "sum",
+    unit: "分",
+  };
+  const task = store.createTask(
+    normalizeTaskInput({ ...makeInput(), extractRules: [sumRule] }),
+    now - 1000,
+    null,
+  );
+  const insert = (valueNum: number, at: number) =>
+    store.insertMetric({
+      taskId: task.id,
+      targetKey: "a_bot#",
+      ruleId: "r_sum",
+      ruleName: "积分",
+      valueNum,
+      valueText: null,
+      raw: String(valueNum),
+      at,
+      logId: null,
+    });
+  insert(15, Date.UTC(2026, 11, 23, 10, 0, 0)); // 今日（本周）
+  insert(100, Date.UTC(2026, 11, 22, 10, 0, 0)); // 昨天（本周）
+  insert(200, Date.UTC(2026, 11, 20, 10, 0, 0)); // 上周
+  assert.equal(store.countMetrics(0, now), 3);
+
+  const ctx = {
+    storage: {
+      sql: storage,
+      getAlarm: async () => null,
+      setAlarm: async () => undefined,
+      deleteAlarm: async () => undefined,
+    },
+  };
+  const agent = new TgAgent(ctx as never, {} as never) as unknown as {
+    dailyDigestMetrics: (now: number, dayStart: number, tasks: Task[]) => {
+      items: Array<{ total?: string; today?: string; value: string }>;
+    } | undefined;
+    weeklyDigestMetrics: (
+      now: number,
+      thisWeek: number,
+      lastWeek: number,
+      tasks: Task[],
+      timezone: number,
+    ) => {
+      items: Array<{ total?: string; today?: string; value: string; previous?: string; change?: string }>;
+    } | undefined;
+  };
+  const todayStart = localDayStart(now, 0);
+  const daily = agent.dailyDigestMetrics(now, todayStart, [task]);
+  assert.ok(daily);
+  assert.equal(daily.items[0].total, "315 分");
+  assert.equal(daily.items[0].today, "15 分");
+  assert.equal(daily.items[0].value, "15 分");
+
+  const thisWeek = weekStart(now, 0);
+  const weekly = agent.weeklyDigestMetrics(now, thisWeek, thisWeek - 7 * 86_400_000, [task], 0);
+  assert.ok(weekly);
+  assert.equal(weekly.items[0].total, "315 分");
+  assert.equal(weekly.items[0].value, "115 分");
+  assert.equal(weekly.items[0].today, "15 分");
+  assert.equal(weekly.items[0].previous, "200 分");
+  assert.equal(weekly.items[0].change, "-85 分");
 });

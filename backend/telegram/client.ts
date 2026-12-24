@@ -88,6 +88,64 @@ export function isConnectionError(error: unknown): boolean {
   );
 }
 
+/** 建连重试的退避间隔：最多重试 2 次（总 3 次尝试） */
+export const CONNECT_RETRY_DELAYS_MS: readonly number[] = [500, 1000];
+
+/** 会话 / 鉴权错误：重试无意义，立即上报告警 */
+export function isSessionError(error: unknown): boolean {
+  const message = errorMessage(error);
+  return /AUTH_KEY|SESSION_(REVOKED|EXPIRED)|USER_DEACTIVATED|AUTH_KEY_UNREGISTERED/i.test(message);
+}
+
+/** 建连是否值得重试：连接层错误且不是会话/鉴权错误 */
+export function isRetryableConnectError(error: unknown): boolean {
+  return isConnectionError(error) && !isSessionError(error);
+}
+
+export interface ConnectRetryOptions {
+  delaysMs?: readonly number[];
+  deadline?: number;
+  now?: () => number;
+  sleep?: (ms: number) => Promise<void>;
+  minBudgetMs?: number;
+}
+
+/**
+ * 新建连接的重试封装：只重试 connect 阶段的连接类错误（不重放业务操作），
+ * 默认最多 3 次尝试（退避 500ms / 1000ms）；受 deadline 约束，预算不足时停止并抛出最后错误。
+ */
+export async function connectWithRetries<T>(
+  connect: (attempt: number) => Promise<T>,
+  options: ConnectRetryOptions = {},
+): Promise<T> {
+  const delays = options.delaysMs ?? CONNECT_RETRY_DELAYS_MS;
+  const now = options.now ?? Date.now;
+  const sleep =
+    options.sleep ??
+    ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const minBudget = options.minBudgetMs ?? 500;
+  let lastError: unknown = null;
+  for (let attempt = 0; attempt <= delays.length; attempt += 1) {
+    if (attempt > 0) {
+      const delay = delays[attempt - 1] ?? 0;
+      if (options.deadline !== undefined && options.deadline - now() - delay < minBudget) {
+        throw lastError ?? new Error("连接重试超出时间预算");
+      }
+      if (delay > 0) await sleep(delay);
+      if (options.deadline !== undefined && options.deadline - now() < minBudget) {
+        throw lastError ?? new Error("连接重试超出时间预算");
+      }
+    }
+    try {
+      return await connect(attempt);
+    } catch (error) {
+      lastError = error;
+      if (!isRetryableConnectError(error) || attempt === delays.length) throw error;
+    }
+  }
+  throw lastError ?? new Error("连接失败");
+}
+
 /** teleproto 的错误对象通常带 errorMessage 字段 */
 export function errorMessage(error: unknown): string {
   if (!error) return "未知错误";

@@ -12,7 +12,7 @@
 
 import type { WebhookKind } from "../types";
 import type { DigestCard } from "./digest";
-import { simpleContent } from "./content";
+import { INLINE_CODE_CLOSE, INLINE_CODE_OPEN, simpleContent, stripInlineCodeMarkup } from "./content";
 import type { NotifyTone } from "./events";
 
 export type { WebhookKind };
@@ -328,12 +328,42 @@ export function sanitizeMarkdownInline(text: string): string {
     .replace(/([\\`*_~\[\]()#>])/g, "\\$1");
 }
 
-function quoteMarkdownLines(text: string): string[] {
+/** 行内代码按渠道样式渲染：保留分隔空格，不让用户文本里的反引号混入结构化标记 */
+function renderMarkdownLine(text: string, codeStyle: "backtick" | "bold"): string {
+  const source = String(text ?? "");
+  const codes: string[] = [];
+  const markerRe = new RegExp(`${INLINE_CODE_OPEN}([\\s\\S]*?)${INLINE_CODE_CLOSE}`, "g");
+  const masked = source.replace(markerRe, (_all, code: string) => {
+    const index = codes.length;
+    const clean = String(code).replace(/`/g, "'");
+    codes.push(codeStyle === "bold" ? `**${sanitizeMarkdownInline(clean)}**` : `\`${clean}\``);
+    return `\uE002${index}\uE003`;
+  });
+  const sanitized = sanitizeMarkdownInline(masked);
+  return sanitized.replace(/\uE002(\d+)\uE003/g, (_all, idx: string) => codes[Number(idx)] ?? "");
+}
+
+function quoteMarkdownLines(text: string, codeStyle: "backtick" | "bold" = "backtick"): string[] {
   return String(text ?? "")
     .replace(/\r\n?/g, "\n")
     .split("\n")
-    .map((line) => sanitizeMarkdownInline(line))
+    .map((line) => renderMarkdownLine(line, codeStyle))
     .filter(Boolean);
+}
+
+/** 纯文本渠道（通用 JSON）：去掉行内代码标记 */
+function plainCard(card: DigestCard): DigestCard {
+  return {
+    ...card,
+    ...(card.summary !== undefined ? { summary: stripInlineCodeMarkup(card.summary) } : {}),
+    rows: card.rows.map((row) => ({
+      label: stripInlineCodeMarkup(row.label),
+      value: stripInlineCodeMarkup(row.value),
+    })),
+    bullets: card.bullets.map(stripInlineCodeMarkup),
+    ...(card.quote !== undefined ? { quote: stripInlineCodeMarkup(card.quote) } : {}),
+    footnotes: card.footnotes.map(stripInlineCodeMarkup),
+  };
 }
 
 /** 按 UTF-8 字节截断（企微 markdown.content 上限 4096 字节） */
@@ -356,10 +386,10 @@ function clipUtf8Bytes(text: string, maxBytes: number): string {
 /** 仅正文（不含标题）：给 Server酱 / PushPlus / Bark 的 markdown 正文复用 */
 export function cardToMarkdownBody(card: DigestCard): string {
   const lines: string[] = [];
-  if (card.summary) lines.push(`**${sanitizeMarkdownInline(card.summary)}**`);
-  for (const bullet of card.bullets) lines.push(`- ${sanitizeMarkdownInline(bullet)}`);
-  if (card.quote) for (const line of quoteMarkdownLines(card.quote)) lines.push(`> ${line}`);
-  for (const footnote of card.footnotes) lines.push(`- ${sanitizeMarkdownInline(footnote)}`);
+  if (card.summary) lines.push(`**${renderMarkdownLine(card.summary, "backtick")}**`);
+  for (const bullet of card.bullets) lines.push(`- ${renderMarkdownLine(bullet, "backtick")}`);
+  if (card.quote) for (const line of quoteMarkdownLines(card.quote, "backtick")) lines.push(`> ${line}`);
+  for (const footnote of card.footnotes) lines.push(`- ${renderMarkdownLine(footnote, "backtick")}`);
   return lines.join("\n");
 }
 
@@ -375,19 +405,19 @@ function clipSingleLine(text: string, max: number): string {
 
 /** 钉钉 markdown：### 标题 + 加粗摘要 + 列表明细 + 引用块（不支持表格/颜色） */
 export function cardToDingtalkMarkdown(card: DigestCard): string {
-  const lines: string[] = [`### ${sanitizeMarkdownInline(card.title)}`];
-  if (card.summary) lines.push("", `**${sanitizeMarkdownInline(card.summary)}**`);
+  const lines: string[] = [`### ${renderMarkdownLine(card.title, "bold")}`];
+  if (card.summary) lines.push("", `**${renderMarkdownLine(card.summary, "bold")}**`);
   if (card.bullets.length) {
     lines.push("");
-    for (const bullet of card.bullets) lines.push(`- ${sanitizeMarkdownInline(bullet)}`);
+    for (const bullet of card.bullets) lines.push(`- ${renderMarkdownLine(bullet, "bold")}`);
   }
   if (card.quote) {
     lines.push("");
-    for (const line of quoteMarkdownLines(card.quote)) lines.push(`> ${line}`);
+    for (const line of quoteMarkdownLines(card.quote, "bold")) lines.push(`> ${line}`);
   }
   if (card.footnotes.length) {
     lines.push("");
-    for (const footnote of card.footnotes) lines.push(`- ${sanitizeMarkdownInline(footnote)}`);
+    for (const footnote of card.footnotes) lines.push(`- ${renderMarkdownLine(footnote, "bold")}`);
   }
   return lines.join("\n");
 }
@@ -395,19 +425,19 @@ export function cardToDingtalkMarkdown(card: DigestCard): string {
 /** 企业微信 markdown：标题用 <font color> 区分语气，列表用 • 手工模拟（传统 markdown 不支持列表语法） */
 export function cardToWecomMarkdown(card: DigestCard, tone: NotifyTone = "info"): string {
   const color = tone === "danger" || tone === "warning" ? "warning" : tone === "success" ? "info" : "comment";
-  const lines: string[] = [`<font color="${color}">${sanitizeMarkdownInline(card.title)}</font>`];
-  if (card.summary) lines.push("", `**${sanitizeMarkdownInline(card.summary)}**`);
+  const lines: string[] = [`<font color="${color}">${renderMarkdownLine(card.title, "backtick")}</font>`];
+  if (card.summary) lines.push("", `**${renderMarkdownLine(card.summary, "backtick")}**`);
   if (card.bullets.length) {
     lines.push("");
-    for (const bullet of card.bullets) lines.push(`• ${sanitizeMarkdownInline(bullet)}`);
+    for (const bullet of card.bullets) lines.push(`• ${renderMarkdownLine(bullet, "backtick")}`);
   }
   if (card.quote) {
     lines.push("");
-    for (const line of quoteMarkdownLines(card.quote)) lines.push(`> ${line}`);
+    for (const line of quoteMarkdownLines(card.quote, "backtick")) lines.push(`> ${line}`);
   }
   if (card.footnotes.length) {
     lines.push("");
-    for (const footnote of card.footnotes) lines.push(`• ${sanitizeMarkdownInline(footnote)}`);
+    for (const footnote of card.footnotes) lines.push(`• ${renderMarkdownLine(footnote, "backtick")}`);
   }
   return clipUtf8Bytes(lines.join("\n"), 4096);
 }
@@ -424,7 +454,7 @@ export function cardToFeishu(card: DigestCard, tone: NotifyTone = "info"): Recor
   if (card.summary) {
     elements.push({
       tag: "div",
-      text: { tag: "lark_md", content: `**${sanitizeMarkdownInline(card.summary)}**` },
+      text: { tag: "lark_md", content: `**${renderMarkdownLine(card.summary, "backtick")}**` },
     });
   }
   if (card.rows.length) {
@@ -434,7 +464,7 @@ export function cardToFeishu(card: DigestCard, tone: NotifyTone = "info"): Recor
         is_short: true,
         text: {
           tag: "lark_md",
-          content: `**${sanitizeMarkdownInline(row.label)}**\n${sanitizeMarkdownInline(row.value)}`,
+          content: `**${renderMarkdownLine(row.label, "backtick")}**\n${renderMarkdownLine(row.value, "backtick")}`,
         },
       })),
     });
@@ -445,7 +475,7 @@ export function cardToFeishu(card: DigestCard, tone: NotifyTone = "info"): Recor
       tag: "div",
       text: {
         tag: "lark_md",
-        content: `**明细**\n${card.bullets.map((item) => `- ${sanitizeMarkdownInline(item)}`).join("\n")}`,
+        content: `**明细**\n${card.bullets.map((item) => `- ${renderMarkdownLine(item, "backtick")}`).join("\n")}`,
       },
     });
   }
@@ -454,7 +484,7 @@ export function cardToFeishu(card: DigestCard, tone: NotifyTone = "info"): Recor
       tag: "div",
       text: {
         tag: "lark_md",
-        content: `**引用**\n${quoteMarkdownLines(card.quote).join("\n")}`,
+        content: `**引用**\n${quoteMarkdownLines(card.quote, "backtick").join("\n")}`,
       },
     });
   }
@@ -464,7 +494,7 @@ export function cardToFeishu(card: DigestCard, tone: NotifyTone = "info"): Recor
       elements: [
         {
           tag: "lark_md",
-          content: card.footnotes.map((line) => sanitizeMarkdownInline(line)).join(" · "),
+          content: card.footnotes.map((line) => renderMarkdownLine(line, "backtick")).join(" · "),
         },
       ],
     });
@@ -485,7 +515,8 @@ export function buildWebhookBody(
   message: WebhookMessage,
   options: { url?: string } = {},
 ): string {
-  const content = message.title ? `${message.title}\n${message.text}` : message.text;
+  const plainText = stripInlineCodeMarkup(message.text);
+  const content = message.title ? `${message.title}\n${plainText}` : plainText;
   // 所有事件在三家 IM 都走卡片排版；调用方没给 card 时按标题/正文拼一张最小卡片
   const card = message.card ?? simpleContent(message.title, message.text).card;
   const tone = message.tone ?? "info";
@@ -540,9 +571,9 @@ export function buildWebhookBody(
         ok: message.ok ?? true,
         event: message.event ?? null,
         tone,
-        message: message.text,
+        message: plainText,
         text: content,
-        card,
+        card: plainCard(card),
         at: message.at,
       });
   }

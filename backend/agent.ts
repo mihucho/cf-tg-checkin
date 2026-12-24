@@ -83,7 +83,15 @@ import {
   usableWebhookToken,
   webhookUrlFromToken,
 } from "./notify/webhook";
-import { createTgClient, createTgClientOnDc, errorMessage, isConnectionError, migrateDcFromError } from "./telegram/client";
+import {
+  connectWithRetries,
+  createTgClient,
+  createTgClientOnDc,
+  errorMessage,
+  isConnectionError,
+  isSessionError,
+  migrateDcFromError,
+} from "./telegram/client";
 import { isBudgetExhaustedError, raceWithDeadline, withDeadlineClient, MIN_RPC_BUDGET_MS, BudgetExhaustedError } from "./telegram/deadline";
 import { classifyPeer, executeTask, resolveEntity, type EntityLike, type ExecHooks } from "./telegram/executor";
 import { computeNextRun, formatInTimezone, localDayElapsedMs, localDayStart } from "./schedule/time";
@@ -2055,6 +2063,34 @@ export class TgAgent implements DurableObject {
     });
   }
 
+  /** 给摘要分组补上累计总数与今日新增（sum 规则展示用，批量查询避免 N+1） */
+  private withDigestSums<T extends { latest: MetricPoint; sum: number }>(
+    groups: T[],
+    lifetime: ReturnType<Store["metricGroupSums"]>,
+    today?: ReturnType<Store["metricGroupSums"]>,
+  ): Array<T & { lifetimeSum: number; todaySum: number }> {
+    const keyOf = (taskId: number, targetKey: string, ruleId: string) =>
+      `${taskId}:${targetKey}:${ruleId}`;
+    const lifetimeMap = new Map(
+      lifetime.map((row) => [keyOf(row.taskId, row.targetKey, row.ruleId), row.sum]),
+    );
+    const todayMap = today
+      ? new Map(today.map((row) => [keyOf(row.taskId, row.targetKey, row.ruleId), row.sum]))
+      : null;
+    return groups.map((group) => {
+      const key = keyOf(
+        group.latest.taskId,
+        group.latest.targetKey,
+        group.latest.ruleId,
+      );
+      return {
+        ...group,
+        lifetimeSum: lifetimeMap.get(key) ?? group.sum,
+        todaySum: todayMap ? todayMap.get(key) ?? 0 : group.sum,
+      };
+    });
+  }
+
   /** 当天指标提取/告警摘要；无数据返回 undefined（日报整段省略） */
   private dailyDigestMetrics(now: number, dayStart: number, tasks: Task[]): DigestMetricsSummary | undefined {
     const count = this.store.countMetrics(dayStart, now + 1);
@@ -2065,7 +2101,10 @@ export class TgAgent implements DurableObject {
       alerts,
       items: count
         ? this.digestMetricItems(
-            this.store.metricDigestGroups(dayStart, now + 1),
+            this.withDigestSums(
+              this.store.metricDigestGroups(dayStart, now + 1),
+              this.store.metricGroupSums(),
+            ),
             [],
             tasks,
             false,
@@ -2099,13 +2138,19 @@ export class TgAgent implements DurableObject {
     thisWeek: number,
     lastWeek: number,
     tasks: Task[],
+    timezone: number,
   ): DigestMetricsSummary | undefined {
     const count = this.store.countMetrics(thisWeek, now + 1);
     if (!count) return undefined;
+    const dayStart = localDayStart(now, timezone);
     return {
       count,
       items: this.digestMetricItems(
-        this.store.metricDigestGroups(thisWeek, now + 1),
+        this.withDigestSums(
+          this.store.metricDigestGroups(thisWeek, now + 1),
+          this.store.metricGroupSums(),
+          this.store.metricGroupSums({ since: dayStart, until: now + 1 }),
+        ),
         this.store.metricDigestGroups(lastWeek, thisWeek - 1),
         tasks,
         true,
@@ -2314,7 +2359,7 @@ export class TgAgent implements DurableObject {
           totalTasks: counts.total,
           enabledTasks: counts.enabled,
           nextRunAt: this.earliestUpcomingRunAt(),
-          metrics: this.weeklyDigestMetrics(now, thisWeek, lastWeek, tasks),
+          metrics: this.weeklyDigestMetrics(now, thisWeek, lastWeek, tasks, tz),
           monitors: this.weeklyDigestMonitors(now, thisWeek, lastWeek),
         },
         { timezone: tz, now },
@@ -2437,6 +2482,7 @@ export class TgAgent implements DurableObject {
     for (const item of low.slice(0, 5)) {
       if (deadline - Date.now() < MIN_RPC_BUDGET_MS) break;
       const task = item.taskId ? this.store.getTask(item.taskId) : null;
+      if (!task || !task.enabled) continue;
       await this.notifyEvent(
         null,
         "success_rate_low",
@@ -2900,19 +2946,26 @@ export class TgAgent implements DurableObject {
     if (deadline !== undefined && deadline - Date.now() < MIN_RPC_BUDGET_MS) {
       throw new BudgetExhaustedError(deadline - Date.now());
     }
-    const client = createTgClient(creds);
+    const client = await connectWithRetries(
+      async () => {
+        const candidate = createTgClient(creds);
+        try {
+          await (deadline !== undefined
+            ? raceWithDeadline(candidate.connect(), deadline)
+            : candidate.connect());
+          return candidate;
+        } catch (error) {
+          await candidate.disconnect().catch(() => undefined);
+          this.store.setKv(KV_LAST_ERROR, errorMessage(error));
+          throw error;
+        }
+      },
+      { deadline },
+    );
+    this.connected = true;
+    this.store.setKv("connection:lastOkAt", String(Date.now()));
+    this.restoreEntities(client);
     try {
-      try {
-        await (deadline !== undefined
-          ? raceWithDeadline(client.connect(), deadline)
-          : client.connect());
-      } catch (error) {
-        await client.disconnect().catch(() => undefined);
-        throw error;
-      }
-      this.connected = true;
-      this.store.setKv("connection:lastOkAt", String(Date.now()));
-      this.restoreEntities(client);
       const result = await fn(client);
       this.afterUse(client);
       return result;
@@ -5814,6 +5867,12 @@ export class TgAgent implements DurableObject {
     const selected = settings.notifyEvents ?? [];
     if (!selected.includes(type)) return false;
 
+    // 停用 / 已删除任务的普通通知不再发送；auto_paused 是任务刚被自动停用的告知，必须保留
+    if (type !== "auto_paused" && payload.task) {
+      const fresh = this.store.getTask(payload.task.id);
+      if (!fresh || !fresh.enabled) return false;
+    }
+
     const now = Date.now();
     const throttleKey =
       options.throttleKey ?? notifyThrottleKey(type, options.subjectKey ?? payload.task?.id);
@@ -5865,26 +5924,70 @@ export class TgAgent implements DurableObject {
 
   /** 连不上 / 会话过期：这两类要区分开，处理方式不一样 */
   private classifyRunFailure(reason: string): "session_expired" | "connection_error" {
-    return /AUTH_KEY|SESSION_(REVOKED|EXPIRED)|USER_DEACTIVATED|AUTH_KEY_UNREGISTERED/i.test(reason)
-      ? "session_expired"
-      : "connection_error";
+    return isSessionError(reason) ? "session_expired" : "connection_error";
   }
 
-  /** 整批跑不动时的提醒（独立于按任务的节流，见 notifyEvent 的 throttled） */
+  /** 连接异常的重连探测：新建连接成功即视为链路恢复；失败抛最终错误 */
+  private async probeConnection(deadline?: number): Promise<void> {
+    const creds = this.requireCredentials();
+    if (!creds.session) throw new Error("还没登录 Telegram");
+    await this.runWithFreshClient(creds, async () => undefined, deadline);
+  }
+
+  /**
+   * 整批跑不动时的提醒（独立于按任务的节流，见 notifyEvent 的 throttled）。
+   *
+   * 连接类错误先重连探测：恢复则只记恢复日志、不发预警；仍失败才用最终失败原因预警。
+   * 会话/鉴权错误不重试，立即预警。
+   */
   private async notifyConnectionProblem(
     client: TelegramClient | null,
     reason: string,
     deadline?: number,
     scope: { taskName?: string | null; affectedCount?: number } = {},
   ): Promise<void> {
-    const type = this.classifyRunFailure(reason);
+    let type = this.classifyRunFailure(reason);
+    let finalReason = reason;
+    if (type === "connection_error") {
+      try {
+        await this.probeConnection(deadline);
+        this.store.addLog({
+          taskId: null,
+          taskName: null,
+          at: Date.now(),
+          ok: true,
+          level: "info",
+          message: "Telegram 连接已恢复，本轮任务留待下一轮",
+          detail: `已抑制连接异常预警：${reason.slice(0, 200)}`,
+          source: "system",
+        });
+        return;
+      } catch (probeError) {
+        if (isBudgetExhaustedError(probeError)) {
+          this.store.addLog({
+            taskId: null,
+            taskName: null,
+            at: Date.now(),
+            ok: true,
+            level: "warn",
+            message: "连接探测因时间预算不足跳过，留待下一轮",
+            detail: null,
+            source: "system",
+          });
+          return;
+        }
+        finalReason = errorMessage(probeError);
+        this.store.setKv(KV_LAST_ERROR, finalReason);
+        type = this.classifyRunFailure(finalReason);
+      }
+    }
     await this.notifyEvent(
       client,
       type,
       buildConnectionProblemContent(type, {
         taskName: scope.taskName,
         affectedCount: scope.affectedCount,
-        reason,
+        reason: finalReason,
       }),
       deadline !== undefined ? { deadline } : {},
     );
