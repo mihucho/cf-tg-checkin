@@ -7,7 +7,7 @@
  * 安全约束：用户手写的正则会在 DO 内执行，必须拒绝反向引用、嵌套量词等
  * 已知的回溯炸弹结构；输入统一截断到 4000 字符，pattern 上限 200 字符。
  */
-import type { ExtractAlert, ExtractKind, ExtractRule, LogEntry, MetricPoint, Task } from "./types";
+import type { ExtractAlert, ExtractKind, ExtractRule, MetricPoint, Task } from "./types";
 import { localDayStart } from "./schedule/time";
 import type { DigestCard } from "./notify/digest";
 import { buildMetricAlertContent } from "./notify/content";
@@ -89,6 +89,8 @@ export interface ReplyLike {
 
 export interface ExtractedValue {
   raw: string;
+  /** 正则整体命中的片段（进执行日志，便于核对提取过程） */
+  matchedText: string;
   valueNum: number | null;
   valueText: string | null;
   stepIndex: number | null;
@@ -770,6 +772,7 @@ export function extractRuleFromReplies(
       return { ok: false, reason: "正则表达式未包含捕获组 1" };
     }
     const raw = match[1];
+    const matchedText = String(match[0] ?? raw).slice(0, 200);
     const at = typeof reply?.at === "number" && Number.isFinite(reply.at) ? reply.at : fallbackAt;
     const stepIndex = typeof reply?.stepIndex === "number" ? reply.stepIndex : null;
     if (rule.kind === "number") {
@@ -777,11 +780,11 @@ export function extractRuleFromReplies(
       if (valueNum === null) {
         return { ok: false, reason: `捕获值「${raw.slice(0, 40)}」不是有效数字` };
       }
-      return { ok: true, value: { raw, valueNum, valueText: null, stepIndex, at } };
+      return { ok: true, value: { raw, matchedText, valueNum, valueText: null, stepIndex, at } };
     }
-    return { ok: true, value: { raw, valueNum: null, valueText: raw, stepIndex, at } };
+    return { ok: true, value: { raw, matchedText, valueNum: null, valueText: raw, stepIndex, at } };
   }
-  return { ok: false, reason: "回复中未匹配到该规则" };
+  return { ok: false, reason: `回复中未匹配到该规则（检查了 ${replies.length} 条回复）` };
 }
 
 export function roundMetric(value: number): number {
@@ -1004,7 +1007,6 @@ export interface MetricOrchestrationStore {
   lastMetric(taskId: number, targetKey: string, ruleId: string): MetricPoint | null;
   insertMetric(entry: Omit<MetricPoint, "id">): MetricPoint;
   sumMetricValues(taskId: number, targetKey: string, ruleId: string, since: number, until: number): number;
-  addLog(entry: Omit<LogEntry, "id">): unknown;
 }
 
 export interface MetricOrchestrationDeps {
@@ -1027,21 +1029,26 @@ export interface MetricOrchestrationSummary {
   matched: number;
   failed: number;
   alerts: Array<{ type: "metric_changed" | "metric_threshold"; delivered: boolean; throttleKey: string }>;
+  /** 提取过程与结果日志行，由调用方并入任务执行日志的 detail */
+  logLines: string[];
 }
 
 /**
- * 执行结果 → 按目标/规则提取 → 指标落库 → 告警判定与通知 → 日志。
- * 从 Agent 抽出便于测试完整编排链路；提取失败只写 warn 日志，不抛出。
+ * 执行结果 → 按目标/规则提取 → 指标落库 → 告警判定与通知 → 记录日志行。
+ * 从 Agent 抽出便于测试完整编排链路；提取失败记入 logLines，不抛出、不单独写日志。
  */
 export async function processTaskMetrics(
   task: Task,
   outcomes: MetricOrchestrationOutcome[],
   deps: MetricOrchestrationDeps,
 ): Promise<MetricOrchestrationSummary> {
-  const summary: MetricOrchestrationSummary = { stored: [], matched: 0, failed: 0, alerts: [] };
+  const summary: MetricOrchestrationSummary = { stored: [], matched: 0, failed: 0, alerts: [], logLines: [] };
   const rules = task.extractRules ?? [];
   if (!rules.length) return summary;
   const now = deps.now ?? (() => Date.now());
+  const multiTarget = outcomes.length > 1;
+  const prefixOf = (item: MetricOrchestrationOutcome) =>
+    multiTarget ? `[${item.targetLabel}] ` : "";
 
   for (const item of outcomes) {
     if (item.cancelled || item.skipped) continue;
@@ -1049,18 +1056,10 @@ export async function processTaskMetrics(
       if (!deps.store.getTask(task.id)) return summary;
       const atNow = now();
       const extracted = extractRuleFromReplies(rule, item.replies ?? [], atNow);
+      const prefix = prefixOf(item);
       if (!extracted.ok) {
         summary.failed += 1;
-        deps.store.addLog({
-          taskId: task.id,
-          taskName: task.name,
-          at: atNow,
-          ok: true,
-          level: "warn",
-          message: `指标提取失败：规则「${rule.name}」（${item.targetLabel}）`,
-          detail: extracted.reason,
-          source: "system",
-        });
+        summary.logLines.push(`! ${prefix}「${rule.name}」：${extracted.reason}【失败】`);
         continue;
       }
       const value = extracted.value;
@@ -1079,6 +1078,10 @@ export async function processTaskMetrics(
       });
       summary.stored.push(point);
       summary.matched += 1;
+      const stepSuffix = value.stepIndex !== null ? `，步骤 ${value.stepIndex + 1}` : "";
+      summary.logLines.push(
+        `· ${prefix}「${rule.name}」= ${formatMetricValue(rule, point)}（匹配「${value.matchedText}」${stepSuffix}）`,
+      );
       if (!rule.alert) continue;
 
       const thresholdBasis =
@@ -1182,40 +1185,13 @@ export async function processTaskMetrics(
         });
       };
 
-      if (kind === "threshold") {
-        const built = content(kind);
-        const delivered = await deps.notify("metric_threshold", { ...built, task }, options);
-        summary.alerts.push({ type: "metric_threshold", delivered, throttleKey });
-        if (delivered) {
-          deps.store.addLog({
-            taskId: task.id,
-            taskName: task.name,
-            at: now(),
-            ok: false,
-            level: "warn",
-            message: `指标阈值告警：规则「${rule.name}」（${item.targetLabel}）`,
-            detail: built.text,
-            source: "system",
-          });
-        }
-        continue;
-      }
-
+      const isThreshold = kind === "threshold";
       const built = content(kind);
-      const delivered = await deps.notify("metric_changed", { ...built, task }, options);
-      summary.alerts.push({ type: "metric_changed", delivered, throttleKey });
-      if (delivered) {
-        deps.store.addLog({
-          taskId: task.id,
-          taskName: task.name,
-          at: now(),
-          ok: true,
-          level: "warn",
-          message: `指标变化告警：规则「${rule.name}」（${item.targetLabel}）`,
-          detail: `${previousText} → ${currentText}${deltaText ? `（${deltaText}）` : ""}`,
-          source: "system",
-        });
-      }
+      const delivered = await deps.notify(isThreshold ? "metric_threshold" : "metric_changed", { ...built, task }, options);
+      summary.alerts.push({ type: isThreshold ? "metric_threshold" : "metric_changed", delivered, throttleKey });
+      summary.logLines.push(
+        `! ${prefix}「${rule.name}」：${built.card.summary ?? built.title}（${delivered ? "已通知" : "未通知"}）【${isThreshold ? "阈值告警" : "变化告警"}】`,
+      );
     }
   }
   return summary;

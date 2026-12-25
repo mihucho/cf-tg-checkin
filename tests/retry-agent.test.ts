@@ -1039,6 +1039,15 @@ test("重试编排：自动重试只在最终结果提取指标，不重复累�
   assert.equal(successEnv.store.getTask(successEnv.task.id)?.lastResult, "ok");
   assert.equal(successMetrics.length, 1, "中间失败不落指标，最终成功只落一条");
   assert.equal(successMetrics[0].valueNum, 20);
+  const successLogs = successEnv.store.listLogs({ taskId: successEnv.task.id });
+  const executeLog = successLogs.find((log) => log.detail?.includes("▶ 数据提取"));
+  assert.ok(executeLog, "数据提取过程与结果写入任务执行日志");
+  assert.match(executeLog.detail ?? "", /「积分」= 20 分/);
+  assert.equal(
+    successLogs.some((log) => log.source === "system" && /指标|提取/.test(log.message)),
+    false,
+    "不再单独写提取/告警系统日志",
+  );
 
   const failEnv = await runScenario("当前积分：20");
   const failMetrics = failEnv.store.listMetrics({ taskId: failEnv.task.id });

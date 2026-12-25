@@ -145,6 +145,7 @@ test("提取：全部回复里从后往前找首个命中，捕获组 1 为值",
   assert.equal(result.ok, true);
   if (!result.ok) return;
   assert.equal(result.value.raw, "2,345");
+  assert.equal(result.value.matchedText, "当前积分：2,345");
   assert.equal(result.value.valueNum, 2345);
   assert.equal(result.value.stepIndex, 1);
   assert.equal(result.value.at, 2000);

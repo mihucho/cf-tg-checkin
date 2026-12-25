@@ -1219,6 +1219,11 @@ export class Store {
     return rowToLog(row);
   }
 
+  /** 覆盖某条日志的详情（数据提取结果并入任务执行日志时用） */
+  updateLogDetail(id: number, detail: string | null): void {
+    this.sql.exec("UPDATE logs SET detail = ? WHERE id = ?", detail, id);
+  }
+
   /**
    * 日志列表（游标分页）。
    * @param options.beforeId 只取 id 更小的（「加载更多」）—— 比 page/pageSize 稳，插入新日志不会跳行
@@ -1273,15 +1278,33 @@ export class Store {
     return rows.length ? Number(rows[0].total ?? 0) : 0;
   }
 
-  /** 区间内指标告警日志条数（日报摘要用） */
+  /**
+   * 区间内已通知的指标告警次数（日报摘要用）。
+   * 新数据写在任务执行日志 detail 的告警行里，老数据是独立的 system 日志，两边都统计。
+   */
   countMetricAlertLogsSince(since: number): number {
-    const rows = this.rows<{ total: number | null }>(
-      `SELECT COUNT(*) AS total FROM logs
-       WHERE at >= ? AND source = 'system'
-         AND (message LIKE '%指标阈值告警%' OR message LIKE '%指标变化告警%')`,
+    const rows = this.rows<{ source: string | null; message: string; detail: string | null }>(
+      `SELECT source, message, detail FROM logs
+       WHERE at >= ? AND (
+         (source = 'system' AND (message LIKE '%指标阈值告警%' OR message LIKE '%指标变化告警%'))
+         OR detail LIKE '%告警】%'
+       )`,
       since,
     );
-    return rows.length ? Number(rows[0].total ?? 0) : 0;
+    let total = 0;
+    for (const row of rows) {
+      if (row.source === "system" && /指标(?:阈值|变化)告警/.test(row.message)) {
+        total += 1;
+        continue;
+      }
+      for (const line of String(row.detail ?? "").split("\n")) {
+        const text = line.trim();
+        if (/^! (?:\[[^\]]*\] )?「[^」]+」：.*（已通知）【(?:阈值|变化)告警】$/.test(text)) {
+          total += 1;
+        }
+      }
+    }
+    return total;
   }
 
   clearLogs(): void {

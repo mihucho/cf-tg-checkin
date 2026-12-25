@@ -5506,20 +5506,17 @@ export class TgAgent implements DurableObject {
         source: triggerSource,
         durationMs: Date.now() - startedAt,
       });
-      // 数据提取失败不影响任务成败：只写 warn 日志；指标落库与告警在任务级日志之后
+      // 数据提取失败不影响任务成败：过程与结果并入本条执行日志，不单独写系统日志
+      let extractionLines: string[] = [];
       try {
-        await this.processExtractedMetrics(client, task, outcomes, log?.id ?? null, options.deadline);
+        extractionLines = await this.processExtractedMetrics(client, task, outcomes, log?.id ?? null, options.deadline);
       } catch (error) {
-        this.store.addLog({
-          taskId: task.id,
-          taskName: task.name,
-          at: Date.now(),
-          ok: true,
-          level: "warn",
-          message: `指标提取异常：${errorMessage(error)}`,
-          detail: null,
-          source: "system",
-        });
+        extractionLines = [`! 数据提取异常：${errorMessage(error)}`];
+      }
+      if (log && extractionLines.length) {
+        const section = `▶ 数据提取\n${extractionLines.join("\n")}`;
+        log.detail = log.detail ? `${log.detail}\n\n${section}` : section;
+        this.store.updateLogDetail(log.id, log.detail);
       }
     } catch (error) {
       if (!this.store.getTask(task.id)) {
@@ -5692,7 +5689,7 @@ export class TgAgent implements DurableObject {
 
   /**
    * 任务执行后按规则从各目标的回复全文里提取指标并落库、触发告警；
-   * 提取失败只记 warn 日志，不改变任务成败。具体编排在 metrics.ts，便于单测整条链路。
+   * 提取失败只记入返回的日志行，不改变任务成败。具体编排在 metrics.ts，便于单测整条链路。
    */
   private async processExtractedMetrics(
     client: TelegramClient,
@@ -5704,10 +5701,10 @@ export class TgAgent implements DurableObject {
     }>,
     logId: number | null,
     deadline?: number,
-  ): Promise<void> {
+  ): Promise<string[]> {
     const settings = this.store.getSettings();
     const selected = settings.notifyEvents ?? [];
-    await processTaskMetrics(
+    const summary = await processTaskMetrics(
       task,
       outcomes.map((item) => ({
         targetKey: item.targetKey,
@@ -5729,6 +5726,7 @@ export class TgAgent implements DurableObject {
         notify: (type, payload, options) => this.notifyEvent(client, type, payload, options),
       },
     );
+    return summary.logLines;
   }
 
   /** 指标时间序列查询结果：按目标 + 规则分组，不把多个目标的最后一条混在一起比较 */

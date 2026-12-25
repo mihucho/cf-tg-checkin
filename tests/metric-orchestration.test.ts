@@ -151,7 +151,7 @@ test("编排链路：executeTask 回复 → 指标落库 → 订阅兜底/共享
   };
   const sharedKey = `notify:metric_alert:task:${task.id}:rule:r_score:at`;
 
-  // 第一次：1000，低于阈值且没有上一次值 → 不告警；等级规则未命中 → warn 日志，但不影响指标落库
+  // 第一次：1000，低于阈值且没有上一次值 → 不告警；等级规则未命中 → 写入提取日志行，但不影响指标落库
   const first = await runOnce(store, task, "签到成功\n当前积分：1,000", {
     subscriptions: { changed: true, threshold: true },
     notify,
@@ -162,13 +162,15 @@ test("编排链路：executeTask 回复 → 指标落库 → 订阅兜底/共享
   assert.equal(first.alerts.length, 0);
   assert.equal(store.listMetrics({ taskId: task.id, ruleId: "r_score" }).length, 1);
   assert.equal(store.listMetrics({ taskId: task.id, ruleId: "r_score" })[0].valueNum, 1000);
-  const logsAfterFirst = store.listLogs({ taskId: task.id });
-  const metricFailLog = logsAfterFirst.find(
-    (log) => log.level === "warn" && log.message.includes("指标提取失败"),
+  assert.ok(
+    first.logLines.some((line) => line.includes("「积分」= 1000 分") && line.includes("当前积分：1,000")),
   );
-  assert.ok(metricFailLog);
-  assert.equal(metricFailLog.source, "system", "提取失败日志不能伪装成任务执行记录");
-  assert.equal(metricFailLog.taskId, task.id, "保留 taskId 便于任务详情定位");
+  const metricFailLine = first.logLines.find(
+    (line) => line.includes("「等级」") && line.includes("【失败】"),
+  );
+  assert.ok(metricFailLine);
+  assert.match(metricFailLine, /检查了 1 条回复/);
+  assert.equal(store.listLogs({ taskId: task.id }).length, 0, "提取过程与结果由调用方并入执行日志，不单独写系统日志");
 
   // 第二次：2000 同时命中变化 + 阈值，但用户只订阅 metric_changed → 回退发变化告警
   clock += 1_000;
@@ -195,6 +197,11 @@ test("编排链路：executeTask 回复 → 指标落库 → 订阅兜底/共享
   assert.equal(third.alerts[0].delivered, false, "共用节流键，1 小时内只发一条");
   assert.equal(third.alerts[0].throttleKey, sharedKey);
   assert.equal(calls[calls.length - 1].type, "metric_threshold");
+  assert.ok(
+    third.logLines.some(
+      (line) => line.includes("「积分」：") && line.includes("（未通知）【阈值告警】"),
+    ),
+  );
 
   // 第四次：超过 1 小时，只订阅阈值 → 发阈值告警（优先阈值）
   clock += 3_700_000;
@@ -207,15 +214,24 @@ test("编排链路：executeTask 回复 → 指标落库 → 订阅兜底/共享
   assert.equal(fourth.alerts[0].type, "metric_threshold");
   assert.equal(fourth.alerts[0].delivered, true);
 
-  // 告警日志带任务关联，日志页/任务详情可定位
-  const logs = store.listLogs({ taskId: task.id });
-  assert.ok(logs.some((log) => log.message.includes("指标变化告警")));
-  assert.ok(logs.some((log) => log.message.includes("指标阈值告警")));
+  // 告警结果同样并入执行日志行，不单独写系统日志
+  assert.ok(
+    fourth.logLines.some(
+      (line) => line.includes("「积分」：") && line.includes("（已通知）【阈值告警】"),
+    ),
+  );
+  assert.ok(second.logLines.some((line) => line.includes("【变化告警】")));
+  assert.equal(store.listLogs({ taskId: task.id }).length, 0);
 
-  // 多目标按 target_key 分开落库
+  // 多目标按 target_key 分开落库，提取日志行带目标前缀便于区分
   const multi = await processTaskMetrics(
     task,
     [
+      {
+        targetKey: "a_bot#",
+        targetLabel: "@a_bot",
+        replies: [{ stepIndex: 0, text: "当前积分：1,200", at: clock }],
+      },
       {
         targetKey: "b_bot#",
         targetLabel: "@b_bot",
@@ -230,7 +246,11 @@ test("编排链路：executeTask 回复 → 指标落库 → 订阅兜底/共享
       now: () => clock,
     },
   );
-  assert.equal(multi.matched, 1);
+  assert.equal(multi.matched, 2);
+  assert.ok(
+    multi.logLines.some((line) => line.startsWith("· [@b_bot] 「积分」= 2500 分")),
+    "多目标时提取日志行带目标前缀",
+  );
   const bMetrics = store.listMetrics({ taskId: task.id, targetKey: "b_bot#", ruleId: "r_score" });
   assert.equal(bMetrics.length, 1);
   assert.equal(bMetrics[0].valueNum, 2500);
@@ -267,10 +287,8 @@ test("编排链路：预算跳过目标不产生提取失败日志", async () =>
   );
   assert.equal(summary.failed, 0);
   assert.equal(summary.matched, 0);
-  assert.equal(
-    store.listLogs({ taskId: task.id }).some((log) => log.message.includes("指标提取失败")),
-    false,
-  );
+  assert.equal(summary.logLines.length, 0);
+  assert.equal(store.listLogs({ taskId: task.id }).length, 0);
 });
 
 
@@ -482,6 +500,39 @@ test("阈值依据：单次提取值默认行为不变，变化告警不受 thre
   assert.doesNotMatch(changeMessages.at(-1)?.text ?? "", /当日累计/);
 });
 
+
+test("Store 告警计数：统计执行日志 detail 里的已通知告警行，并兼容旧系统日志", () => {
+  const store = new Store(new MemorySqlStorage() as unknown as SqlStorage);
+  const now = 1_800_000_000_000;
+  store.addLog({
+    taskId: null,
+    taskName: null,
+    at: now,
+    ok: true,
+    level: "info",
+    message: "签到成功",
+    detail: [
+      "▶ 数据提取",
+      "· 「积分」= 10 分",
+      "! 「积分」：当前值 10 分（上次 5 分，变化 +5 分）（已通知）【变化告警】",
+      "! [@b_bot] 「积分」：本次提取：20 分（未通知）【阈值告警】",
+      "! 「等级」：本次提取：30 分（已通知）【阈值告警】",
+    ].join("\n"),
+    source: "auto",
+  });
+  store.addLog({
+    taskId: null,
+    taskName: null,
+    at: now - 1000,
+    ok: false,
+    level: "warn",
+    message: "指标阈值告警：规则「积分」",
+    detail: "旧版告警正文",
+    source: "system",
+  });
+  assert.equal(store.countMetricAlertLogsSince(now - 86_400_000), 3);
+  assert.equal(store.countMetricAlertLogsSince(now + 1), 0);
+});
 
 test("Agent 摘要统计：sum 规则的累计总数、本周新增、今日新增来自 Store 全量聚合", async () => {
   const storage = new MemorySqlStorage();
