@@ -11,6 +11,7 @@ import { password as PasswordModule } from "teleproto";
 import type { TelegramClient } from "teleproto";
 import bigInt from "big-integer";
 import { Store } from "./db";
+import { buildLogEntry } from "./log";
 import { WEBHOOK_KINDS } from "./types";
 import type {
   AccountInfo,
@@ -676,11 +677,8 @@ export class TgAgent implements DurableObject {
             now,
           );
           this.store.addLog({
-            taskId: null,
             taskName: created.name,
             at: now,
-            ok: true,
-            level: "info",
             message: `已创建监控「${created.name}」`,
             detail: `来源：${created.source.username ? `@${created.source.username}` : created.source.title || created.source.id}`,
             source: "monitor",
@@ -721,13 +719,8 @@ export class TgAgent implements DurableObject {
             }
             this.store.markMonitorHitConfirmed(hit.id, 0);
             this.store.addLog({
-              taskId: null,
               taskName: monitor.name,
-              at: Date.now(),
-              ok: true,
-              level: "info",
               message: `监控「${monitor.name}」已忽略命中 #${hit.sourceMsgId}`,
-              detail: null,
               source: "monitor",
             });
             const updated = this.store.getMonitorHit(hit.id) ?? hit;
@@ -797,9 +790,7 @@ export class TgAgent implements DurableObject {
           const fresh = this.store.getMonitor(monitorId) ?? monitor;
           if (delivered?.limitReached) {
             this.store.addLog({
-              taskId: null,
               taskName: monitor.name,
-              at: Date.now(),
               ok: false,
               level: "warn",
               message: `监控「${monitor.name}」达到每日转发上限（${monitor.dailyCap}），手动转发未执行`,
@@ -808,11 +799,7 @@ export class TgAgent implements DurableObject {
             });
           } else if (delivered?.status === "confirmed") {
             this.store.addLog({
-              taskId: null,
               taskName: monitor.name,
-              at: Date.now(),
-              ok: true,
-              level: "info",
               message: `监控「${monitor.name}」手动转发命中 #${hit.sourceMsgId}`,
               detail: delivered.via === "copy" ? "来源禁止转发，已复制文本并附原消息链接" : null,
               source: "monitor",
@@ -945,11 +932,8 @@ export class TgAgent implements DurableObject {
               finalizedPending > 0 ? `旧待发送命中 ${finalizedPending} 条已转为未转发终态` : null,
             ].filter(Boolean);
             this.store.addLog({
-              taskId: null,
               taskName: updated.name,
               at: now,
-              ok: true,
-              level: "info",
               message: `已更新监控「${updated.name}」`,
               detail: detailBits.length ? detailBits.join("；") : null,
               source: "monitor",
@@ -964,11 +948,7 @@ export class TgAgent implements DurableObject {
             if (!removed) return jsonError("监控不存在", 404);
             this.cleanupMonitorOwnForSource(monitor.source);
             this.store.addLog({
-              taskId: null,
               taskName: monitor.name,
-              at: Date.now(),
-              ok: true,
-              level: "info",
               message: `已删除监控「${monitor.name}」`,
               detail: "关联命中记录已一并删除",
               source: "monitor",
@@ -1220,13 +1200,8 @@ export class TgAgent implements DurableObject {
             lastUsedAt: null,
           });
           this.store.addLog({
-            taskId: null,
-            taskName: null,
             at: now,
-            ok: true,
-            level: "info",
             message: `已创建 Webhook 通道「${channel.name}」`,
-            detail: null,
             source: "webhook",
           });
           return json({ channel: publicHookChannel(channel), token });
@@ -1283,13 +1258,7 @@ export class TgAgent implements DurableObject {
             const deleted = this.store.deleteHookChannel(channelId);
             if (!deleted) return jsonError("通道不存在", 404);
             this.store.addLog({
-              taskId: null,
-              taskName: null,
-              at: Date.now(),
-              ok: true,
-              level: "info",
               message: `已删除 Webhook 通道「${current.name}」`,
-              detail: null,
               source: "webhook",
             });
             return json({ ok: true });
@@ -1303,11 +1272,6 @@ export class TgAgent implements DurableObject {
             const updated = this.store.updateHookChannel(channelId, { tokenHash: await hashHookToken(token) });
             if (!updated) return jsonError("通道不存在", 404);
             this.store.addLog({
-              taskId: null,
-              taskName: null,
-              at: Date.now(),
-              ok: true,
-              level: "info",
               message: `已轮换 Webhook 通道「${updated.name}」的令牌`,
               detail: "旧令牌立即失效",
               source: "webhook",
@@ -1378,14 +1342,7 @@ export class TgAgent implements DurableObject {
           patch.group === undefined ? "" : `分组改为「${patch.group || "未分组"}」`,
         ].filter(Boolean);
         this.store.addLog({
-          taskId: null,
-          taskName: null,
-          at: Date.now(),
-          ok: true,
-          level: "info",
           message: `批量修改任务：${updated} 个（${bits.join("，")}）`,
-          detail: null,
-          source: "system",
         });
         return json({ ok: true, updated });
       }
@@ -1405,14 +1362,8 @@ export class TgAgent implements DurableObject {
         }
         await this.scheduleNextAlarm();
         this.store.addLog({
-          taskId: null,
-          taskName: null,
-          at: Date.now(),
-          ok: true,
-          level: "info",
           message: `批量删除任务：${deleted} 个`,
           detail: ids.length > deleted ? `另有 ${ids.length - deleted} 个已经不存在` : null,
-          source: "system",
         });
         return json({ ok: true, deleted });
       }
@@ -1425,14 +1376,7 @@ export class TgAgent implements DurableObject {
         if (to === from) return json({ ok: true, updated: 0, from, to });
         const updated = this.store.renameGroup(from, to, Date.now());
         this.store.addLog({
-          taskId: null,
-          taskName: null,
-          at: Date.now(),
-          ok: true,
-          level: "info",
           message: `分组改名：${from || "未分组"} → ${to}（${updated} 个任务）`,
-          detail: null,
-          source: "system",
         });
         return json({ ok: true, updated, from, to });
       }
@@ -1519,12 +1463,7 @@ export class TgAgent implements DurableObject {
           this.store.addLog({
             taskId: clone.task.id,
             taskName: clone.task.name,
-            at: Date.now(),
-            ok: true,
-            level: "info",
             message: `从任务 #${task.id} 复制出 #${clone.task.id}（默认停用）`,
-            detail: null,
-            source: "system",
           });
           return json({ task: redactTask(clone.task) });
         }
@@ -2021,8 +1960,6 @@ export class TgAgent implements DurableObject {
     }
     this.store.setKv(`notify:${kind}:lastFailMessage`, reason);
     this.store.addLog({
-      taskId: null,
-      taskName: null,
       at: now,
       ok: false,
       level: "warn",
@@ -2033,8 +1970,6 @@ export class TgAgent implements DurableObject {
         maxAttemptsPerDay: DIGEST_MAX_ATTEMPTS_PER_DAY,
         retryMs: DIGEST_RETRY_MS,
       }),
-      detail: null,
-      source: "system",
     });
   }
 
@@ -2287,14 +2222,9 @@ export class TgAgent implements DurableObject {
       }
       this.markDigestSent("digest", now);
       this.store.addLog({
-        taskId: null,
-        taskName: null,
         at: now,
-        ok: true,
-        level: "info",
         message: "已发送日报",
         detail: `${content.title}\n${content.text}`,
-        source: "system",
       });
     } catch (error) {
       this.noteDigestFailure("digest", now, timezone, errorMessage(error));
@@ -2406,14 +2336,9 @@ export class TgAgent implements DurableObject {
       }
       this.markDigestSent("weekly", now);
       this.store.addLog({
-        taskId: null,
-        taskName: null,
         at: now,
-        ok: true,
-        level: "info",
         message: "已发送周报",
         detail: `${content.title}\n${content.text}`,
-        source: "system",
       });
     } catch (error) {
       this.noteDigestFailure("weekly", now, tz, errorMessage(error));
@@ -2625,13 +2550,7 @@ export class TgAgent implements DurableObject {
                     );
                     recovered = true;
                     this.store.addLog({
-                      taskId: null,
-                      taskName: null,
-                      at: Date.now(),
-                      ok: true,
-                      level: "info",
                       message: "触发器轮询：重连后成功",
-                      source: "system",
                       detail: `控制会话 ${controlChat}`,
                     });
                   } catch (retryError) {
@@ -2640,13 +2559,9 @@ export class TgAgent implements DurableObject {
                 }
                 if (!recovered) {
                   this.store.addLog({
-                    taskId: null,
-                    taskName: null,
-                    at: Date.now(),
                     ok: false,
                     level: "warn",
                     message: `触发器轮询失败（控制会话 ${controlChat}）：${message}`,
-                    source: "system",
                     detail: transient ? "已自动重连重试一次，仍失败" : null,
                   });
                 }
@@ -2690,7 +2605,6 @@ export class TgAgent implements DurableObject {
                     at: now,
                     ok: false,
                     level: "warn",
-                    source: "system",
                     message: `跳过重试：${decision.detail ?? "任务未启用"}`,
                     detail: decision.detail ?? null,
                   });
@@ -2703,7 +2617,6 @@ export class TgAgent implements DurableObject {
                     at: now,
                     ok: false,
                     level: "warn",
-                    source: "system",
                     message:
                       decision.reason === "already-ran-today"
                         ? "跳过：今天已经执行过（每天类型任务一天只跑一次）"
@@ -2751,28 +2664,18 @@ export class TgAgent implements DurableObject {
                 const elapsed = Date.now() - now;
                 if (elapsed > CHAIN_RETRY_MAX_ELAPSED_MS) {
                   this.store.addLog({
-                    taskId: null,
-                    taskName: null,
-                    at: Date.now(),
-                    ok: true,
                     level: "warn",
                     message: `跳过立即重试：本轮调度已耗时 ${Math.round(elapsed / 1000)} 秒`,
                     detail: "失败任务留待 alarm 下一轮按 retry_at 重试",
-                    source: "system",
                   });
                 } else {
                   for (const id of immediateIds) {
                     if (tickDeadline - Date.now() < MIN_RPC_BUDGET_MS) break;
                     if (Date.now() - now > CHAIN_RETRY_MAX_ELAPSED_MS) {
                       this.store.addLog({
-                        taskId: null,
-                        taskName: null,
-                        at: Date.now(),
-                        ok: true,
                         level: "warn",
                         message: "跳过立即重试：本轮调度已耗时过长",
                         detail: "剩余重试留待 alarm 下一轮按 retry_at 重试",
-                        source: "system",
                       });
                       break;
                     }
@@ -2799,13 +2702,8 @@ export class TgAgent implements DurableObject {
     } catch (error) {
       if (isBudgetExhaustedError(error)) {
         this.store.addLog({
-          taskId: null,
-          taskName: null,
-          at: Date.now(),
-          ok: true,
           level: "warn",
           message: "本轮调度达到 tick 时间预算，未完成的工作留待下一轮",
-          source: "system",
           detail: logs.join("\n") || null,
         });
       } else {
@@ -2854,13 +2752,9 @@ export class TgAgent implements DurableObject {
       }
       this.store.setKv(KV_LAST_ERROR, failure);
       this.store.addLog({
-        taskId: null,
-        taskName: null,
-        at: Date.now(),
         ok: false,
         level: "error",
         message: `调度出错：${failure}`,
-        source: "system",
         detail: logs.join("\n") || null,
       });
       // 连不上 / 会话过期会导致整批任务都跑不了，单独推一条
@@ -3272,13 +3166,7 @@ export class TgAgent implements DurableObject {
     this.store.saveSettings({ adminUserId: String(meId) });
     this.store.setKv("adminId:autoFilled", "1");
     this.store.addLog({
-      taskId: null,
-      taskName: null,
-      at: Date.now(),
-      ok: true,
-      level: "info",
       message: `管理员 ID 已设为当前账号（${maskValue(meId, 3)}）`,
-      source: "system",
       detail: "只有这个账号发出的消息指令会生效；可在设置里修改。",
     });
   }
@@ -3611,7 +3499,6 @@ export class TgAgent implements DurableObject {
       );
       this.store.finalizePendingMonitorHits(monitor.id);
       this.store.addLog({
-        taskId: null,
         taskName: monitor.name,
         at: now,
         ok: false,
@@ -4003,11 +3890,7 @@ export class TgAgent implements DurableObject {
       const now = Date.now();
       this.store.touchHookChannel(channelId, now);
       this.store.addLog({
-        taskId: null,
-        taskName: null,
         at: now,
-        ok: true,
-        level: "info",
         message: `Webhook 通道「${channel.name}」测试发送成功`,
         detail: sentId ? `消息 #${sentId}` : null,
         source: "webhook",
@@ -4016,13 +3899,9 @@ export class TgAgent implements DurableObject {
     } catch (error) {
       const reason = errorMessage(error);
       this.store.addLog({
-        taskId: null,
-        taskName: null,
-        at: Date.now(),
         ok: false,
         level: "warn",
         message: `Webhook 通道「${channel.name}」测试发送失败：${reason.slice(0, 200)}`,
-        detail: null,
         source: "webhook",
       });
       return json({ error: publicError(error) }, 400);
@@ -4154,8 +4033,6 @@ export class TgAgent implements DurableObject {
     if (now - lastWarnAt <= 6 * 3600_000) return;
     this.store.setKv("trigger:ownOverflowAt", String(now));
     this.store.addLog({
-      taskId: null,
-      taskName: null,
       at: now,
       ok: false,
       level: "warn",
@@ -4163,7 +4040,6 @@ export class TgAgent implements DurableObject {
       detail: cursorAdvanced
         ? `控制会话 ${controlRef}；较早的自身消息区间已通过推进轮询游标跳过，区间内夹带的普通消息也可能被跳过。`
         : `控制会话 ${controlRef}；首次轮询基线尚未建立，或仅删除了较早登记而未推进游标。`,
-      source: "system",
     });
   }
 
@@ -4281,13 +4157,7 @@ export class TgAgent implements DurableObject {
       this.reconcilePendingOwnMessages(controlRef, []);
       // 把这件事写进日志：否则"发了配置却没反应"会让人以为是坏了
       this.store.addLog({
-        taskId: null,
-        taskName: null,
-        at: Date.now(),
-        ok: true,
-        level: "info",
         message: `触发器首次轮询：记录游标 #${highest}（之前的历史消息不处理，从现在开始监听）`,
-        source: "system",
         detail: `控制会话：${controlRef}\n如果刚刚发过配置，请再发一次。`,
       });
       const greetKey = `trigger:greeted:${controlRef}`;
@@ -4306,13 +4176,7 @@ export class TgAgent implements DurableObject {
     if (fresh.length) {
       logs.push(`本轮轮询：${fresh.length} 条新消息（cursor=${cursor} → ${highest}）`);
       this.store.addLog({
-        taskId: null,
-        taskName: null,
-        at: Date.now(),
-        ok: true,
-        level: "info",
         message: `触发器轮询：发现 ${fresh.length} 条新消息`,
-        source: "system",
         detail: fresh.map((item) => `#${item.id} ${(item.message ?? "").slice(0, 80).replace(/\n/g, " / ") || "（无文本）"}`).join("\n"),
       });
     }
@@ -4327,9 +4191,6 @@ export class TgAgent implements DurableObject {
         await this.handleTriggerMessage(client, entity, message, settings, logs);
       } catch (error) {
         this.store.addLog({
-          taskId: null,
-          taskName: null,
-          at: Date.now(),
           ok: false,
           level: "error",
           message: `处理触发消息失败：${errorMessage(error)}`,
@@ -4379,7 +4240,6 @@ export class TgAgent implements DurableObject {
         source: "trigger",
         taskId: extra?.taskId ?? null,
         taskName: extra?.taskName ?? null,
-        at: Date.now(),
         ok,
         level: ok ? "info" : "warn",
         message: summary,
@@ -4840,10 +4700,8 @@ export class TgAgent implements DurableObject {
         taskId: duplicate.id,
         taskName: duplicate.name,
         at: now,
-        ok: true,
         level: "warn",
         message: `跳过重复任务：#${duplicate.id} 已存在相同的目标/调度/动作`,
-        source: "system",
         detail: "同一条触发配置发多次、或反复点保存，都会产生重复任务；这里直接复用已有的。",
       });
       return { task: duplicate, created: false };
@@ -5042,14 +4900,12 @@ export class TgAgent implements DurableObject {
           this.dropLive(task.id);
           return {
             id: 0,
-            taskId: task.id,
-            taskName: task.name,
-            at: Date.now(),
-            ok: true,
-            level: "info",
-            message: "任务已删除，跳过执行",
-            detail: null,
-            source,
+            ...buildLogEntry({
+              taskId: task.id,
+              taskName: task.name,
+              message: "任务已删除，跳过执行",
+              source,
+            }),
           };
         }
         // 连接级失败没有进入 runSingleTask，这里补一条实时状态，前端能看到失败原因
@@ -5059,11 +4915,9 @@ export class TgAgent implements DurableObject {
         return this.store.addLog({
           taskId: task.id,
           taskName: task.name,
-          at: Date.now(),
           ok: false,
           level: "error",
           message,
-          detail: null,
           source,
         });
       });
@@ -5178,12 +5032,8 @@ export class TgAgent implements DurableObject {
     this.store.addLog({
       taskId: task.id,
       taskName: task.name,
-      at: Date.now(),
-      ok: true,
-      level: "info",
       message: `补齐目标信息：${patch.title || (patch.username ? `@${patch.username}` : patch.id)}`,
       detail: "只是记下用户名 / access_hash / 类型，方便下次直接解析；任务名不会被改动。",
-      source: "system",
     });
     return { entity, task: updated, target: patch };
   }
@@ -5198,14 +5048,7 @@ export class TgAgent implements DurableObject {
     const triggerSource: LogSource = options.manual ? "manual" : "auto";
     const skippedDeletedLog = (message = "任务已删除，跳过执行"): LogEntry => ({
       id: 0,
-      taskId: task.id,
-      taskName: task.name,
-      at: Date.now(),
-      ok: true,
-      level: "info",
-      message,
-      detail: null,
-      source: triggerSource,
+      ...buildLogEntry({ taskId: task.id, taskName: task.name, message, source: triggerSource }),
     });
     // 任务可能在等待执行期间被删除：跳过执行，不写日志（避免留下孤儿记录、run-all 不计失败）
     if (!this.store.getTask(task.id)) {
@@ -5331,7 +5174,6 @@ export class TgAgent implements DurableObject {
             this.store.addLog({
               taskId: task.id,
               taskName: `${task.name} → ${label}`,
-              at: Date.now(),
               ok: false,
               level: "warn",
               message: skippedOutcome.message,
@@ -5407,7 +5249,6 @@ export class TgAgent implements DurableObject {
           this.store.addLog({
             taskId: task.id,
             taskName: `${task.name} → ${label}`,
-            at: Date.now(),
             ok: outcome.ok,
             level: outcome.ok ? "info" : "warn",
             message: outcome.message,
@@ -5489,7 +5330,6 @@ export class TgAgent implements DurableObject {
       log = this.store.addLog({
         taskId: task.id,
         taskName: task.name,
-        at: Date.now(),
         ok: outcome.ok,
         level: outcome.ok ? "info" : "warn",
         message: logMessage,
@@ -5555,7 +5395,6 @@ export class TgAgent implements DurableObject {
         ok: false,
         level: "error",
         message: attemptNo > 1 ? `第 ${attemptNo} 次尝试失败：${message}` : message,
-        detail: null,
         source: triggerSource,
         durationMs: Date.now() - startedAt,
       });
@@ -5582,12 +5421,10 @@ export class TgAgent implements DurableObject {
       this.store.addLog({
         taskId: task.id,
         taskName: task.name,
-        at: Date.now(),
         ok: false,
         level: "error",
         message: `已自动暂停：连续失败 ${streak} 次`,
         detail: "排查后到任务详情里重新启用；可在设置里关掉失败提醒。",
-        source: "system",
       });
       await this.notifyEvent(
         client,
@@ -5957,27 +5794,15 @@ export class TgAgent implements DurableObject {
       try {
         await this.probeConnection(deadline);
         this.store.addLog({
-          taskId: null,
-          taskName: null,
-          at: Date.now(),
-          ok: true,
-          level: "info",
           message: "Telegram 连接已恢复，本轮任务留待下一轮",
           detail: `已抑制连接异常预警：${reason.slice(0, 200)}`,
-          source: "system",
         });
         return;
       } catch (probeError) {
         if (isBudgetExhaustedError(probeError)) {
           this.store.addLog({
-            taskId: null,
-            taskName: null,
-            at: Date.now(),
-            ok: true,
             level: "warn",
             message: "连接探测因时间预算不足跳过，留待下一轮",
-            detail: null,
-            source: "system",
           });
           return;
         }
@@ -6068,7 +5893,6 @@ export class TgAgent implements DurableObject {
           level: "warn",
           message: `Webhook 推送失败（${payload.kind}）：${result.error}`,
           detail: "检查地址、Token、加签密钥是否正确；钉钉的加签密钥只存服务端，留空保存表示不修改。",
-          source: "system",
         });
       }
       return { ok: result.ok, kind: payload.kind, error: result.error };
@@ -6080,8 +5904,6 @@ export class TgAgent implements DurableObject {
         ok: false,
         level: "warn",
         message: `Webhook 推送失败（${kind}）：${errorMessage(error)}`,
-        detail: null,
-        source: "system",
       });
       return { ok: false, kind, error: errorMessage(error) };
     }
@@ -6117,26 +5939,18 @@ export class TgAgent implements DurableObject {
     if (attempts >= MAX_DELETE_ATTEMPTS) {
       this.store.deleteDeletion(deletion.id);
       this.store.addLog({
-        taskId: null,
-        taskName: null,
-        at: Date.now(),
         ok: false,
         level: "error",
         message: `延迟删除放弃（已失败 ${attempts} 次）：${reason}`,
         detail,
-        source: "system",
       });
       return;
     }
     this.store.addLog({
-      taskId: null,
-      taskName: null,
-      at: Date.now(),
       ok: false,
       level: "warn",
       message: `延迟删除失败（第 ${attempts} 次，1 小时后重试）：${reason}`,
       detail,
-      source: "system",
     });
   }
 

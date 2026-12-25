@@ -14,6 +14,8 @@ import type {
   Task,
   TaskInput,
 } from "./types";
+import type { LogInput } from "./log";
+import { buildLogEntry } from "./log";
 import { DEFAULT_SETTINGS } from "./types";
 import { taskFingerprint } from "./task";
 import { legacyPolicy, normalizeRetryPolicy } from "./flow";
@@ -1200,7 +1202,8 @@ export class Store {
   }
 
   // ---------- logs ----------
-  addLog(entry: Omit<LogEntry, "id">): LogEntry {
+  addLog(input: LogInput): LogEntry {
+    const entry = buildLogEntry(input);
     this.sql.exec(
       "INSERT INTO logs (task_id, task_name, at, ok, level, message, detail, source, duration_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
       entry.taskId,

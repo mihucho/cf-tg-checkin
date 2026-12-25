@@ -4,7 +4,8 @@
  * 纯函数集中在这里，便于单测；SQL 读写全部在 `Store`（db.ts）里，
  * 路由编排与 Telegram 发送在 `agent.ts` 的 tick / fetch 里。
  */
-import type { LogEntry, Target } from "./types";
+import type { Target } from "./types";
+import type { LogInput } from "./log";
 import { localDayStart } from "./schedule/time";
 import { redactTarget } from "./settings";
 import { MIN_RPC_BUDGET_MS, isBudgetExhaustedError, isRpcTimeoutError } from "./telegram/deadline";
@@ -472,8 +473,6 @@ export function registerHookFailure(
     }
     deps.store.markHookFailed(item.id, attempts, message.slice(0, 500));
     deps.store.addLog({
-      taskId: null,
-      taskName: null,
       at: now,
       ok: false,
       level: "error",
@@ -485,8 +484,6 @@ export function registerHookFailure(
   }
   deps.store.markHookFailed(item.id, attempts, message.slice(0, 500));
   deps.store.addLog({
-    taskId: null,
-    taskName: null,
     at: now,
     ok: false,
     level: "error",
@@ -534,11 +531,8 @@ export async function consumeHookQueue(
     if (!channel.enabled) {
       deps.store.markHookFailed(item.id, item.attempts + 1, "通道已停用");
       deps.store.addLog({
-        taskId: null,
-        taskName: null,
         at: deps.now(),
         ok: false,
-        level: "warn",
         message: `Webhook 通道「${channel.name}」投递跳过：通道已停用`,
         detail: `投递 #${item.id}`,
         source: "webhook",
@@ -550,8 +544,6 @@ export async function consumeHookQueue(
     if (!text.trim()) {
       deps.store.markHookFailed(item.id, item.attempts + 1, "消息内容为空");
       deps.store.addLog({
-        taskId: null,
-        taskName: null,
         at: deps.now(),
         ok: false,
         level: "error",
@@ -568,11 +560,7 @@ export async function consumeHookQueue(
       const now = deps.now();
       deps.store.markHookSent(item.id, now);
       deps.store.addLog({
-        taskId: null,
-        taskName: null,
         at: now,
-        ok: true,
-        level: "info",
         message: `Webhook 通道「${channel.name}」已发送`,
         detail: `投递 #${item.id}${messageId ? `，消息 #${messageId}` : ""}`,
         source: "webhook",
@@ -609,7 +597,7 @@ export interface HookQueueStoreLike {
   markHookSent(id: number, at: number): void;
   markHookRetry(id: number, attempts: number, nextAttemptAt: number, error: string): void;
   markHookFailed(id: number, attempts: number, error: string): void;
-  addLog(entry: Omit<LogEntry, "id">): unknown;
+  addLog(entry: LogInput): unknown;
 }
 
 export interface ChannelRateState {

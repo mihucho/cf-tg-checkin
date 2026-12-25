@@ -16,6 +16,8 @@ import {
   isRpcTimeoutError,
 } from "../backend/telegram/deadline.ts";
 import { resolveEntity } from "../backend/telegram/executor.ts";
+import type { LogInput } from "../backend/log.ts";
+import { buildLogEntry } from "../backend/log.ts";
 import type { LogEntry } from "../backend/types.ts";
 
 const NOW = Date.UTC(2026, 0, 1, 12, 0, 0);
@@ -79,9 +81,10 @@ class FakeStore implements HookQueueStoreLike {
     if (item) this.items.set(id, { ...item, status: "failed", attempts, error });
   }
 
-  addLog(entry: Omit<LogEntry, "id">): LogEntry {
-    this.logs.push(entry);
-    return { id: this.logs.length, ...entry };
+  addLog(entry: LogInput): LogEntry {
+    const normalized = buildLogEntry(entry, NOW);
+    this.logs.push(normalized);
+    return { id: this.logs.length, ...normalized };
   }
 }
 

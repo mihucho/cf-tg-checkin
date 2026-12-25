@@ -31,6 +31,7 @@ import "./hook-ui.test.ts";
 import "./hook-flow.test.ts";
 import "./deadline.test.ts";
 import "./execution-log.test.ts";
+import "./log-writer.test.ts";
 import "./metrics.test.ts";
 import "./metric-orchestration.test.ts";
 import "./extract-editor.test.ts";

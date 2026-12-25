@@ -14,6 +14,7 @@
  *  - FloodWait 整轮跳过并写 `backoff_until`。
  */
 import type { LogEntry, Target } from "./types";
+import type { LogInput } from "./log";
 import { redactTarget } from "./settings";
 import { localParts } from "./schedule/time";
 import {
@@ -700,7 +701,7 @@ export interface MonitorStoreLike {
   finalizePendingMonitorHits?(monitorId: number): number;
   getMonitorCooldownUntil?(): number | null;
   setMonitorCooldown?(until: number): void;
-  addLog(entry: Omit<LogEntry, "id">): LogEntry;
+  addLog(entry: LogInput): LogEntry;
 }
 
 export interface MonitorNotifyPayload {
@@ -773,7 +774,6 @@ function addLog(
   detail?: string | null,
 ): void {
   deps.store.addLog({
-    taskId: null,
     taskName: monitor.name,
     at,
     ok,
