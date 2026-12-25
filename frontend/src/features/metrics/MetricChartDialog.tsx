@@ -122,7 +122,7 @@ function MetricChartView({ card }: { card: MetricOverviewCard }) {
   const [groups, setGroups] = useState<MetricGroup[] | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  const [mode, setMode] = useState<TaskMetricSeriesMode>("raw");
+  const [mode, setMode] = useState<TaskMetricSeriesMode>("cumulative");
 
   useEffect(() => {
     let cancelled = false;

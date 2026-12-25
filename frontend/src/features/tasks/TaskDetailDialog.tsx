@@ -64,7 +64,7 @@ function TaskDetailDialog({ task }: { task: Task }) {
   const [runs, setRuns] = useState<LogEntry[]>([]);
   const [metricGroups, setMetricGroups] = useState<MetricGroup[]>([]);
   const [selectedMetricKey, setSelectedMetricKey] = useState("");
-  const [metricMode, setMetricMode] = useState<TaskMetricSeriesMode>("raw");
+  const [metricMode, setMetricMode] = useState<TaskMetricSeriesMode>("cumulative");
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -158,10 +158,7 @@ function TaskDetailDialog({ task }: { task: Task }) {
                     role="tablist"
                     ariaLabel="指标图表切换"
                     items={numericSeries.map((series) => {
-                      const display =
-                        series.key === activeSeries.key
-                          ? applyMetricSeriesMode(series, metricMode)
-                          : series;
+                      const display = applyMetricSeriesMode(series, metricMode);
                       return {
                         key: series.key,
                         label: (
@@ -182,7 +179,6 @@ function TaskDetailDialog({ task }: { task: Task }) {
                     })}
                     onChange={(key) => {
                       setSelectedMetricKey(key);
-                      setMetricMode("raw");
                     }}
                   />
                   {activeSeries.aggregate === "sum" ? (

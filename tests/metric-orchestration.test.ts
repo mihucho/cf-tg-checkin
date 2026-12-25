@@ -392,9 +392,17 @@ test("阈值依据：当日累计跨多次提取与跨本地日分别判定，�
   const t2 = Date.UTC(2026, 9, 24, 15, 30);
   const first = await runAt("积分：60", t1);
   assert.equal(first.alerts.length, 0);
+  assert.ok(
+    first.logLines.some((line) => line.includes("「积分」= 60 分（累计，本次 +60 分")),
+    "累计求和规则日志默认展示累计总额与本次增量",
+  );
   const second = await runAt("积分：50", t2);
   assert.equal(second.alerts.length, 1);
   assert.equal(second.alerts[0].type, "metric_threshold");
+  assert.ok(
+    second.logLines.some((line) => line.includes("「积分」= 110 分（累计，本次 +50 分")),
+    "第二次提取日志显示累计 110 分",
+  );
   assert.match(notifications.at(-1)?.text ?? "", /当日累计：110 分（高于上限 100 分），累计总数：110 分/);
 
   // 跨本地日：UTC 16:30 = 北京时间次日 00:30，累计从 20 重新开始，不应触发

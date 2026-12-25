@@ -585,6 +585,12 @@ export interface MetricOverviewGroup {
   dayReferenceValueNum: number | null;
   /** latest.at - 7d 及以前最近一个点的 value_num（无点或非数字为 null） */
   weekReferenceValueNum: number | null;
+  /** 截至 latest.at 的数值点求和（累计求和规则的累计总数） */
+  cumulativeSum: number;
+  /** 截至 latest.at - 24h 的数值点求和（累计求和规则较昨日增量用） */
+  dayReferenceSum: number;
+  /** 截至 latest.at - 7d 的数值点求和（累计求和规则较上周增量用） */
+  weekReferenceSum: number;
 }
 
 export class Store {
@@ -1824,6 +1830,9 @@ export class Store {
       rule_id: string;
       day_value_num: number | null;
       week_value_num: number | null;
+      cumulative_sum: number | null;
+      day_sum: number | null;
+      week_sum: number | null;
     }>(
       `WITH latest AS (
          SELECT task_id, target_key, rule_id, at FROM (
@@ -1843,17 +1852,40 @@ export class Store {
          (SELECT m.value_num FROM metrics m
           WHERE m.task_id = l.task_id AND m.target_key = l.target_key AND m.rule_id = l.rule_id
             AND m.at <= l.at - ?
-          ORDER BY m.at DESC, m.id DESC LIMIT 1) AS week_value_num
+          ORDER BY m.at DESC, m.id DESC LIMIT 1) AS week_value_num,
+         (SELECT COALESCE(SUM(m.value_num), 0) FROM metrics m
+          WHERE m.task_id = l.task_id AND m.target_key = l.target_key AND m.rule_id = l.rule_id
+            AND m.value_num IS NOT NULL AND m.at <= l.at) AS cumulative_sum,
+         (SELECT COALESCE(SUM(m.value_num), 0) FROM metrics m
+          WHERE m.task_id = l.task_id AND m.target_key = l.target_key AND m.rule_id = l.rule_id
+            AND m.value_num IS NOT NULL AND m.at <= l.at - ?) AS day_sum,
+         (SELECT COALESCE(SUM(m.value_num), 0) FROM metrics m
+          WHERE m.task_id = l.task_id AND m.target_key = l.target_key AND m.rule_id = l.rule_id
+            AND m.value_num IS NOT NULL AND m.at <= l.at - ?) AS week_sum
        FROM latest l
        ORDER BY l.task_id ASC, l.rule_id ASC, l.target_key ASC`,
       DAY_MS,
       WEEK_MS,
+      DAY_MS,
+      WEEK_MS,
     );
-    const refs = new Map<string, { day: number | null; week: number | null }>();
+    const refs = new Map<
+      string,
+      {
+        day: number | null;
+        week: number | null;
+        cumulative: number;
+        daySum: number;
+        weekSum: number;
+      }
+    >();
     for (const row of refRows) {
       refs.set(metricGroupKey(row.task_id, row.target_key, row.rule_id), {
         day: row.day_value_num === null || row.day_value_num === undefined ? null : Number(row.day_value_num),
         week: row.week_value_num === null || row.week_value_num === undefined ? null : Number(row.week_value_num),
+        cumulative: Number(row.cumulative_sum ?? 0),
+        daySum: Number(row.day_sum ?? 0),
+        weekSum: Number(row.week_sum ?? 0),
       });
     }
     const groups = new Map<string, MetricOverviewGroup>();
@@ -1875,6 +1907,9 @@ export class Store {
         recent: [point],
         dayReferenceValueNum: ref?.day ?? null,
         weekReferenceValueNum: ref?.week ?? null,
+        cumulativeSum: ref?.cumulative ?? 0,
+        dayReferenceSum: ref?.daySum ?? 0,
+        weekReferenceSum: ref?.weekSum ?? 0,
       });
     }
     return [...groups.values()];

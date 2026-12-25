@@ -5649,15 +5649,49 @@ export class TgAgent implements DurableObject {
       const rule = task.extractRules?.find((item) => item.id === group.ruleId);
       if (!rule) continue;
       const latest = group.latest;
-      const series = group.recent.map((point) => ({
-        at: point.at,
-        valueNum: point.valueNum,
-        valueText: point.valueText,
-      }));
+      const isSum = rule.kind === "number" && rule.aggregate === "sum";
       const deltaFrom = (previous: number | null): number | null => {
         if (latest.valueNum === null || previous === null) return null;
         return roundMetric(latest.valueNum - previous);
       };
+      let series = group.recent.map((point) => ({
+        at: point.at,
+        valueNum: point.valueNum,
+        valueText: point.valueText,
+      }));
+      let latestValue = {
+        valueNum: latest.valueNum,
+        valueText: latest.valueText,
+        raw: latest.raw,
+        at: latest.at,
+      };
+      let dayChange = deltaFrom(group.dayReferenceValueNum);
+      let weekChange = deltaFrom(group.weekReferenceValueNum);
+      if (isSum) {
+        // 累计求和规则默认展示累计总数：卡片主值、趋势线与较昨日/较上周都按累计口径
+        const cumulative = roundMetric(group.cumulativeSum);
+        const recentSum = roundMetric(
+          group.recent.reduce((sum, point) => sum + (point.valueNum ?? 0), 0),
+        );
+        let running = roundMetric(cumulative - recentSum);
+        series = group.recent.map((point) => {
+          if (point.valueNum !== null) running = roundMetric(running + point.valueNum);
+          return {
+            at: point.at,
+            valueNum: point.valueNum === null ? null : running,
+            valueText: point.valueText,
+          };
+        });
+        latestValue = { valueNum: cumulative, valueText: null, raw: null, at: latest.at };
+        dayChange =
+          group.dayReferenceValueNum === null
+            ? null
+            : roundMetric(cumulative - group.dayReferenceSum);
+        weekChange =
+          group.weekReferenceValueNum === null
+            ? null
+            : roundMetric(cumulative - group.weekReferenceSum);
+      }
       cards.push({
         taskId: task.id,
         taskName: task.name,
@@ -5666,16 +5700,11 @@ export class TgAgent implements DurableObject {
         ruleId: rule.id,
         ruleName: rule.name,
         kind: rule.kind,
-        aggregate: rule.kind === "number" && rule.aggregate === "sum" ? ("sum" as const) : ("total" as const),
+        aggregate: isSum ? ("sum" as const) : ("total" as const),
         ...(rule.unit ? { unit: rule.unit } : {}),
-        latest: {
-          valueNum: latest.valueNum,
-          valueText: latest.valueText,
-          raw: latest.raw,
-          at: latest.at,
-        },
-        dayChange: deltaFrom(group.dayReferenceValueNum),
-        weekChange: deltaFrom(group.weekReferenceValueNum),
+        latest: latestValue,
+        dayChange,
+        weekChange,
         series,
       });
     }

@@ -1079,9 +1079,29 @@ export async function processTaskMetrics(
       summary.stored.push(point);
       summary.matched += 1;
       const stepSuffix = value.stepIndex !== null ? `，步骤 ${value.stepIndex + 1}` : "";
-      summary.logLines.push(
-        `· ${prefix}「${rule.name}」= ${formatMetricValue(rule, point)}（匹配「${value.matchedText}」${stepSuffix}）`,
-      );
+      const cumulativeTotal =
+        rule.kind === "number" && rule.aggregate === "sum" && value.valueNum !== null
+          ? roundMetric(
+              deps.store.sumMetricValues(
+                task.id,
+                item.targetKey,
+                rule.id,
+                0,
+                Number.MAX_SAFE_INTEGER,
+              ),
+            )
+          : null;
+      if (cumulativeTotal !== null && value.valueNum !== null) {
+        const unitSuffix = rule.unit ? ` ${rule.unit}` : "";
+        const singleText = `${value.valueNum >= 0 ? "+" : ""}${roundMetric(value.valueNum)}${unitSuffix}`;
+        summary.logLines.push(
+          `· ${prefix}「${rule.name}」= ${formatMetricValue(rule, { valueNum: cumulativeTotal, valueText: null })}（累计，本次 ${singleText}；匹配「${value.matchedText}」${stepSuffix}）`,
+        );
+      } else {
+        summary.logLines.push(
+          `· ${prefix}「${rule.name}」= ${formatMetricValue(rule, point)}（匹配「${value.matchedText}」${stepSuffix}）`,
+        );
+      }
       if (!rule.alert) continue;
 
       const thresholdBasis =
@@ -1136,13 +1156,15 @@ export async function processTaskMetrics(
           todaySum =
             at >= dayStart && at < dayEnd ? roundMetric(summed) : roundMetric(summed + value.valueNum);
         }
-        const lifetimeSum = deps.store.sumMetricValues(
-          task.id,
-          item.targetKey,
-          rule.id,
-          0,
-          Number.MAX_SAFE_INTEGER,
-        );
+        const lifetimeSum =
+          cumulativeTotal ??
+          deps.store.sumMetricValues(
+            task.id,
+            item.targetKey,
+            rule.id,
+            0,
+            Number.MAX_SAFE_INTEGER,
+          );
         totalText = formatMetricValue(rule, { valueNum: roundMetric(lifetimeSum), valueText: null });
         todayText = formatMetricValue(rule, { valueNum: todaySum, valueText: null });
       }

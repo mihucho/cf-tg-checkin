@@ -112,6 +112,7 @@ test("任务详情指标图：纯文本指标不显示图表，详情用统一 S
   assert.match(detail, /task-metric-tab-value/);
   assert.match(detail, /task-text-metrics/);
   assert.match(detail, /TaskMetricsChart series=\{activeSeries\}/);
+  assert.match(detail, /useState<TaskMetricSeriesMode>\("cumulative"\)/, "累计求和默认展示累计值");
   assert.match(chart, /series: TaskMetricSeries/);
   assert.match(chart, /metric-chart-scroll/);
   assert.match(chart, /metric-chart-tooltip/);

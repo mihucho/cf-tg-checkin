@@ -318,7 +318,12 @@ test("指标 API：metrics 与 metrics/overview 返回统计方式 aggregate（�
   const overviewRes = await agent.fetch(new Request("http://do/metrics/overview"));
   assert.equal(overviewRes.status, 200);
   const overviewBody = (await overviewRes.json()) as {
-    cards: Array<{ ruleId: string; aggregate: "total" | "sum" }>;
+    cards: Array<{
+      ruleId: string;
+      aggregate: "total" | "sum";
+      latest: { valueNum: number | null };
+      series: Array<{ valueNum: number | null }>;
+    }>;
   };
   const cardByRule = Object.fromEntries(
     overviewBody.cards
@@ -328,4 +333,69 @@ test("指标 API：metrics 与 metrics/overview 返回统计方式 aggregate（�
   assert.equal(cardByRule.r_total, "total");
   assert.equal(cardByRule.r_sum, "sum");
   assert.equal(cardByRule.r_level, "total");
+  const sumCard = overviewBody.cards.find((card) => card.ruleId === "r_sum");
+  assert.ok(sumCard);
+  assert.equal(sumCard.latest.valueNum, 30, "累计求和卡片主值展示累计总数");
+  assert.deepEqual(
+    sumCard.series.map((point) => point.valueNum),
+    [10, 30],
+    "累计求和卡片趋势线按累计口径",
+  );
+});
+
+test("指标概览：累计求和规则较昨日/较上周按累计差值计算", async () => {
+  const storage = new CountingSqlStorage();
+  const store = new Store(storage as never);
+  const now = 1_800_000_000_000;
+  const sumRule: ExtractRule = {
+    id: "r_sum",
+    name: "签到奖励",
+    kind: "number",
+    pattern: "(\\d+)",
+    aggregate: "sum",
+  };
+  const task = store.createTask(
+    normalizeTaskInput(makeTaskInput("累计任务", [sumRule])),
+    now,
+    now - DAY,
+  );
+  const insert = (at: number, valueNum: number) =>
+    store.insertMetric({
+      taskId: task.id,
+      targetKey: "a_bot#",
+      ruleId: sumRule.id,
+      ruleName: sumRule.name,
+      valueNum,
+      valueText: null,
+      raw: String(valueNum),
+      at,
+      logId: null,
+    });
+  insert(now - 2 * DAY, 5);
+  insert(now - DAY - 1000, 3);
+  insert(now - 1000, 7);
+
+  const ctx = {
+    storage: {
+      sql: storage,
+      getAlarm: async () => null,
+      setAlarm: async () => undefined,
+      deleteAlarm: async () => undefined,
+    },
+  };
+  const agent = new TgAgent(ctx as never, {} as never);
+  const res = await agent.fetch(new Request("http://do/metrics/overview"));
+  const body = (await res.json()) as {
+    cards: Array<{
+      ruleId: string;
+      latest: { valueNum: number | null };
+      dayChange: number | null;
+      weekChange: number | null;
+    }>;
+  };
+  const card = body.cards.find((item) => item.ruleId === sumRule.id);
+  assert.ok(card);
+  assert.equal(card.latest.valueNum, 15, "累计总数 = 5 + 3 + 7");
+  assert.equal(card.dayChange, 7, "较昨日 = 24 小时内的新增 7");
+  assert.equal(card.weekChange, null, "无 7 天前参考点时不给较上周");
 });

@@ -385,6 +385,7 @@ JSON 字段：`{ "title"?: string, "body"?: string, "url"?: string }`。
 任务执行完成后，服务端按 `extractRules` 在本次所有回复全文（`ExecuteOutcome.replies[]`）中**从后往前**
 找第一处命中，捕获组 1 为值；数字规则去掉千分位并支持小数/负数。提取过程与结果（命中片段、提取值、失败原因、
 告警触发与通知状态）并入本次任务执行日志的 `detail`（`▶ 数据提取` 段，多目标带目标前缀），不单独写系统日志；
+累计求和（`sum`）规则默认展示累计总数并注明本次增量；`total` / 文本规则保持单次值；
 提取失败不影响任务成败。
 指标按 `(taskId, targetKey, ruleId)` 记录，多目标任务按目标身份 key 分别记录，原始点保留 400 天，
 tick 每轮分批清理（单批 ≤200 行）；删除任务时级联删除其指标。
@@ -393,7 +394,7 @@ tick 每轮分批清理（单批 ≤200 行）；删除任务时级联删除其�
 | --- | --- | --- | --- |
 | POST | `/api/extract/test` | `{ pattern, kind: "number" \| "text", input }`（`input` 截断 4000 字符） | `{ ok, matched, raw, valueNum, valueText, error, elapsedMs, truncated }`；正则不合法/高危结构返回 400 `{ error }` |
 | GET | `/api/metrics?taskId=&targetKey=&ruleId=&days=30` | `days` 1–365，默认 30 | `{ taskId, targetKey, ruleId, days, groups: [{ taskId, taskName, targetKey, targetLabel, ruleId, ruleName, kind, aggregate, unit, series, latest, dayChange, weekChange }], series, latest, dayChange, weekChange }`；`aggregate` 为统计方式（`total` 取最新值 / `sum` 累计求和，文本与老数据默认 `total`）；按目标 + 规则分组，`latest/dayChange/weekChange` 仅在只有一个分组时有值；返回区间内全部数据点，不受 5000 点上限截断 |
-| GET | `/api/metrics/overview` | – | `{ cards: MetricOverviewCard[] }`（服务端聚合：名称、当前值、`aggregate` 统计方式、较昨日/较上周变化、迷你趋势序列）；`/api/state` 的 `metrics` 字段也提供同一份数据 |
+| GET | `/api/metrics/overview` | – | `{ cards: MetricOverviewCard[] }`（服务端聚合：名称、当前值、`aggregate` 统计方式、较昨日/较上周变化、迷你趋势序列）；累计求和（`sum`）规则的 `latest` / `series` 默认返回累计口径（全部保留点累计总数；趋势线截至最新点的累计），`dayChange` / `weekChange` 为累计差值（24 小时 / 7 天内新增，无参考点时为 null）；`/api/state` 的 `metrics` 字段也提供同一份数据 |
 
 正则校验（保存任务与试算共用）：pattern ≤200 字符、可编译、必须包含至少一个捕获组（捕获组 1 为值，非捕获组 / 环视 / 转义括号不计入）、不允许换行/控制字符；拒绝反向引用（`\1`、`\k<...>`）、嵌套量词与重复的交替分组（如 `(a+)+`、`(a*)*`、`(a|aa)+`、`(a+){1,20}`、`((a|aa))+`）以及相邻重叠的无限量词（如 `a*a*`、`.*.*`，含被零宽结构 / 空分组 / 可空分组隔开，且会传播可空分组内部的无限量词）。`POST /api/extract/test` 的 `kind` 默认 `number`。
 
