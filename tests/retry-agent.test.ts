@@ -1025,7 +1025,11 @@ test("重试编排：自动重试只在最终结果提取指标，不重复累�
       );
       await post(env.agent, "/tick");
       assert.equal(env.client.sends.length, 2, "退避 0 应同轮重试一次");
-      return { store: env.store, task, sends: env.client.sends.length };
+      const liveRes = await env.agent.fetch(new Request(`http://do/tasks/${task.id}/live`));
+      const live = (await liveRes.json()) as {
+        events?: Array<{ level?: string; message?: string }>;
+      };
+      return { store: env.store, task, sends: env.client.sends.length, live };
     } finally {
       env.dispose();
     }
@@ -1047,6 +1051,17 @@ test("重试编排：自动重试只在最终结果提取指标，不重复累�
     successLogs.some((log) => log.source === "system" && /指标|提取/.test(log.message)),
     false,
     "不再单独写提取/告警系统日志",
+  );
+  const lastTask = successEnv.store.getTask(successEnv.task.id)!;
+  assert.match(lastTask.lastDetail ?? "", /▶ 数据提取/, "任务卡片的本次步骤日志包含数据提取");
+  assert.match(lastTask.lastDetail ?? "", /「积分」= 20 分/);
+  const liveEvents = successEnv.live.events ?? [];
+  assert.ok(
+    liveEvents.some((event) => event.message === "▶ 数据提取"),
+    "执行弹窗的实时日志包含数据提取",
+  );
+  assert.ok(
+    liveEvents.some((event) => event.message?.includes("「积分」= 20 分") && event.level === "info"),
   );
 
   const failEnv = await runScenario("当前积分：20");

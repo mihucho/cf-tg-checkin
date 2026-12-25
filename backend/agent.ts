@@ -5484,15 +5484,6 @@ export class TgAgent implements DurableObject {
       const terminalNow = Date.now();
       if (outcome.ok) this.store.clearRetryAll(task.id, terminalNow);
       else if (!isManual) this.store.clearRetryPending(task.id, terminalNow);
-      // 回复已经作为「收到机器人回复 #id：…」记在 detail 里了，这里不要再追加一遍
-      this.store.recordRun(
-        task.id,
-        outcome.ok ? "ok" : "fail",
-        outcome.message,
-        outcome.detail || null,
-        terminalNow,
-        options.manual ? "manual" : "auto",
-      );
       const logMessage =
         attemptNo > 1 ? `第 ${attemptNo} 次尝试${outcome.ok ? "成功" : "失败"}：${outcome.message}` : outcome.message;
       log = this.store.addLog({
@@ -5506,18 +5497,34 @@ export class TgAgent implements DurableObject {
         source: triggerSource,
         durationMs: Date.now() - startedAt,
       });
-      // 数据提取失败不影响任务成败：过程与结果并入本条执行日志，不单独写系统日志
+      // 数据提取失败不影响任务成败：过程与结果并入本条执行日志，并实时推给执行弹窗
       let extractionLines: string[] = [];
       try {
         extractionLines = await this.processExtractedMetrics(client, task, outcomes, log?.id ?? null, options.deadline);
       } catch (error) {
         extractionLines = [`! 数据提取异常：${errorMessage(error)}`];
       }
+      if (extractionLines.length) {
+        this.appendLive(task.id, "info", "▶ 数据提取");
+        for (const line of extractionLines) {
+          this.appendLive(task.id, line.startsWith("!") ? "warn" : "info", line.replace(/^[·!✗]\s*/, ""));
+        }
+      }
       if (log && extractionLines.length) {
         const section = `▶ 数据提取\n${extractionLines.join("\n")}`;
         log.detail = log.detail ? `${log.detail}\n\n${section}` : section;
         this.store.updateLogDetail(log.id, log.detail);
       }
+      // 回复已经作为「收到机器人回复 #id：…」记在 detail 里了，这里不要再追加一遍
+      // recordRun 放在数据提取之后，任务卡片的「本次步骤日志」才能带上提取结果
+      this.store.recordRun(
+        task.id,
+        outcome.ok ? "ok" : "fail",
+        outcome.message,
+        log?.detail ?? (outcome.detail || null),
+        terminalNow,
+        options.manual ? "manual" : "auto",
+      );
     } catch (error) {
       if (!this.store.getTask(task.id)) {
         this.dropLive(task.id);
