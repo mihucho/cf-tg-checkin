@@ -38,96 +38,18 @@ push 后 `.github/workflows/release.yml` 会自动：跑检查 →（只有 `ver
 
 ## [Unreleased]
 
-- 累计求和规则的展示默认改为累计口径：数据提取日志显示累计总数并注明本次增量（如 `「签到奖励」= 5（累计，本次 +1；…）`）；任务详情指标图表与指标详情弹窗默认选中「累计值」；`/api/metrics/overview` 与任务卡片主值返回累计总数，趋势线按累计口径，较昨日 / 较上周按累计差值（24 小时 / 7 天内新增）计算；取最新值规则与文本规则不变。
-- 统一日志写入入口：新增 `backend/log.ts` 的 `LogInput` / `buildLogEntry`，`Store.addLog` 成为唯一落库入口并补齐默认字段（`taskId` / `taskName` 为 null、`source` 为 `system`、`at` 为当前时间、`ok` 默认 true、`level` 默认 `info`/`warn`、`detail` 为 null）；Agent、Webhook 网关、关键词监控与未落库的合成日志（已删除任务跳过）全部改用统一构造，各调用方只写关心字段。
-- 数据提取日志同步展示到任务卡「本次步骤日志」与执行弹窗的实时日志：`recordRun` 在提取完成后写入 `lastDetail`，提取行在任务结束前通过实时事件推送（`!` 行按 warn 展示）；执行日志、任务详情最近运行、任务卡片与执行弹窗四处一致。
-- 数据提取过程与结果并入任务执行日志：每次任务执行后，在对应执行日志的 `detail` 末尾追加 `▶ 数据提取` 段，逐条记录规则命中片段与提取值（含来源步骤）、提取失败原因与检查的回复条数、告警触发摘要与通知状态（已通知 / 未通知）；多目标按目标前缀区分；不再单独写入 `指标提取失败` / `指标阈值告警` / `指标变化告警` 系统日志，日报的告警次数改为统计执行日志中的已通知告警行（兼容旧系统日志）。
-- 连接 Telegram 异常改为先重试再预警：新建连接遇到连接层错误（非会话/鉴权错误）自动重试最多 2 次（退避 500ms / 1000ms，受 deadline 约束），重试耗尽才记录 `KV_LAST_ERROR`；连接异常预警发送前先做一次重连探测，恢复则只记恢复日志、不发预警并把任务留待下一轮，仍失败才用最终失败原因发送预警；`session_expired` 类错误不重试，维持立即预警。
-- 累计求和规则的指标通知补充「累计总数」与「今日新增」：日报显示 ``每日签到（#18）· 积分： 320 分 `+15` ``，周报显示 ``每日签到（#18）· 积分： 320 分 本周 +120 分 今日 `+15`（上周 90 分，+30 分）``（无上周数据时省略括号；今日新增为 0 写 `+0`，为负写 `-5`；钉钉用加粗，企微 / 飞书 / Bark / Server酱 / PushPlus 用行内代码，Telegram 与通用 JSON 纯文本去掉反引号）；指标变化 / 阈值告警的 rows / bullets 与摘要同步附带累计总数和今日新增（`thresholdBasis: "day"` 时当日累计与今日新增同值，不重复列两行）；累计数据通过 Store 按组 SQL 聚合，日报/周报不因点数截断少算；取最新值与文本规则不变。
-- 停用 / 已删除任务不再发送普通通知：成功率告警跳过停用或已删除任务；`notifyEvent` 对携带停用或已删除 `task` 的普通事件统一跳过，保留 `auto_paused` 自动暂停告知；日报 / 周报 / 监控等无 task 通知不受影响。
-- 数据提取规则新增「统计方式」（`aggregate`: `total` / `sum`，默认 `total`）：`total`（取最新值）表示每次提取当前总量（如「目前剩余 1 次机会」），日报 / 周报沿用最新值比较；`sum`（累计求和）表示每次提取本次新增量（如「签到成功！+1 积分」），日报显示「今日累计」、周报显示「本周累计」并按「任务 + 目标 + 规则」对区间内数值点求和，与上周求和结果对比（无上周数据时只显示本周累计）；周报「涉及 N 条规则」仍按 `taskId + ruleId` 去重；文本规则忽略该字段；老数据无 `aggregate` 等同 `total`；`aggregate` 作为不写入指令 DSL 的附属配置随 JSON 导入 / 导出与模板携带；指标告警默认按单次提取值判定（阈值可通过 `thresholdBasis` 改为按当日累计）；任务编辑器数字规则新增「统计方式」双卡片单选（取最新值 / 累计求和）。幂等修正：自动重试的中间失败不再写入指标，只在最终结果（成功或最终失败）提取一次，避免重试成功后重复累计。5000 点上限修复：日报 / 周报改用 SQL 分组聚合与区间计数，取最新值仍取区间最后一条、求和覆盖完整区间，不再因 `listMetrics` 5000 点截断而少算。展示口径统一：`/api/metrics` 与 `/api/metrics/overview` 返回 `aggregate`，任务卡片累计求和规则显示「累计」标记，任务详情指标标签显示统计方式，累计求和规则支持「单次值 / 累计值」切换（默认单次值，累计值为当前查询区间内从第一个点起的运行累计），图表 aria 标签同步口径。阈值告警新增「阈值依据」（`thresholdBasis`: `single` / `day`，默认 `single`）：仅累计求和数字规则可选「当日累计」，按 `Settings.timezone` 当前统计日的任务+目标+规则累计值（含本次）与上下限比较，告警正文与日志写明「当日累计」或「本次提取」；变化告警仍按单次提取值判定；老数据、取最新值规则与文本规则默认 `single`；界面在「提取后通知」内提供选择并提示变化告警口径。
-- 完善系统通知的事件内容：统一生成 `{ title, text, card, tone }`，事件目录定义语气级别（`danger` / `warning` / `success` / `info`）。钉钉使用 `###` 标题 + 加粗摘要 + 列表 + 引用块；企业微信按语气用 `<font color>` 着色、`•` 模拟列表并限制 4096 字节；飞书按 tone 选卡片头颜色（红 / 橙 / 绿 / 蓝）并渲染两列字段、明细、引用与备注；Telegram 私聊使用纯文本版式（`•` 明细、`┃` 引用、末尾时间）；通用 Webhook JSON 保留既有字段并新增 `event` / `tone` / 结构化 `card`；用户文本做最小 Markdown 转义与换行收敛；测试通知精简为标题 / 摘要 / 引用示例 / 说明 / 备注结构（不含配置诊断与假字段）。时间只在每条通知中出现一次，正文总长超过 1500 字时截断。执行失败补充失败目标、原因、机器人回复、连续失败次数、下次执行时间与是否自动重试后仍失败；执行成功 / 恢复、自动暂停、会话过期 / 连接异常、存储告警、成功率告警、指标变化 / 阈值告警、监控命中均补齐影响范围、结果与后续动作等上下文。
-- 日报 / 周报新增指标与监控摘要：日报列出当天指标提取条数、涉及规则的最新值与指标告警次数，以及监控命中 / 已转发 / 未转发待核对数和命中最多的 2 个监控；周报列出本周有指标记录的任务 / 规则最新值与上周对比（能算就算），以及本周监控命中 / 转发总数、命中最多的 3 个监控与上周对比；无数据时对应段落省略。
-- 新增通知渠道 **Bark**（iOS 推送）、**Server酱**（SCT SendKey 与 sctp 前缀 Server酱³）、**PushPlus**：复用现有 `notifyWebhookKind` / `notifyWebhookToken` / `notifyWebhookSecret` 设置，不新增配置项；Bark 发送 `POST {server}/push` JSON（device_key / title / body / markdown / group / level，支持裸 key、完整推送地址与自建服务），Server酱按前缀选择 `sctapi.ftqq.com` 或 `{uid}.push.ft07.com` 并以表单提交 `title` + `desp`（title 去换行且截断 32 字），PushPlus 以 markdown 模板 POST JSON（`code === 200` 仅表示受理成功）；三者响应分别按 Bark `code === 200`、Server酱 `code === 0`、PushPlus `code === 200` 判定并带出错误信息；`maskWebhookUrl` 对新渠道地址中的 token / SendKey / device_key 全部打码；渠道校验白名单改为与 `WebhookKind` 共用 `WEBHOOK_KINDS` 单一来源；前端设置页补齐三个渠道的下拉选项、Token 标签/提示/占位符，测试通知自动使用所选渠道渲染。版本保持 `0.28.3`（与同分支尚未发布的改动合并为同一个 patch）。
-- 安全加固：升级锁文件中的开发依赖修复已知漏洞（wrangler 4.177.0 / miniflare / undici / ws / semver，`npm audit` 无漏洞）；GitHub Actions 固定到具体 commit SHA（checkout v4.4.0、setup-node v4.4.0、wrangler-action v3.15.0），避免可变 tag 被上游改写引发供应链风险；Worker 代理 DO 的 `/api/*` 与入站 Webhook 响应补齐与本地响应一致的 `x-content-type-options` / `x-frame-options` / `referrer-policy` / HSTS 安全头。
-- 概览页布局调整：指标看板移到运行状态下方的位置；快速开始清单完成后，最近活动卡片不再保留右侧空列，占满整行。
-- 设置「关于」页的版本号徽章改为链接，点击在新标签页打开 GitHub 仓库。
+## [0.29.6] - 2026-12-26
 
-## 关键词监控转发
+### 安全加固
 
-- 新增 `monitors` / `monitor_hits` 表（`CREATE TABLE IF NOT EXISTS` + 幂等 `ALTER TABLE` 迁移）：监控保存来源、关键词/排除词、匹配模式、正则开关、转发去向、通知、轮询间隔、静默时段、每日转发上限、启停、`baseline_pending`、`last_message_id`、`last_poll_at`、`next_poll_at`、`backoff_until`、来源代次 `generation`；命中记录含 `(monitor_id, generation, source_msg_id)` 唯一索引（旧 `(monitor_id, source_msg_id)` 索引迁移时重建）、来源快照（`source` / `source_username` / `source_id`）、`generation`、`matched` / `excerpt` / `status`（`pending` / `sending` / `confirmed` / `uncertain`）/ `forwarded` / `forwarded_at` / `at`。旧库升级时为缺少快照的命中用升级前的 `monitor.source` 回填，无法确认来源的遗留 `pending` 转 `uncertain` 不自动重试。
-- 规则校验：来源只允许频道/群组，拒绝私聊、收藏夹/当前账号、控制会话与转发目标自身；`forwardTo` 字符串先转 Target 再走统一目标规范化，不能等于来源或控制会话；解析出真实数字 id / username 后再次做同一套身份校验，修改控制会话时与每次轮询前复查现有监控（冲突自动停用并记录日志）；关键词与排除词各最多 20 条、单条 ≤100 字符；`useRegex` 复用 `validateSafeRegex` 安全校验并明确拒绝 `/pattern/flags`（及 `/pattern/` 包裹）写法；普通关键词匹配做 Unicode NFKC 规范化，正则保留显式语义；`pollMinutes` 1–60；`dailyCap` 1–500；`quietHours` 0–23；监控上限 10。
-- 轮询：用 teleproto 原生 `messages.GetHistory`（确认 `minId` / `offsetId` 参数名与返回新→旧顺序；包装的 `getMessages` 会丢掉 `minId`，因此直接 `invoke`）按 `minId = lastMessageId + offsetId` 从旧到新回溯翻页，每页 50、单轮最多 10 页 = 500 条；每轮按 id 升序最多处理 50 条并逐条推进游标，剩余留给下一轮；积压超过 500 条写 warn 日志「积压超过 500 条，仅处理最近 500 条」并明确跳过更早积压。首次启用与停用后重新启用置 `baseline_pending`，先取当前最新消息 id 建基线，不回放历史；来源修改独立于启停分支递增 `generation`、重建基线并关联新命中（新来源同消息 id 可正常命中，含来源变更与启停同次 PATCH）；停用/重新启用时旧 `pending` 命中明确转为未转发终态（不自动补发）；新建/启用/修改后立即 `scheduleNextAlarm()`。
-- 防回环：来源/转发目标校验；自己发送的消息（`out` / 发送者 id / 来源会话维度 `ownMessages` 登记）不命中，来源维度自身消息在识别到自身消息或转发/投递到该来源时登记并参与后续过滤，登记键按账号 id 隔离，登出/切换账号时清理，删除或改走最后一个引用该来源的监控时回收；转发到控制会话或收藏夹的消息 id 登记到 `ownMessages`，避免触发器轮询把转发内容当指令；编辑消息不重新判定。
-- 状态机与转发：命中先写 `pending` → 转发前 `sending` → 成功 `confirmed`（`forwarded=1`，发送前写 `forwarded_at`）；崩溃遗留 `pending` 下一轮安全补发；崩溃遗留 `sending` 标记 `uncertain` 不自动重转，界面可手动转发/忽略；命中持久化来源快照，来源被修改后 pending 重试、手动转发与原消息链接均使用快照；手动转发与自动补发发送前都会用命中来源快照 + 当前转发去向/控制会话/当前账号重新做回环校验（手动冲突返回 409，自动补发冲突转 `uncertain` 并记 warn 日志禁止自动转发）；优先原生 `forwardMessages`，来源禁转（`CHAT_FORWARDS_RESTRICTED` 等）降级为复制文本 + 原消息链接（截断正文时保证链接完整）；连接/业务失败标 `uncertain` 并记日志。
-- 限额与风险：每日转发上限按真正发送时的本地日与 `forwarded_at` 统计，发送前通过 `claimMonitorForward` 原子占用当日名额，自动重试与手动转发共用同一入口，超限只记录不转发；1 小时内命中 >100 条自动暂停并强制通知；静默时段（按 `Settings.timezone`，支持跨午夜）只记录命中不转发不通知；FloodWait 整轮跳过并写 `backoff_until` 与按账号命名空间保存的冷却 `monitor:cooldownUntil:<accountId>`（旧无命名空间键启动/读取时迁移，过期用 `clearMonitorCooldown()` 清理当前账号键），冷却期间所有监控轮询、试运行、手动 `/run` 与手动转发等待冷却（手动返回 429 + `Retry-After`）；`scheduleNextAlarm` 取 `next_poll_at`、`backoff_until` 与账号级冷却的较晚者；tick 内监控与触发轮询复用同一次 `withClient`，在触发轮询之后、到期任务之前执行，使用全局 deadline 并给到期任务预留预算，到点即停。
-- 清理：命中记录保留 30 天，tick 每次分批清理（单批 ≤200 行）；删除监控级联删除 `monitor_hits` 与通知节流 kv。
-- 通知：新增 `monitor_hit` 事件（默认开启、可关、按 `monitor:<id>` 主体键 1 小时节流），支持 `subjectKey` 节流键；自动暂停通知 `force` 不受节流压制。
-- 接口（全部登录鉴权、`no-store`、`publicError`、回传 `source` / `forwardTo` 剥离 `accessHash`）：`GET/POST /api/monitors`、`GET/PATCH/DELETE /api/monitors/:id`、`POST /api/monitors/:id/run`、`POST /api/monitors/test`（来源最近 50 条试运行预览）、`GET /api/monitors/:id/hits`、`POST /api/monitors/:id/hits/:hitId/forward`、`POST /api/monitors/:id/hits/:hitId/ignore`；PATCH 字段白名单且目标身份未变时保留隐藏元数据。
-- 前端：任务页新增「监控」页签（与任务、模板并列）；规则列表展示来源、关键词、今日命中、下次轮询与开关；新建/编辑弹窗支持来源解析、关键词/排除词（正则模式每行一条、不按逗号拆分，加载与提交往返一致）、any/all、正则（提示不支持 `/pattern/flags`）、转发去向（收藏夹/指定会话）、间隔、静默时段、每日上限、通知与试运行预览；命中记录弹窗展示状态与原消息链接，`uncertain` 可手动转发/忽略；重新启用前弹窗提示将重置基线并忽略停用期间的新消息；移动端 375px 自适应。不引入新依赖。
-- 测试：新增 `tests/monitor.test.ts`、`tests/monitor-agent.test.ts` 与 `tests/monitor-keywords.test.ts`，覆盖匹配（any/all/排除/正则/安全校验/Unicode NFC-NFKC）、校验与回环拒绝（含解析后数字 id 与 @username、改控制会话自动停用）、PATCH 白名单与隐藏元数据、脱敏、基线重置与停用/重新启用清理旧 pending、来源切换代次与同消息 id 命中、旧库迁移快照回填与孤儿 pending 转 uncertain、分页从旧到新不漏消息、积压 >500 告警、来源快照、去重与 `pending`/`sending`/`uncertain` 状态机、禁转降级与 4000 字链接保留、静默跨午夜、按发送日 `forwarded_at` 的每日上限与手动入口、1 小时自动暂停、账号级 FloodWait 冷却（含试运行与多监控/手动 429）、来源维度自身消息登记与账号隔离/登出清理/最后引用回收、调度候选、Store 级联删除/30 天分批清理、通知节流键、Agent API 与试运行/手动转发/忽略/tick 编排。
+- 升级开发依赖（wrangler / miniflare / undici / ws / semver），消除 `npm audit` 报告的已知漏洞。
+- GitHub Actions 固定到具体 commit SHA，降低可变 tag 带来的供应链风险。
+- Worker 代理 Durable Object 的 `/api/*` 与入站 Webhook 响应补齐 `nosniff`、`X-Frame-Options`、`Referrer-Policy` 与 HSTS 安全头，与本地响应保持一致。
 
-## 任务模板库
+### 界面调整
 
-- 新增模板包格式 `cf-tg-checkin/template@1`：包含 id / 名称 / 说明 / 作者 / 版本 / 最低应用版本 / 分类 / 标签 / 变量 / 任务配置；顶层、任务、步骤、提取规则、重试策略、变量全部字段白名单校验（无脚本字段），任务配置必须通过 `normalizeTaskInput`（含 branch、extractRules、retryPolicy.allowSideEffectRetry 与安全正则校验）以及 `taskToCommand` ↔ `parseTrigger` 往返校验；非法条目拒绝并给出原因。
-- 三个来源：
-  - 内置目录：`backend/templates/builtin/*.json` 打包内联，首批 17 个通用模板（通用签到、双层菜单签到、随机问候、积分/余额/等级记录、群签到、阶梯菜单、数字键盘、条件分支、智能重试等），全部使用 `@example_bot` / `@example_group` 等占位符；`GET /api/templates/catalog` 只读返回；`minAppVersion` 按所用能力标注（基础 0.24.0、提取规则 0.25.0、条件分支/重试 0.26.0）；`branch-already-checked` 先发 `/start` 再判断「已签到」，并补「已签到」关键词。
-  - 我的模板：新增 `templates` 表（`CREATE TABLE IF NOT EXISTS`），旧 `Settings.templates` 在首次读取时逐条迁移（指令经 `parseTrigger` 解析为模板包，坏指令退化为文本任务，字面 `{{...}}` 转义保存）；成功迁移的条目立即从旧列表移除，转换/保存失败或达到上限的条目保留并下次重试，kv 映射命中无条件跳过（模板后来被删除也不重建）；兼容读取/保存旧字段；上限 50，`/api/settings` 的 `templates` 按 ID 增量合并（同 ID 保留完整包与来源/时间戳，仅清理确认缺失的旧式来源条目，保留 `source=import`，非数组返回 400；兼容输出只包含我的模板且不截断，不能当无损写回来源）。
-  - 导入分享：只支持粘贴 JSON / 上传文件（紧凑序列化后 ≤64 KB、仅 JSON、条目 ≤50；pretty JSON 超 64 KB 但紧凑后合规仍可导入）；先预览再确认落库（确认接口支持 `{ text }` 原始文本，避免 50 个模板规范化后请求体膨胀触发 413），逐条校验并跳过非法/重复/超限条目；无 URL 拉取；ID 避开静态路由保留名 `catalog/import/apply/from-task/copy`；预览来源显示「导入」。
-- 套用流程：选模板 → 填变量（传入值 → 默认值 → 必填变量拒绝空串/纯空白 → 缺变量报错，变量值里嵌套占位符被拒）→ `POST /api/templates/apply` 返回预填任务草稿 → 用户在编辑器中确认目标与时间后保存；模板校验时缺省样例按字段上下文选择（目标按占位符前是否已有 `@` 选 `example_bot` / `@example_bot`、时间恒为 `09:30`），不按变量标签猜类型，还原后的模板 + 默认值会执行与套用相同的校验；模板目标提示只允许 `@username` 或留空（不保存数字目标 ID）；话题统一取 `target.threadId ?? task.threadId`，导出到模板 `task.threadId`，套用草稿写入 `target.threadId` 并由编辑器显式展示 `@目标#话题`；`minAppVersion` 用 `backend/util/version.ts` 比较；内置模板只读，可复制为我的模板。
-- 脱敏导出：任意任务可「存为模板」/「导出为模板」，生成模板条目前先展示最终 JSON；脱敏只对已声明变量占位符整体豁免（`token={{token}}` 保持原样，变量不悬空），其他字面花括号（`{{123}}`、已转义 `\{{...}}`、未声明花括号）仍擦除括号内与上下文敏感内容（如 `apiHash={{密钥}}` → `apiHash=***`、`联系 {{13800138000}}` → `联系 {{***}}`），再对剩余文本剥离 `accessHash`、数字目标 ID（无 username 时提示手填）、手机号（含 +86/空格/连字符）、JSON 与键值对形式的 token / apiHash / api_hash / 密码 / 密钥赋值、Bearer / 常见密钥前缀、日志与指标数据与运行态字段；变量标签/默认值/说明与标签同样脱敏；正则字段包含敏感内容时拒绝导出并说明字段位置；导出时再按模板规则转义字面花括号；模板占位符用短于占位符的保形单字符标记规范化（不因字段长度上限被截断、无前缀重叠），按字段路径还原（仅提取规则 `pattern` 去掉临时捕获组括号，`({{x}})` 在普通文本与任务名中保留），规范化前后逐个变量核对占位符次数（裁剪/类型收敛导致丢失即拒绝）并检查残留后重新校验模板；模板库缓存退出/切换登录时清理，force 刷新进行中排队补刷一次。
-- 新增接口（全部 `no-store`、登录鉴权、`publicError`、字段白名单、敏感字段不回传）：`GET /api/templates`、`POST /api/templates`、`GET/PATCH/DELETE /api/templates/:id`、`GET /api/templates/catalog`、`POST /api/templates/import`（预览）、`POST /api/templates/apply`、`POST /api/templates/from-task`、`POST /api/templates/copy`。
-- 新增/更新测试：`tests/templates.test.ts` 覆盖内置目录全量校验、schema 恶意输入（超大/类型错/脚本字段/病态正则/非法字段）、变量替换与必填空值、字段上下文样例与 `@{{变量}}` 默认值一致性、前缀变量名与 500/80 字符边界哨兵、`({{x}})` 文本/任务名括号保留与 pattern 捕获组还原、话题优先级与草稿落点、脱敏（仅豁免已声明占位符、字面花括号内手机号/apiHash/密钥擦除、apiHash/api_hash、正则拒绝与元数据/标签脱敏）、旧模板无损迁移（冲突/上限/重试/字面 `{{}}`/已删模板不重建）、上限、导入预览与 50 模板大包确认、`minAppVersion` 与 DSL 往返；集成测试覆盖旧字段迁移、内置套用、复制/只读、从任务生成与话题、导入预览/原始文本确认/超大文件/删除；`npm run check` 与 `npm run test:integration` 通过。
-
-## 条件分支与智能重试
-
-- 新增 `branch` 步骤类型（单任务最多 5 个、不嵌套）：看「上一步回复 + 当前按钮」判定 `contains` / `notContains` / `regex` / `buttonExists`，命中后执行 `stop-ok` / `stop-fail` / `click` / `send` / `retry-task` / `skip-next`；执行器主循环改为带程序计数器，支持提前返回与跳过下一步；无上一步回复按不命中处理并记日志；条件步骤计入 `taskBudgetMs`；日志显式记录「条件命中 / 未命中」；收尾按实际执行/实际动作索引判断等待策略与回复归属（`skip-next` 跳过末尾步骤后仍正确收集回复与指标）。
-- 执行器失败出口返回结构化 `failureKind`（`timeout` / `no-reply` / `button-missing` / `busy` / `rejected` / `auth` / `config`）与 `sideEffect`：发起不可逆发送/点击 RPC 前保守标记 `sideEffect=true`（客户端超时/断线抛错仍视为可能已产生副作用），仅确定未执行的预检查错误保持 `false`；重试策略只依赖结构化字段，不匹配中文文案。多目标逐个记录结果，已有目标成功时不再整任务重试；被 tick 截止时间截断的未执行目标生成 `failureKind: timeout` 合成结果并在日志/详情/通知中记录跳过数量。步骤失败时仍扫描成功关键词与原地编辑回复，命中只设置 `successGuard` 不改判成功。自动重试仅对无副作用失败生效，已产生副作用默认不重试（除非存在 `branch stop-ok`、配置了成功关键词、`retryPolicy.allowSideEffectRetry=true` 或 `branch retry-task`）；旧 `autoRetry` 开关仅由服务端迁移生成 `allowSideEffectRetry=true` 以保持历史行为，客户端不能通过伪造字段绕过；命中成功关键词或 `branch stop-ok` 不再重试。
-- 新增 `retryPolicy`（`maxAttempts` 含首次、`backoffMinutes`、`retryOn`、`allowSideEffectRetry` 默认 false）与 `tasks.retry_policy / retry_at / retry_attempt / retry_day / retry_count_day` 独立列（沿用 `CREATE TABLE` + `try/catch ALTER TABLE` 迁移）：`dueTasks` 排除待重试任务，`dueRetries` 独立查询并按任务 id 与到期任务取并集去重；重试放行 `decideRun` 的 `already-ran-today` / `too-soon`，仍检查启用、会话与预算；中间重试不调 `recordRun`、不推进 `next_run_at`、不计 `failStreak`、不推送 `run_failed`、不提前停用 once 任务；终态才推进一次原调度；成功清空重试状态与 `failStreak`；终态失败清 `retry_at`、重置 `retry_attempt` 并保留当日计数；连接/会话不可用导致未尝试的重试只顺延 `retry_at`（不消耗 `retry_attempt` 与每日计数），避免过期 `retry_at` 造成 5 秒 alarm 风暴；每日重试上限 5 次（按本地日跨日归零）；退避 0 在本轮 tick 内显式再跑一次（每任务每轮最多一次，受耗时上限与 tick 预算约束）；`scheduleNextAlarm` 加入 `earliestRetryAt`；`branch retry-task` 复用同一机制；手动执行不读写重试链，成功清除残留 `retry_at`。
-- 旧 `autoRetry=true` 归一化为 `{ maxAttempts: 2, backoffMinutes: [0], retryOn: ["any"], allowSideEffectRetry: true }` 保持「失败后立刻再跑一次」的旧行为，`taskToCommand()` 输出 `#retry:2@0:any:allow-side-effect` 保证复制指令不丢行为；PATCH `autoRetry:false` 只清理仍与旧开关映射完全一致且 `autoRetry=true` 的策略，不误删显式 `retryPolicy`。
-- DSL 新增条件步骤（`if:contains=` / `if:not=` / `if:regex=` / `if:button=` + `stop-ok` / `stop-fail` / `btn:"…"` / `say:"…"` / `retry` / `skip`；`btn:"0,1"` 是按钮文本、未加引号的 `btn:0,1` 才是坐标）与 `#retry:<maxAttempts>@<退避分钟列表>[:<retryOn 列表>][:allow-side-effect]`（省略 `retryOn` 为默认集合，支持 `any`；开启允许副作用重试时显式写出 `retryOn` 与 `:allow-side-effect`，无歧义往返）；`needsSayPrefix()` 覆盖全部新保留字/前缀与动作词；`parseTrigger` 与 `taskToCommand` 互逆并补齐往返测试。
-- 字段闭环：`normalizeTaskInput` 校验条件数量/条件唯一性/动作/正则安全子集与重试策略上限、映射旧 `autoRetry` 与 `allowSideEffectRetry` 布尔收敛；`taskToExport`、克隆与模板套用、`taskFingerprint`（纳入归一化后的 `retryPolicy` 含 `allowSideEffectRetry`，旧 `autoRetry` 映射后同样参与，只有行为相同的配置才判重复）、`db.ts` 读写列、前端类型同步；旧任务与旧导出保持可用。
-- 任务编辑器新增「条件」步骤（「如果回复包含 [已签到]，就 [判成功并停止]」；条件点击复用普通点击的文本/行列切换与校验，前后端坐标统一 0–99）与进阶分组内的智能重试设置（启用开关、总尝试次数、退避列表、重试条件多选、允许副作用重试复选并提示重复风险）；任务详情动作摘要同步显示条件步骤。
-
-## 回复数据提取与指标看板
-
-- 任务新增 `extractRules` 数据提取规则（最多 8 条、名称唯一）：支持 `number` / `text` 两类，`pattern` ≤200 字符且必须可编译，拒绝反向引用（`\1`、`\k<...>`）、嵌套量词与重复交替分组（如 `(a+)+`、`(a*)*`、`(a|aa)+`）及换行/控制字符；内置「积分 / 余额 / 排名 / 连续天数 / 金币」五个预设正则。
-- 执行器 `ExecuteOutcome` 新增 `replies[]`（按动作边界批量读取的非本人回复全文，含连续文本步骤之间的回复与点击后原地编辑的文本）；任务执行后在全部回复中从后往前匹配首个命中，捕获组 1 为值，数字解析支持千分位、小数与负数；提取失败不影响任务成败，只写 warn 日志。
-- 新增 `metrics` 表（`task_id` / `target_key` / `rule_id` / `value_num` / `value_text` / `raw` / `at` / `log_id`）与 `tasks.extract_rules` 列（幂等 `ALTER TABLE` 迁移）：多目标任务按目标的去重 key 分别记录与比较，不混用不同目标的最后一条；原始点保留 400 天并在 tick 中分批清理（单批 ≤200 行）；删除任务时级联删除指标与告警节流 key。
-- 新增接口（全部 `no-store`）：`POST /api/extract/test`（样本试算，输入截断 4000 字符、返回耗时与截断标记，病态正则返回 400）、`GET /api/metrics`（按 taskId / targetKey / ruleId / days 返回分组序列、最新值、较昨日 / 较上周变化）、`GET /api/metrics/overview`（服务端聚合概览卡片）；`/api/state` 的 `metrics` 字段同步提供概览数据。
-- 新增通知事件 `metric_changed` / `metric_threshold`（默认关闭，走现有通知管线）：同一任务同一规则共用 1 小时节流桶（`notify:metric_alert:task:<id>:rule:<ruleId>:at`），单次判定优先已订阅的阈值告警、未订阅时回退已订阅的变化告警，不同规则互不压制；阈值上下限严格比较且同时配置时要求下限小于上限，变化告警支持最小变化幅度；告警触发时写带任务关联的日志，任务详情与日志页可定位。
-- 任务编辑器新增「数据提取」分组：规则列表、预设选择、类型 / 正则 / 单位、样本试算（可粘贴或预填最近一条回复，保存前重新试算填了样本的规则）、变化与阈值告警设置；概览页新增指标卡片（当前值、较昨日变化、纯 SVG 迷你趋势线），点开弹窗看 30 / 90 天 SVG 趋势图；任务详情显示最新指标。
-- DSL 新增 `#extract:预设` 与 `#extract:"名称":number|text="/正则/"`（正则整体加引号，支持字面空格与 `\"` / `\\` 转义）：同一任务规则名重复报错；仅当名称、kind、pattern 与内置预设完全一致时输出预设简写；`unit` / `alert` 属于附属配置不写入 DSL，含这些配置时「复制指令」与编辑器的等价指令区给出提示；`needsSayPrefix` 增加 `extract:` / `提取:` 保留字，`parseTrigger` 与 `taskToCommand` 互逆并补齐往返测试。
-- 字段闭环：`normalizeTaskInput`（裁剪 / 校验 / 数量上限）、`taskToExport`、克隆与模板套用、`taskFingerprint`（不包含 `extractRules`：同一目标/调度/步骤即使提取规则不同也视为同一任务，避免重复执行）、`db.ts` 读写列与前端 `app/types.ts` 同步。
-- 导入任务：`/api/tasks/import` 命中重复任务且条目显式带 `extractRules` 时，经 `normalizeTaskInput` / `updateTask` 校验后更新已有任务规则，返回 `updated` 计数与 `updatedIds`，`skipped` 只保留真正未处理条目；不带 `extractRules` 的旧导出文件重复条目保持跳过且不清空原规则；普通新建与触发重复任务仍被拦截；前端导入提示同时展示新增 / 更新 / 跳过数量。
-
-## 入站 Webhook
-
-- 新增「入站 Webhook」网关：设置页新增同名分组，可创建绑定固定目标、模板（`{{title}}` / `{{body}}` / `{{url}}`）、每分钟 / 每天限额与可选 HMAC 签名的通道；令牌只在创建或轮换时显示一次，库里只存 SHA-256 哈希，目标回传统一剥离 `accessHash`。
-- 新增公开投递接口 `POST /api/hook/:channelId`：精确路径匹配、登录校验前放行，独立转发函数以原始字节转发 body 并透传白名单请求头，仅 POST、16 KB 上限、`no-store`；支持 `Authorization: Bearer` / `X-Hook-Token`、HMAC 时间戳（±5 分钟）与幂等键签名、幂等键与 `content_hash` 同内容 60 秒去重（同键不同内容 409）、单通道与全局每天 500 限流、无效 token 按来源 IP 每分钟 30 次限流、文本 4000 字符截断标注。
-- 投递先入队再发送，入队后立即唤醒 alarm；tick 复用共享连接消费队列并受约 20 秒总预算约束（为到期任务/轮询预留时间，未发项保持 `pending`），连接类失败按 1 / 5 / 15 分钟退避最多重试 3 次，业务错误不重试；投递日志来源新增 `webhook`（同时预留 `monitor`），已发送 / 失败记录保留 7 天并由 tick 分批清理（单批 ≤200 行）；发送端口可注入，单测用 Fake 覆盖。
-- 入站消息发到控制会话时登记到自身消息记录，避免被触发器轮询当指令；新增通道管理接口（列表、详情、白名单 PATCH、删除级联清理队列与 kv、轮换令牌、测试发送），PATCH 目标身份未变时保留服务端隐藏元数据，客户端不可写 `token_hash` / `hmac_secret`。
-- 走 `*.workers.dev` 时只放行 `/api/hook/*`，其余路径一律 403；Cloudflare Access 部署需为 `/api/hook/*` 添加 Bypass 策略，文档与设置页已说明。
-- tick 的 alarm 调度只允许提前不允许延后（已有更早的 future alarm 会被保留），避免持续入站饿死队列或到期任务；tick 全局截止时间覆盖前置检查、连接建立、队列、删除、轮询与任务执行，各阶段使用各自截止时间绑定客户端；调用前预算不足不启动，已启动 RPC 超时按连接错误登记重试/退避；单次 RPC 注入剩余预算的 timeout/abort，连接错误会终止本批队列并丢弃坏连接。
-- 已知边界：投递为 at-least-once，发送后状态未回填就被驱逐时可能重复一次。
-
-## 界面
-
-- 任务卡片展示最新指标 chips（规则名、最新值、带正负号的涨跌变化与多目标任务标签，最多显示 4 个并用 `+N` 收起其余）。
-- 任务详情指标区域整合为统一面板：顶部一行系列切换与最新值，多系列共用一张图表、tooltip 宽度自适应，去掉重复图例与底部数值列表。
-- 任务页顶部「任务 / 模板 / 监控」页签显示各自总数，并在页签右侧统一展示数量汇总（任务总数/启用/停用、模板总数/内置/我的、监控总数/启用/停用/上限），创建、启停或删除后同步刷新；`/api/state` 的 `stats` 新增 `builtinTemplates`、`myTemplates`、`enabledMonitors`、`monitorLimit`，`totalTemplates` 为内置 + 我的（旧 `settings` 模板先迁移）。
-- 概览快速开始与任务详情的「执行日志」只认 auto / manual / trigger 三种来源，不再把 Webhook 通道管理与消息投递日志算成任务执行。
-
-- 账号页已登录资料卡去掉与连接信息重复的「按需连接，上次成功连接…」说明；连接信息卡片头部与列表增加间距。
-- 日志页搜索与筛选工具栏滚动时吸顶在导航下方；切页与筛选时定位到日志区域顶部。
-- 切换主导航页面时自动回到顶部；修复手机端任务页与设置页（含关于页用量趋势提示）撑宽视口导致的横向溢出；发送验证码、登录、去登录、查一下、查看更新及外链等操作按钮改用语义图标，图标统一放在文字左侧。
-- 统一按钮层级：主操作 `primary`、次操作 `outline`、文本操作 `subtle`、卡片/工具栏轻操作 `ghost`、危险操作 `danger`（描边红字）、纯图标 `icon`（任务执行用 `iconRun`）；页头与多选栏统一为描边胶囊 + 主操作，确认弹窗取消/确认补齐图标；概览「快速开始」步骤操作改为文本按钮。
-- 移动端任务页筛选栏滚动时吸顶；日志分页将「每页」移到「上一页」前面，移动端首行显示总条数 + 每页条数（每页靠右），翻页按钮另起一行居中，并按页面宽度动态计算可显示的页码数量避免换行。
-- 手机端向下滚动自动收起顶部与底部导航、向上滚动恢复显示；任务与日志筛选栏默认只显示一行，点击展开/收起其余筛选。
-- 日志日期栏的日期与条数之间改用紧凑分隔点并禁止换行，避免条数里的「条」被挤到下一行。
-- 任务页切换分组或搜索筛选时定位到任务区域顶部，筛选后的卡片按条错峰入场。
-- 修复手机端滚动到底部弹性回弹时顶部与底部导航被误显示的问题；收紧手机端页面与页脚底部留白（导航收起时只保留安全区间距）。
-- 移动端动画性能优化：页面切换移除整页模糊滤镜，任务卡与日志条目移除逐项布局投影动画，手机端导航/筛选栏/Dock 关闭毛玻璃，导航收起位移改用 transform，减少切页与滚动卡顿。
+- 概览页：指标看板移到「运行状态」下方；快速开始全部完成后，「最近活动」卡片占满整行，不再留出右侧空列。
+- 设置 → 关于：点击版本号徽章可在新标签页打开 GitHub 仓库。
 
 ## [0.23.0] - 2026-12-20
 
