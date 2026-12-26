@@ -3795,6 +3795,18 @@ input[type="radio"] {
   font-family: var(--mono);
   font-size: 0.75rem;
   font-weight: 600;
+  text-decoration: none;
+  transition: background var(--dur) ease, color var(--dur) ease;
+}
+
+.about-version-badge:hover {
+  background: var(--fill);
+  color: var(--text);
+}
+
+.about-version-badge:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 .about-update-row {

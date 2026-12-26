@@ -1987,6 +1987,16 @@ async function main() {
     // ---------- 安全头 ----------
     res = await fetch(`${BASE}/api/version`);
     check("API 响应带 no-store 与 HSTS", res.headers.get("cache-control") === "no-store" && !!res.headers.get("strict-transport-security"));
+    const proxiedState = await get("/api/state");
+    check(
+      "代理自 DO 的 API 响应同样带安全头",
+      proxiedState.headers.get("cache-control") === "no-store" &&
+        proxiedState.headers.get("x-content-type-options") === "nosniff" &&
+        proxiedState.headers.get("x-frame-options") === "DENY" &&
+        proxiedState.headers.get("referrer-policy") === "no-referrer" &&
+        !!proxiedState.headers.get("strict-transport-security"),
+      JSON.stringify(Object.fromEntries(proxiedState.headers)),
+    );
 
     // ---------- 登出 ----------
     res = await post("/api/logout", {}, { origin: "https://evil.example" });

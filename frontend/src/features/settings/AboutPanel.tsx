@@ -130,9 +130,16 @@ function AboutVersion() {
           <div className="about-name">{appName}</div>
           <div className="about-sub">Telegram 自动签到控制台</div>
         </div>
-        <span className="about-version-badge" id="about-version">
+        <a
+          className="about-version-badge"
+          id="about-version"
+          href={REPO_URL}
+          target="_blank"
+          rel="noopener noreferrer"
+          title="在 GitHub 查看项目"
+        >
           {version}
-        </span>
+        </a>
       </div>
       <div className="about-update-row" id="about-update">
         <UpdateNotice />

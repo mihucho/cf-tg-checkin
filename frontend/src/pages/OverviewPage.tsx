@@ -48,6 +48,15 @@ function formatDuration(durationMs: number | null | undefined): string | null {
   return durationMs >= 1000 ? `${(durationMs / 1000).toFixed(1)}s` : `${durationMs}ms`;
 }
 
+/** 快速开始清单是否已全部完成（完成后面板不再展示，布局也不能给它留空列） */
+function quickStartDone(
+  account: { signedIn?: boolean },
+  tasks: Task[],
+  logs: LogEntry[],
+): boolean {
+  return Boolean(account.signedIn) && tasks.length > 0 && logs.some((log) => log.ok && isExecutionLog(log));
+}
+
 function QuickStartCard({ settings }: { settings: Settings }) {
   const data = useAppState((state) => state.data);
   const account = data?.account || {};
@@ -78,7 +87,7 @@ function QuickStartCard({ settings }: { settings: Settings }) {
   ];
 
   const doneCount = steps.filter((step) => step.done).length;
-  if (doneCount === steps.length) return null;
+  if (quickStartDone(account, tasks, logs)) return null;
 
   return (
     <section className="card">
@@ -242,7 +251,10 @@ export function OverviewPage({ now }: { now: number }) {
   const runtime = data.runtime || {};
   const events: AppEvents | null = data.events || null;
   const tasks: Task[] = Array.isArray(data.tasks) ? data.tasks : [];
-  const logs = Array.isArray(data.logs) ? data.logs.slice(0, 4) : [];
+  const allLogs = Array.isArray(data.logs) ? data.logs : [];
+  const logs = allLogs.slice(0, 4);
+  const showQuickStart = !quickStartDone(account, tasks, allLogs);
+  const activitySplit = logs.length > 0 && showQuickStart;
   const metricCards: MetricOverviewCard[] = Array.isArray(data.metrics?.cards) ? data.metrics.cards : [];
   const timezone = timezoneOffset(settings);
 
@@ -415,6 +427,59 @@ export function OverviewPage({ now }: { now: number }) {
         </a>
       </div>
 
+      <motion.section className="ov-section" {...REVEAL}>
+        <div className="ov-section-head">
+          <div>
+            <span className="eyebrow">健康度</span>
+            <h2 className="ov-section-title">运行状态</h2>
+          </div>
+        </div>
+        <div className="ov-status-cards">
+          <a className="card ov-status-card" href="#/account">
+            <div className="ov-status-top">
+              <span className={`ov-status-icon${account.signedIn ? " is-ok" : ""}`}>
+                <Icon name="target" size={18} />
+              </span>
+              <span className="ov-status-state">
+                <span className={`dot ${account.signedIn ? "ok" : "fail"}`} />
+                {account.signedIn ? "已登录" : "未登录"}
+              </span>
+            </div>
+            <div>
+              <h3 className="ov-status-title">Telegram 连接</h3>
+              <p className="ov-status-desc">{accountSub}</p>
+            </div>
+          </a>
+          <a className="card ov-status-card" href="#/settings">
+            <div className="ov-status-top">
+              <span className={`ov-status-icon${settings.triggerEnabled ? " is-accent" : ""}`}>
+                <Icon name="terminal" size={18} />
+              </span>
+              <span className="ov-status-state">
+                <span className={`dot ${settings.triggerEnabled ? "ok" : "idle"}`} />
+                {settings.triggerEnabled ? "运行中" : "已关闭"}
+              </span>
+            </div>
+            <div>
+              <h3 className="ov-status-title">消息指令</h3>
+              <p className="ov-status-desc">{pollSub}</p>
+            </div>
+          </a>
+          <div className="card ov-status-card">
+            <div className="ov-status-top">
+              <span className={`ov-status-icon${pollStale ? "" : " is-ok"}`}>
+                <Icon name="refresh" size={18} />
+              </span>
+              <span className="ov-status-state">{pollStale ? "已超时" : "正常"}</span>
+            </div>
+            <div>
+              <h3 className="ov-status-title">最近一次检查</h3>
+              <p className="ov-status-desc">{eventSub}</p>
+            </div>
+          </div>
+        </div>
+      </motion.section>
+
       {metricCards.length ? (
         <motion.section className="ov-section" {...REVEAL}>
           <div className="ov-section-head">
@@ -468,59 +533,6 @@ export function OverviewPage({ now }: { now: number }) {
           </div>
         </motion.section>
       ) : null}
-
-      <motion.section className="ov-section" {...REVEAL}>
-        <div className="ov-section-head">
-          <div>
-            <span className="eyebrow">健康度</span>
-            <h2 className="ov-section-title">运行状态</h2>
-          </div>
-        </div>
-        <div className="ov-status-cards">
-          <a className="card ov-status-card" href="#/account">
-            <div className="ov-status-top">
-              <span className={`ov-status-icon${account.signedIn ? " is-ok" : ""}`}>
-                <Icon name="target" size={18} />
-              </span>
-              <span className="ov-status-state">
-                <span className={`dot ${account.signedIn ? "ok" : "fail"}`} />
-                {account.signedIn ? "已登录" : "未登录"}
-              </span>
-            </div>
-            <div>
-              <h3 className="ov-status-title">Telegram 连接</h3>
-              <p className="ov-status-desc">{accountSub}</p>
-            </div>
-          </a>
-          <a className="card ov-status-card" href="#/settings">
-            <div className="ov-status-top">
-              <span className={`ov-status-icon${settings.triggerEnabled ? " is-accent" : ""}`}>
-                <Icon name="terminal" size={18} />
-              </span>
-              <span className="ov-status-state">
-                <span className={`dot ${settings.triggerEnabled ? "ok" : "idle"}`} />
-                {settings.triggerEnabled ? "运行中" : "已关闭"}
-              </span>
-            </div>
-            <div>
-              <h3 className="ov-status-title">消息指令</h3>
-              <p className="ov-status-desc">{pollSub}</p>
-            </div>
-          </a>
-          <div className="card ov-status-card">
-            <div className="ov-status-top">
-              <span className={`ov-status-icon${pollStale ? "" : " is-ok"}`}>
-                <Icon name="refresh" size={18} />
-              </span>
-              <span className="ov-status-state">{pollStale ? "已超时" : "正常"}</span>
-            </div>
-            <div>
-              <h3 className="ov-status-title">最近一次检查</h3>
-              <p className="ov-status-desc">{eventSub}</p>
-            </div>
-          </div>
-        </div>
-      </motion.section>
 
       <motion.section className="ov-section" {...REVEAL}>
         <div className="ov-split">
@@ -595,7 +607,7 @@ export function OverviewPage({ now }: { now: number }) {
       </motion.section>
 
       <motion.section className="ov-section" {...REVEAL}>
-        <div className={logs.length ? "ov-split" : undefined}>
+        <div className={activitySplit ? "ov-split" : undefined}>
           <section className="card ov-act-card">
             <header className="card-head">
               <div>
@@ -620,9 +632,11 @@ export function OverviewPage({ now }: { now: number }) {
             )}
           </section>
 
-          <div className="ov-notes">
-            <QuickStartCard settings={settings} />
-          </div>
+          {showQuickStart ? (
+            <div className="ov-notes">
+              <QuickStartCard settings={settings} />
+            </div>
+          ) : null}
         </div>
       </motion.section>
 

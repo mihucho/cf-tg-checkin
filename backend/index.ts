@@ -42,6 +42,15 @@ function json(data: unknown, status = 200, headers: Record<string, string> = {})
   });
 }
 
+/** 转发 DO 响应时补齐统一响应头（no-store + 安全头），避免代理出口漏掉安全头 */
+function withProxyHeaders(response: Response): Response {
+  const headers = new Headers(response.headers);
+  headers.set("cache-control", "no-store");
+  headers.delete("expires");
+  for (const [name, value] of Object.entries(SECURITY_HEADERS)) headers.set(name, value);
+  return new Response(response.body, { status: response.status, headers });
+}
+
 function base64url(bytes: ArrayBuffer): string {
   const binary = String.fromCharCode(...new Uint8Array(bytes));
   return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
@@ -337,10 +346,7 @@ async function proxyToAgent(request: Request, env: Env, url: URL): Promise<Respo
     init.body = limited.body;
   }
   const response = await agentStub(env).fetch(target, init);
-  const headers = new Headers(response.headers);
-  headers.set("cache-control", "no-store");
-  headers.delete("expires");
-  return new Response(response.body, { status: response.status, headers });
+  return withProxyHeaders(response);
 }
 
 /**
@@ -378,10 +384,7 @@ async function proxyHookToAgent(request: Request, env: Env, url: URL): Promise<R
     headers,
     body: limited.body,
   });
-  const responseHeaders = new Headers(response.headers);
-  responseHeaders.set("cache-control", "no-store");
-  responseHeaders.delete("expires");
-  return new Response(response.body, { status: response.status, headers: responseHeaders });
+  return withProxyHeaders(response);
 }
 
 export default {

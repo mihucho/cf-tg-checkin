@@ -49,6 +49,9 @@ push 后 `.github/workflows/release.yml` 会自动：跑检查 →（只有 `ver
 - 完善系统通知的事件内容：统一生成 `{ title, text, card, tone }`，事件目录定义语气级别（`danger` / `warning` / `success` / `info`）。钉钉使用 `###` 标题 + 加粗摘要 + 列表 + 引用块；企业微信按语气用 `<font color>` 着色、`•` 模拟列表并限制 4096 字节；飞书按 tone 选卡片头颜色（红 / 橙 / 绿 / 蓝）并渲染两列字段、明细、引用与备注；Telegram 私聊使用纯文本版式（`•` 明细、`┃` 引用、末尾时间）；通用 Webhook JSON 保留既有字段并新增 `event` / `tone` / 结构化 `card`；用户文本做最小 Markdown 转义与换行收敛；测试通知精简为标题 / 摘要 / 引用示例 / 说明 / 备注结构（不含配置诊断与假字段）。时间只在每条通知中出现一次，正文总长超过 1500 字时截断。执行失败补充失败目标、原因、机器人回复、连续失败次数、下次执行时间与是否自动重试后仍失败；执行成功 / 恢复、自动暂停、会话过期 / 连接异常、存储告警、成功率告警、指标变化 / 阈值告警、监控命中均补齐影响范围、结果与后续动作等上下文。
 - 日报 / 周报新增指标与监控摘要：日报列出当天指标提取条数、涉及规则的最新值与指标告警次数，以及监控命中 / 已转发 / 未转发待核对数和命中最多的 2 个监控；周报列出本周有指标记录的任务 / 规则最新值与上周对比（能算就算），以及本周监控命中 / 转发总数、命中最多的 3 个监控与上周对比；无数据时对应段落省略。
 - 新增通知渠道 **Bark**（iOS 推送）、**Server酱**（SCT SendKey 与 sctp 前缀 Server酱³）、**PushPlus**：复用现有 `notifyWebhookKind` / `notifyWebhookToken` / `notifyWebhookSecret` 设置，不新增配置项；Bark 发送 `POST {server}/push` JSON（device_key / title / body / markdown / group / level，支持裸 key、完整推送地址与自建服务），Server酱按前缀选择 `sctapi.ftqq.com` 或 `{uid}.push.ft07.com` 并以表单提交 `title` + `desp`（title 去换行且截断 32 字），PushPlus 以 markdown 模板 POST JSON（`code === 200` 仅表示受理成功）；三者响应分别按 Bark `code === 200`、Server酱 `code === 0`、PushPlus `code === 200` 判定并带出错误信息；`maskWebhookUrl` 对新渠道地址中的 token / SendKey / device_key 全部打码；渠道校验白名单改为与 `WebhookKind` 共用 `WEBHOOK_KINDS` 单一来源；前端设置页补齐三个渠道的下拉选项、Token 标签/提示/占位符，测试通知自动使用所选渠道渲染。版本保持 `0.28.3`（与同分支尚未发布的改动合并为同一个 patch）。
+- 安全加固：升级锁文件中的开发依赖修复已知漏洞（wrangler 4.177.0 / miniflare / undici / ws / semver，`npm audit` 无漏洞）；GitHub Actions 固定到具体 commit SHA（checkout v4.4.0、setup-node v4.4.0、wrangler-action v3.15.0），避免可变 tag 被上游改写引发供应链风险；Worker 代理 DO 的 `/api/*` 与入站 Webhook 响应补齐与本地响应一致的 `x-content-type-options` / `x-frame-options` / `referrer-policy` / HSTS 安全头。
+- 概览页布局调整：指标看板移到运行状态下方的位置；快速开始清单完成后，最近活动卡片不再保留右侧空列，占满整行。
+- 设置「关于」页的版本号徽章改为链接，点击在新标签页打开 GitHub 仓库。
 
 ## 关键词监控转发
 
